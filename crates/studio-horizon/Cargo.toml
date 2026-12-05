@@ -1,0 +1,26 @@
+[package]
+name = "studio-horizon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MC Rust Studio backed by Horizon (MIT) real Minecraft 26.3 wgpu renderer, mesher, .mca worlds, Iris shaders, .bbmodel rigs, and deterministic FFmpeg export"
+
+[dependencies]
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+glam.workspace = true
+horizon-assets = { path = "../../vendor/horizon/crates/horizon-assets" }
+horizon-client-render = { path = "../../vendor/horizon/crates/horizon-client-render" }
+horizon-core = { path = "../../vendor/horizon/crates/horizon-core" }
+horizon-shaders = { path = "../../vendor/horizon/crates/horizon-shaders" }
+horizon-world = { path = "../../vendor/horizon/crates/horizon-world" }
+pollster.workspace = true
+studio-editor = { path = "../studio-editor" }
+studio-gameplay = { path = "../studio-gameplay" }
+studio-logic = { path = "../studio-logic" }
+studio-rigging = { path = "../studio-rigging" }
+studio-timeline = { path = "../studio-timeline" }
+studio-world = { path = "../studio-world" }
+wgpu.workspace = true
+winit.workspace = true

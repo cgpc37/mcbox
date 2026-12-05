@@ -1,0 +1,1230 @@
+//! Continuous-time keyframe sequencer and Minecraft-style hierarchical rig evaluator.
+//!
+//! Designed to run at arbitrary frame rates (60/120+ FPS, slow-motion time-warping,
+//! bidirectional scrubbing, and deterministic offline export) completely decoupled from
+//! Minecraft's fixed 20 TPS simulation tick.
+
+use glam::{Mat4, Quat, Vec3};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
+use studio_rigging::{skin::SkinPart, solve_two_bone_ik};
+
+/// Curve interpolation mode between two keyframes (Blender / BBS 2 inspired).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Interpolation {
+    Constant,
+    #[default]
+    Linear,
+    SmoothStep,
+    CatmullRom,
+    Bezier,
+}
+
+impl Interpolation {
+    pub const ALL: [Self; 5] = [
+        Self::Constant,
+        Self::Linear,
+        Self::SmoothStep,
+        Self::CatmullRom,
+        Self::Bezier,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Constant => "Step",
+            Self::Linear => "Linear",
+            Self::SmoothStep => "Ease (Smooth)",
+            Self::CatmullRom => "Catmull-Rom",
+            Self::Bezier => "Bezier (Handles)",
+        }
+    }
+}
+
+fn default_in_tangent() -> [f32; 2] {
+    [-0.33, 0.0]
+}
+
+fn default_out_tangent() -> [f32; 2] {
+    [0.33, 0.0]
+}
+
+/// A single keyframe on a scalar `f32` channel at continuous time `time` (in seconds).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Keyframe {
+    pub time: f64,
+    pub value: f32,
+    pub interpolation: Interpolation,
+    /// Incoming Bezier handle offset `[dt_frac (-0.95..-0.02), dv_offset]` relative to this keyframe.
+    #[serde(default = "default_in_tangent")]
+    pub in_tangent: [f32; 2],
+    /// Outgoing Bezier handle offset `[dt_frac (0.02..0.95), dv_offset]` relative to this keyframe.
+    #[serde(default = "default_out_tangent")]
+    pub out_tangent: [f32; 2],
+}
+
+/// A sorted keyframe track for a single scalar property (e.g., `rig.head.yaw` or `camera.fov`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Channel {
+    pub keys: Vec<Keyframe>,
+}
+
+impl Channel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Inserts or replaces a keyframe within `1e-4` seconds of `time`, keeping keys sorted.
+    pub fn set_key(&mut self, time: f64, value: f32, interpolation: Interpolation) {
+        let time = time.max(0.0);
+        if let Some(existing) = self.keys.iter_mut().find(|k| (k.time - time).abs() < 1e-4) {
+            existing.value = value;
+            existing.interpolation = interpolation;
+            return;
+        }
+        self.keys.push(Keyframe {
+            time,
+            value,
+            interpolation,
+            in_tangent: default_in_tangent(),
+            out_tangent: default_out_tangent(),
+        });
+        self.keys.sort_by(|a, b| a.time.total_cmp(&b.time));
+    }
+
+    /// Removes any keyframe within `epsilon` seconds of `time`.
+    pub fn remove_key_near(&mut self, time: f64, epsilon: f64) -> bool {
+        let before = self.keys.len();
+        self.keys.retain(|k| (k.time - time).abs() > epsilon);
+        self.keys.len() != before
+    }
+
+    /// Evaluates the channel at continuous time `t`, falling back to `default` if empty.
+    pub fn sample(&self, t: f64, default: f32) -> f32 {
+        match self.keys.as_slice() {
+            [] => default,
+            [only] => only.value,
+            keys => {
+                if t <= keys[0].time {
+                    return keys[0].value;
+                }
+                let last = keys.len() - 1;
+                if t >= keys[last].time {
+                    return keys[last].value;
+                }
+                let idx = keys.partition_point(|k| k.time <= t).saturating_sub(1);
+                let a = keys[idx];
+                let b = keys[idx + 1];
+                let dt = (b.time - a.time).max(1e-9);
+                let u = ((t - a.time) / dt).clamp(0.0, 1.0) as f32;
+
+                match a.interpolation {
+                    Interpolation::Constant => a.value,
+                    Interpolation::Linear => a.value + (b.value - a.value) * u,
+                    Interpolation::SmoothStep => {
+                        let s = u * u * (3.0 - 2.0 * u);
+                        a.value + (b.value - a.value) * s
+                    }
+                    Interpolation::CatmullRom => {
+                        let p0 = if idx > 0 { keys[idx - 1].value } else { a.value };
+                        let p1 = a.value;
+                        let p2 = b.value;
+                        let p3 = if idx + 2 < keys.len() {
+                            keys[idx + 2].value
+                        } else {
+                            b.value
+                        };
+                        catmull_rom(p0, p1, p2, p3, u)
+                    }
+                    Interpolation::Bezier => eval_bezier_segment(a, b, u),
+                }
+            }
+        }
+    }
+}
+
+/// Evaluates a Blender/BBS-style 2D cubic Bezier F-curve segment between keyframes `a` and `b`
+/// at normalized time `u in [0, 1]`, solving `x(s) = u` via Newton-Raphson + bisection.
+fn eval_bezier_segment(a: Keyframe, b: Keyframe, u: f32) -> f32 {
+    let x1 = a.out_tangent[0].clamp(0.01, 0.99);
+    let y1 = a.value + a.out_tangent[1];
+    let x2 = (1.0 + b.in_tangent[0]).clamp(0.01, 0.99);
+    let y2 = b.value + b.in_tangent[1];
+
+    // Solve cubic Bezier X(s) = u for parameter s in [0, 1]
+    let mut lo = 0.0f32;
+    let mut hi = 1.0f32;
+    let mut s = u;
+    for _ in 0..8 {
+        let inv = 1.0 - s;
+        let x = 3.0 * inv * inv * s * x1 + 3.0 * inv * s * s * x2 + s * s * s;
+        let err = x - u;
+        if err.abs() < 1e-5 {
+            break;
+        }
+        if err < 0.0 {
+            lo = s;
+        } else {
+            hi = s;
+        }
+        let dx = 3.0 * inv * inv * x1 + 6.0 * inv * s * (x2 - x1) + 3.0 * s * s * (1.0 - x2);
+        if dx.abs() > 1e-5 {
+            let next = s - err / dx;
+            s = if next > lo && next < hi {
+                next
+            } else {
+                0.5 * (lo + hi)
+            };
+        } else {
+            s = 0.5 * (lo + hi);
+        }
+    }
+    let inv = 1.0 - s;
+    inv * inv * inv * a.value
+        + 3.0 * inv * inv * s * y1
+        + 3.0 * inv * s * s * y2
+        + s * s * s * b.value
+}
+
+fn catmull_rom(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    0.5 * ((2.0 * p1)
+        + (-p0 + p2) * t
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
+}
+
+/// A 3D vector animated by three independent scalar channels (`x`, `y`, `z`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Vec3Track {
+    pub x: Channel,
+    pub y: Channel,
+    pub z: Channel,
+}
+
+impl Vec3Track {
+    pub fn set_key(&mut self, time: f64, value: Vec3, interp: Interpolation) {
+        self.x.set_key(time, value.x, interp);
+        self.y.set_key(time, value.y, interp);
+        self.z.set_key(time, value.z, interp);
+    }
+
+    pub fn sample(&self, t: f64, default: Vec3) -> Vec3 {
+        Vec3::new(
+            self.x.sample(t, default.x),
+            self.y.sample(t, default.y),
+            self.z.sample(t, default.z),
+        )
+    }
+
+    pub fn key_times(&self) -> Vec<f64> {
+        let mut times: Vec<f64> = self
+            .x
+            .keys
+            .iter()
+            .chain(self.y.keys.iter())
+            .chain(self.z.keys.iter())
+            .map(|k| k.time)
+            .collect();
+        times.sort_by(|a, b| a.total_cmp(b));
+        times.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+        times
+    }
+}
+
+/// Director camera pose evaluated at a point in time (supports roll & FOV like BBS 2 / Flashback).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraPose {
+    pub position: Vec3,
+    pub target: Vec3,
+    pub fov_degrees: f32,
+    pub roll_degrees: f32,
+}
+
+impl Default for CameraPose {
+    fn default() -> Self {
+        Self {
+            position: Vec3::new(6.5, 4.2, 7.5),
+            target: Vec3::new(0.0, 1.3, 0.0),
+            fov_degrees: 55.0,
+            roll_degrees: 0.0,
+        }
+    }
+}
+
+/// Animated camera track.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CameraTrack {
+    pub position: Vec3Track,
+    pub target: Vec3Track,
+    pub fov: Channel,
+    pub roll: Channel,
+}
+
+impl CameraTrack {
+    pub fn set_key(&mut self, time: f64, pose: CameraPose, interp: Interpolation) {
+        self.position.set_key(time, pose.position, interp);
+        self.target.set_key(time, pose.target, interp);
+        self.fov.set_key(time, pose.fov_degrees, interp);
+        self.roll.set_key(time, pose.roll_degrees, interp);
+    }
+
+    pub fn sample(&self, t: f64) -> CameraPose {
+        let def = CameraPose::default();
+        CameraPose {
+            position: self.position.sample(t, def.position),
+            target: self.target.sample(t, def.target),
+            fov_degrees: self.fov.sample(t, def.fov_degrees).clamp(15.0, 120.0),
+            roll_degrees: self.roll.sample(t, def.roll_degrees),
+        }
+    }
+}
+
+/// Bones of a standard Minecraft humanoid character rig (1 unit = 1 block = 16 pixels).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum BoneId {
+    Root,
+    Body,
+    Head,
+    RightArm,
+    LeftArm,
+    RightLeg,
+    LeftLeg,
+}
+
+impl BoneId {
+    pub const ALL: [Self; 7] = [
+        Self::Root,
+        Self::Body,
+        Self::Head,
+        Self::RightArm,
+        Self::LeftArm,
+        Self::RightLeg,
+        Self::LeftLeg,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Root => "Root",
+            Self::Body => "Torso",
+            Self::Head => "Head",
+            Self::RightArm => "Right Arm",
+            Self::LeftArm => "Left Arm",
+            Self::RightLeg => "Right Leg",
+            Self::LeftLeg => "Left Leg",
+        }
+    }
+
+    pub fn parent(self) -> Option<Self> {
+        match self {
+            Self::Root => None,
+            Self::Body => Some(Self::Root),
+            Self::Head | Self::RightArm | Self::LeftArm | Self::RightLeg | Self::LeftLeg => {
+                Some(Self::Body)
+            }
+        }
+    }
+
+    pub fn is_limb(self) -> bool {
+        matches!(
+            self,
+            Self::RightArm | Self::LeftArm | Self::RightLeg | Self::LeftLeg
+        )
+    }
+
+    /// Pivot offset from parent in Minecraft block units (16 px = 1.0).
+    pub fn pivot_offset(self) -> Vec3 {
+        match self {
+            Self::Root => Vec3::ZERO,
+            Self::Body => Vec3::new(0.0, 0.75, 0.0), // hips at 12 px
+            Self::Head => Vec3::new(0.0, 0.75, 0.0), // neck at +12 px above hips (24 px total)
+            Self::RightArm => Vec3::new(-0.375, 0.625, 0.0),
+            Self::LeftArm => Vec3::new(0.375, 0.625, 0.0),
+            Self::RightLeg => Vec3::new(-0.125, 0.0, 0.0),
+            Self::LeftLeg => Vec3::new(0.125, 0.0, 0.0),
+        }
+    }
+
+    /// Visual box dimensions (width, height, depth) and local box center relative to pivot.
+    pub fn box_geometry(self) -> Option<(Vec3, Vec3, [f32; 3])> {
+        // Classic Minecraft proportions (16 px = 1.0 block)
+        match self {
+            Self::Root => None,
+            Self::Body => Some((
+                Vec3::new(0.5, 0.75, 0.25),
+                Vec3::new(0.0, 0.375, 0.0),
+                [0.14, 0.62, 0.70], // cyan shirt
+            )),
+            Self::Head => Some((
+                Vec3::new(0.5, 0.5, 0.5),
+                Vec3::new(0.0, 0.25, 0.0),
+                [0.84, 0.65, 0.50], // skin tone
+            )),
+            Self::RightArm => Some((
+                Vec3::new(0.25, 0.75, 0.25),
+                Vec3::new(0.0, -0.25, 0.0),
+                [0.80, 0.60, 0.46],
+            )),
+            Self::LeftArm => Some((
+                Vec3::new(0.25, 0.75, 0.25),
+                Vec3::new(0.0, -0.25, 0.0),
+                [0.80, 0.60, 0.46],
+            )),
+            Self::RightLeg => Some((
+                Vec3::new(0.25, 0.75, 0.25),
+                Vec3::new(0.0, -0.375, 0.0),
+                [0.24, 0.28, 0.62], // denim pants
+            )),
+            Self::LeftLeg => Some((
+                Vec3::new(0.25, 0.75, 0.25),
+                Vec3::new(0.0, -0.375, 0.0),
+                [0.24, 0.28, 0.62],
+            )),
+        }
+    }
+}
+
+/// Visual color theme for a humanoid actor rig (shirt, pants, hair, skin).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct RigPalette {
+    pub skin: [f32; 3],
+    pub hair: [f32; 3],
+    pub shirt: [f32; 3],
+    pub pants: [f32; 3],
+}
+
+impl Default for RigPalette {
+    fn default() -> Self {
+        Self::steve()
+    }
+}
+
+impl RigPalette {
+    pub fn steve() -> Self {
+        Self {
+            skin: [0.84, 0.65, 0.50],
+            hair: [0.24, 0.16, 0.10],
+            shirt: [0.14, 0.62, 0.70],
+            pants: [0.24, 0.28, 0.62],
+        }
+    }
+
+    pub fn guardian() -> Self {
+        Self {
+            skin: [0.78, 0.62, 0.48],
+            hair: [0.16, 0.14, 0.16],
+            shirt: [0.68, 0.22, 0.24],
+            pants: [0.22, 0.24, 0.28],
+        }
+    }
+
+    pub fn color_for_bone(self, bone: BoneId) -> [f32; 3] {
+        match bone {
+            BoneId::Body => self.shirt,
+            BoneId::Head => self.skin,
+            BoneId::RightArm | BoneId::LeftArm => [
+                self.skin[0] * 0.95,
+                self.skin[1] * 0.92,
+                self.skin[2] * 0.92,
+            ],
+            BoneId::RightLeg | BoneId::LeftLeg => self.pants,
+            BoneId::Root => [1.0, 1.0, 1.0],
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_skin_name() -> String {
+    "steve".to_string()
+}
+
+/// Keyframed actor rig (root translation, bone rotations, bendable limbs, 2-Bone IK, and skin).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RigTrack {
+    pub name: String,
+    #[serde(default = "default_skin_name")]
+    pub skin_name: String,
+    #[serde(default)]
+    pub palette: RigPalette,
+    #[serde(default = "default_true")]
+    pub bendable_limbs: bool,
+    pub root_position: Vec3Track,
+    pub bone_rotations_deg: BTreeMap<BoneId, Vec3Track>,
+    #[serde(default)]
+    pub limb_bends_deg: BTreeMap<BoneId, Channel>,
+    #[serde(default)]
+    pub ik_enabled: BTreeMap<BoneId, bool>,
+    #[serde(default)]
+    pub ik_targets: BTreeMap<BoneId, Vec3Track>,
+}
+
+impl Default for RigTrack {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            skin_name: default_skin_name(),
+            palette: RigPalette::default(),
+            bendable_limbs: true,
+            root_position: Vec3Track::default(),
+            bone_rotations_deg: BTreeMap::new(),
+            limb_bends_deg: BTreeMap::new(),
+            ik_enabled: BTreeMap::new(),
+            ik_targets: BTreeMap::new(),
+        }
+    }
+}
+
+/// A posed mesh box belonging to an actor (supports bendable upper/lower limbs & skin overlays).
+#[derive(Clone, Debug)]
+pub struct EvaluatedMeshPart {
+    pub bone: BoneId,
+    pub skin_part: SkinPart,
+    /// Center-aligned world transform of this box.
+    pub world_matrix: Mat4,
+    /// Box dimensions `(width, height, depth)` in Minecraft blocks.
+    pub size: Vec3,
+    /// Fallback tint color when rendering without a skin atlas (e.g., standalone `studio-editor`).
+    pub fallback_color: [f32; 3],
+    pub is_overlay: bool,
+}
+
+/// Evaluated world-space transform for each bone in a rig (including optional elbow/knee & IK).
+#[derive(Clone, Debug)]
+pub struct EvaluatedBone {
+    pub id: BoneId,
+    pub world_matrix: Mat4,
+    pub world_pivot: Vec3,
+    pub parent_pivot: Option<Vec3>,
+    pub mid_joint: Option<Vec3>,
+    pub end_effector: Option<Vec3>,
+    pub local_rotation_deg: Vec3,
+}
+
+impl RigTrack {
+    pub fn bone_rotation_at(&self, bone: BoneId, t: f64) -> Vec3 {
+        self.bone_rotations_deg
+            .get(&bone)
+            .map(|tr| tr.sample(t, Vec3::ZERO))
+            .unwrap_or(Vec3::ZERO)
+    }
+
+    pub fn set_bone_rotation(
+        &mut self,
+        bone: BoneId,
+        time: f64,
+        rot_deg: Vec3,
+        interp: Interpolation,
+    ) {
+        self.bone_rotations_deg
+            .entry(bone)
+            .or_default()
+            .set_key(time, rot_deg, interp);
+    }
+
+    pub fn limb_bend_at(&self, bone: BoneId, t: f64) -> f32 {
+        self.limb_bends_deg
+            .get(&bone)
+            .map(|ch| ch.sample(t, 0.0))
+            .unwrap_or(0.0)
+    }
+
+    pub fn set_limb_bend(&mut self, bone: BoneId, time: f64, deg: f32, interp: Interpolation) {
+        self.limb_bends_deg
+            .entry(bone)
+            .or_default()
+            .set_key(time, deg.clamp(-135.0, 135.0), interp);
+    }
+
+    pub fn is_ik_enabled(&self, bone: BoneId) -> bool {
+        bone.is_limb() && self.ik_enabled.get(&bone).copied().unwrap_or(false)
+    }
+
+    pub fn ik_target_at(&self, bone: BoneId, t: f64) -> Vec3 {
+        if let Some(tr) = self.ik_targets.get(&bone) {
+            if !tr.x.keys.is_empty() || !tr.y.keys.is_empty() || !tr.z.keys.is_empty() {
+                return tr.sample(t, Vec3::ZERO);
+            }
+        }
+        // Fallback: current FK hand/foot position
+        let (_, bones) = self.evaluate_full_fk(t);
+        bones
+            .iter()
+            .find(|b| b.id == bone)
+            .and_then(|b| b.end_effector)
+            .unwrap_or(Vec3::new(0.0, 1.0, 0.5))
+    }
+
+    pub fn set_ik_target(&mut self, bone: BoneId, time: f64, target: Vec3, interp: Interpolation) {
+        self.ik_targets
+            .entry(bone)
+            .or_default()
+            .set_key(time, target, interp);
+    }
+
+    pub fn set_ik_enabled(&mut self, bone: BoneId, enabled: bool, t: f64, interp: Interpolation) {
+        if !bone.is_limb() {
+            return;
+        }
+        if enabled && !self.is_ik_enabled(bone) {
+            // Seed the IK target smoothly at the limb's current FK end-effector position!
+            let current_end = self.ik_target_at(bone, t);
+            self.set_ik_target(bone, t, current_end, interp);
+        }
+        self.ik_enabled.insert(bone, enabled);
+    }
+
+    /// Evaluates forward kinematics (FK) + active 2-Bone IK + bendable limb meshes at time `t`.
+    pub fn evaluate_full(&self, t: f64) -> (Vec<EvaluatedMeshPart>, Vec<EvaluatedBone>) {
+        let (fk_meshes, mut bones) = self.evaluate_full_fk(t);
+        if !self.bendable_limbs {
+            return (fk_meshes, bones);
+        }
+
+        let body_mat = bones
+            .iter()
+            .find(|b| b.id == BoneId::Body)
+            .map(|b| b.world_matrix)
+            .unwrap_or(Mat4::IDENTITY);
+        let body_forward = body_mat.transform_vector3(Vec3::Z).normalize_or_zero();
+        let body_right = body_mat.transform_vector3(Vec3::X).normalize_or_zero();
+
+        let mut meshes = Vec::with_capacity(fk_meshes.len() + 8);
+        // Keep non-limb meshes from FK (Head, HeadOverlay, Torso, TorsoOverlay)
+        for m in fk_meshes {
+            if !m.bone.is_limb() {
+                meshes.push(m);
+            }
+        }
+
+        // Build each limb as bendable Upper + Lower segments (using 2-Bone IK if enabled, else FK+bend)
+        let seg_len = 0.375f32; // 6 px upper + 6 px lower = 12 px Minecraft limb
+        let seg_size = Vec3::new(0.25, seg_len, 0.25);
+
+        for bone in &mut bones {
+            if !bone.id.is_limb() {
+                continue;
+            }
+            let (upper_part, lower_part) = match bone.id {
+                BoneId::RightArm => (SkinPart::RightArmUpper, SkinPart::RightArmLower),
+                BoneId::LeftArm => (SkinPart::LeftArmUpper, SkinPart::LeftArmLower),
+                BoneId::RightLeg => (SkinPart::RightLegUpper, SkinPart::RightLegLower),
+                BoneId::LeftLeg => (SkinPart::LeftLegUpper, SkinPart::LeftLegLower),
+                _ => continue,
+            };
+            let is_arm = matches!(bone.id, BoneId::RightArm | BoneId::LeftArm);
+            let fallback_color = self.palette.color_for_bone(bone.id);
+
+            let (upper_mat, lower_mat, mid_joint, end_effector) = if self.is_ik_enabled(bone.id) {
+                let root = bone.world_pivot;
+                let target = self
+                    .ik_targets
+                    .get(&bone.id)
+                    .map(|tr| tr.sample(t, root + Vec3::new(0.0, -0.6, 0.3)))
+                    .unwrap_or(root + Vec3::new(0.0, -0.6, 0.3));
+                // Natural Minecraft pole vector: elbows bend backward (-Z), knees bend forward (+Z)
+                let pole_dir = if is_arm { -body_forward } else { body_forward };
+                let pole = root + pole_dir * 1.5 + Vec3::new(0.0, -0.25, 0.0);
+                let ik = solve_two_bone_ik(root, target, pole, seg_len, seg_len);
+                let upper_m = align_limb_segment(root, ik.upper_dir, body_right);
+                let lower_m = align_limb_segment(ik.mid_joint, ik.lower_dir, body_right);
+                (upper_m, lower_m, ik.mid_joint, ik.end_effector)
+            } else {
+                // FK upper segment + elbow/knee bend around local X axis
+                let bend_deg = self.limb_bend_at(bone.id, t);
+                let upper_origin = if is_arm {
+                    Vec3::new(0.0, 0.125, 0.0)
+                } else {
+                    Vec3::ZERO
+                };
+                let upper_root_mat = bone.world_matrix * Mat4::from_translation(upper_origin);
+                let elbow_local = Vec3::new(0.0, -seg_len, 0.0);
+                let bend_q = Quat::from_rotation_x(bend_deg.to_radians());
+                let lower_root_mat = upper_root_mat
+                    * Mat4::from_translation(elbow_local)
+                    * Mat4::from_quat(bend_q);
+                let mid = upper_root_mat.transform_point3(elbow_local);
+                let end = lower_root_mat.transform_point3(Vec3::new(0.0, -seg_len, 0.0));
+                (upper_root_mat, lower_root_mat, mid, end)
+            };
+
+            bone.mid_joint = Some(mid_joint);
+            bone.end_effector = Some(end_effector);
+
+            meshes.push(EvaluatedMeshPart {
+                bone: bone.id,
+                skin_part: upper_part,
+                world_matrix: upper_mat * Mat4::from_translation(Vec3::new(0.0, -seg_len * 0.5, 0.0)),
+                size: seg_size,
+                fallback_color,
+                is_overlay: false,
+            });
+            meshes.push(EvaluatedMeshPart {
+                bone: bone.id,
+                skin_part: lower_part,
+                world_matrix: lower_mat * Mat4::from_translation(Vec3::new(0.0, -seg_len * 0.5, 0.0)),
+                size: seg_size,
+                fallback_color,
+                is_overlay: false,
+            });
+        }
+
+        (meshes, bones)
+    }
+
+    fn evaluate_full_fk(&self, t: f64) -> (Vec<EvaluatedMeshPart>, Vec<EvaluatedBone>) {
+        let root_pos = self.root_position.sample(t, Vec3::ZERO);
+        let mut world_by_bone: BTreeMap<BoneId, Mat4> = BTreeMap::new();
+        let mut bones = Vec::with_capacity(BoneId::ALL.len());
+        let mut meshes = Vec::with_capacity(10);
+
+        for bone in BoneId::ALL {
+            let rot_deg = self.bone_rotation_at(bone, t);
+            let rot = Quat::from_euler(
+                glam::EulerRot::YXZ,
+                rot_deg.y.to_radians(),
+                rot_deg.x.to_radians(),
+                rot_deg.z.to_radians(),
+            );
+            let translation = if bone == BoneId::Root {
+                root_pos
+            } else {
+                bone.pivot_offset()
+            };
+            let local = Mat4::from_rotation_translation(rot, translation);
+            let parent_mat = bone
+                .parent()
+                .and_then(|p| world_by_bone.get(&p).copied())
+                .unwrap_or(Mat4::IDENTITY);
+            let world = parent_mat * local;
+            let world_pivot = world.transform_point3(Vec3::ZERO);
+            let parent_pivot = bone
+                .parent()
+                .and_then(|p| world_by_bone.get(&p))
+                .map(|m| m.transform_point3(Vec3::ZERO));
+            let end_effector = if bone.is_limb() {
+                Some(world.transform_point3(Vec3::new(0.0, -0.75, 0.0)))
+            } else {
+                None
+            };
+            world_by_bone.insert(bone, world);
+
+            bones.push(EvaluatedBone {
+                id: bone,
+                world_matrix: world,
+                world_pivot,
+                parent_pivot,
+                mid_joint: None,
+                end_effector,
+                local_rotation_deg: rot_deg,
+            });
+
+            if let Some((size, center, _)) = bone.box_geometry() {
+                let skin_part = match bone {
+                    BoneId::Head => SkinPart::Head,
+                    BoneId::Body => SkinPart::Torso,
+                    BoneId::RightArm => SkinPart::RightArmFull,
+                    BoneId::LeftArm => SkinPart::LeftArmFull,
+                    BoneId::RightLeg => SkinPart::RightLegFull,
+                    BoneId::LeftLeg => SkinPart::LeftLegFull,
+                    BoneId::Root => continue,
+                };
+                let fallback_color = self.palette.color_for_bone(bone);
+                let center_mat = world * Mat4::from_translation(center);
+                meshes.push(EvaluatedMeshPart {
+                    bone,
+                    skin_part,
+                    world_matrix: center_mat,
+                    size,
+                    fallback_color,
+                    is_overlay: false,
+                });
+                // Second skin layer (hat / jacket) inflated slightly like vanilla Minecraft!
+                if bone == BoneId::Head {
+                    meshes.push(EvaluatedMeshPart {
+                        bone,
+                        skin_part: SkinPart::HeadOverlay,
+                        world_matrix: center_mat,
+                        size: size + Vec3::splat(0.0625),
+                        fallback_color: self.palette.hair,
+                        is_overlay: true,
+                    });
+                }
+            }
+        }
+        (meshes, bones)
+    }
+
+    /// Evaluates bone transforms at continuous time `t`.
+    pub fn evaluate(&self, t: f64) -> Vec<EvaluatedBone> {
+        self.evaluate_full(t).1
+    }
+}
+
+/// Builds a world transform whose `-Y` axis points along `limb_dir` from `origin`.
+fn align_limb_segment(origin: Vec3, limb_dir: Vec3, hint_right: Vec3) -> Mat4 {
+    let y_axis = -limb_dir.normalize_or_zero();
+    let mut x_axis = hint_right - y_axis * hint_right.dot(y_axis);
+    if x_axis.length_squared() < 1e-5 {
+        let fallback = if y_axis.x.abs() < 0.9 { Vec3::X } else { Vec3::Z };
+        x_axis = fallback - y_axis * fallback.dot(y_axis);
+    }
+    x_axis = x_axis.normalize();
+    let z_axis = x_axis.cross(y_axis).normalize_or_zero();
+    let x_axis = y_axis.cross(z_axis).normalize_or_zero();
+    Mat4::from_cols(
+        x_axis.extend(0.0),
+        y_axis.extend(0.0),
+        z_axis.extend(0.0),
+        origin.extend(1.0),
+    )
+}
+
+/// Branching dialogue choice inside an interactive narrative experience.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DialogueChoice {
+    pub text: String,
+    /// Index of the next dialogue node, or `None` to end dialogue.
+    pub next_node: Option<usize>,
+    /// Optional action tag (e.g., `"play_cutscene"`, `"set_night"`, `"set_day"`).
+    pub action: Option<String>,
+}
+
+/// A single dialogue node spoken by an NPC.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DialogueNode {
+    pub speaker: String,
+    pub text: String,
+    pub choices: Vec<DialogueChoice>,
+}
+
+/// Spatial trigger box in the world that activates narrative dialogues or cutscenes.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NarrativeTrigger {
+    pub name: String,
+    pub center: Vec3,
+    pub size: Vec3,
+    pub dialogue: Vec<DialogueNode>,
+}
+
+impl NarrativeTrigger {
+    pub fn contains(&self, point: Vec3) -> bool {
+        let half = self.size * 0.5;
+        let d = (point - self.center).abs();
+        d.x <= half.x && d.y <= half.y && d.z <= half.z
+    }
+
+    pub fn demo() -> Self {
+        Self {
+            name: "Archway_Encounter_Zone".to_string(),
+            center: Vec3::new(0.8, 1.0, -0.4),
+            size: Vec3::new(2.6, 2.2, 2.6),
+            dialogue: vec![
+                DialogueNode {
+                    speaker: "NPC_Guardian_02".to_string(),
+                    text: "Bienvenido al patio del motor. ¿Quieres ver la escena cinematográfica con cámara de director o explorar el escenario libremente?".to_string(),
+                    choices: vec![
+                        DialogueChoice {
+                            text: "🎬 Activar Cinemática (Director Cam)".to_string(),
+                            next_node: Some(1),
+                            action: Some("play_cutscene".to_string()),
+                        },
+                        DialogueChoice {
+                            text: "🌙 Cambiar a Atardecer dramático".to_string(),
+                            next_node: Some(2),
+                            action: Some("set_sunset".to_string()),
+                        },
+                        DialogueChoice {
+                            text: "Seguir editando libremente".to_string(),
+                            next_node: None,
+                            action: None,
+                        },
+                    ],
+                },
+                DialogueNode {
+                    speaker: "NPC_Guardian_02".to_string(),
+                    text: "¡Cámara de director en marcha! Puedes ajustar las curvas F-Curve en tiempo real mientras se reproduce.".to_string(),
+                    choices: vec![DialogueChoice {
+                        text: "Cerrar diálogo".to_string(),
+                        next_node: None,
+                        action: None,
+                    }],
+                },
+                DialogueNode {
+                    speaker: "NPC_Guardian_02".to_string(),
+                    text: "Atardecer aplicado en el cielo real de Minecraft 26.3. Las linternas y el glowstone destacan mucho más ahora.".to_string(),
+                    choices: vec![DialogueChoice {
+                        text: "☀ Volver al mediodía".to_string(),
+                        next_node: None,
+                        action: Some("set_day".to_string()),
+                    }, DialogueChoice {
+                        text: "Dejar atardecer".to_string(),
+                        next_node: None,
+                        action: None,
+                    }],
+                },
+            ],
+        }
+    }
+}
+
+/// One persisted live voxel block edit saved as a lightweight delta inside `.mcstudio.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoxelBlockPatch {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub block_id: String,
+}
+
+/// An external WAV audio clip attached to the Timeline (with waveform scrubbing & FFmpeg muxing).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioTrackClip {
+    pub name: String,
+    pub path: String,
+    pub start_time: f64,
+    #[serde(default = "default_audio_volume")]
+    pub volume: f32,
+}
+
+fn default_audio_volume() -> f32 {
+    1.0
+}
+
+/// Complete Studio Sequencer state: dual-clock transport, camera track, actors, narrative, audio & world edits.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Sequence {
+    pub name: String,
+    pub fps: f64,
+    pub duration: f64,
+    pub current_time: f64,
+    pub playing: bool,
+    pub looping: bool,
+    /// Flashback-style playback speed multiplier (0.1x slow-motion .. 4.0x timelapse).
+    pub time_scale: f64,
+    pub camera: CameraTrack,
+    pub actors: Vec<RigTrack>,
+    #[serde(default = "NarrativeTrigger::demo")]
+    pub trigger: NarrativeTrigger,
+    /// Lightweight delta of live Minecraft 26.3 block edits made in the Voxel Block Editor.
+    #[serde(default)]
+    pub world_edits: Vec<VoxelBlockPatch>,
+    /// Synchronized audio clips (WAV) shown as waveforms in the Timeline & muxed into MP4 exports.
+    #[serde(default)]
+    pub audio_clips: Vec<AudioTrackClip>,
+    /// Namespaced project extensions persisted inside `.mcstudio.json` without creating crate cycles.
+    /// Well-known keys: `"logic_graph"` (studio-logic), `"game_rules"` / `"behaviors"` (studio-gameplay),
+    /// `"scenes"` (studio-world), `"pose_library"` / `"markers"` (studio-editor).
+    #[serde(default)]
+    pub extensions: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+impl Sequence {
+    /// Creates a demo cinematic sequence showcasing two animated actors and an orbiting camera.
+    pub fn demo() -> Self {
+        let mut camera = CameraTrack::default();
+        camera.set_key(
+            0.0,
+            CameraPose {
+                position: Vec3::new(6.0, 3.6, 7.0),
+                target: Vec3::new(-1.0, 1.3, -0.4),
+                fov_degrees: 52.0,
+                roll_degrees: 0.0,
+            },
+            Interpolation::CatmullRom,
+        );
+        camera.set_key(
+            2.5,
+            CameraPose {
+                position: Vec3::new(2.2, 2.3, 4.4),
+                target: Vec3::new(0.4, 1.45, -0.5),
+                fov_degrees: 44.0,
+                roll_degrees: -4.0,
+            },
+            Interpolation::CatmullRom,
+        );
+        camera.set_key(
+            5.0,
+            CameraPose {
+                position: Vec3::new(-4.8, 3.1, 5.2),
+                target: Vec3::new(0.8, 1.4, -0.8),
+                fov_degrees: 58.0,
+                roll_degrees: 3.0,
+            },
+            Interpolation::CatmullRom,
+        );
+        camera.set_key(
+            6.0,
+            CameraPose {
+                position: Vec3::new(6.0, 3.6, 7.0),
+                target: Vec3::new(-1.0, 1.3, -0.4),
+                fov_degrees: 52.0,
+                roll_degrees: 0.0,
+            },
+            Interpolation::CatmullRom,
+        );
+
+        let mut actor = RigTrack {
+            name: "Actor_Steve_01".to_string(),
+            skin_name: "steve".to_string(),
+            palette: RigPalette::steve(),
+            ..Default::default()
+        };
+
+        // Walk forward from x = -2.2 into the trigger zone, pause, wave at NPC & camera.
+        actor
+            .root_position
+            .set_key(0.0, Vec3::new(-2.2, 0.0, 0.0), Interpolation::SmoothStep);
+        actor
+            .root_position
+            .set_key(3.0, Vec3::new(0.4, 0.0, 0.0), Interpolation::SmoothStep);
+        actor
+            .root_position
+            .set_key(4.6, Vec3::new(0.4, 0.0, 0.0), Interpolation::SmoothStep);
+        actor
+            .root_position
+            .set_key(6.0, Vec3::new(1.5, 0.0, -0.4), Interpolation::SmoothStep);
+
+        actor.set_bone_rotation(BoneId::Root, 0.0, Vec3::new(0.0, 90.0, 0.0), Interpolation::SmoothStep);
+        actor.set_bone_rotation(BoneId::Root, 2.8, Vec3::new(0.0, 82.0, 0.0), Interpolation::SmoothStep);
+        actor.set_bone_rotation(BoneId::Root, 3.4, Vec3::new(0.0, 18.0, 0.0), Interpolation::SmoothStep);
+        actor.set_bone_rotation(BoneId::Root, 5.0, Vec3::new(0.0, 15.0, 0.0), Interpolation::SmoothStep);
+        actor.set_bone_rotation(BoneId::Root, 6.0, Vec3::new(0.0, 65.0, 0.0), Interpolation::SmoothStep);
+
+        // Walk cycle leg/arm swing (0.0s .. 3.0s)
+        for step in 0..=6 {
+            let t = step as f64 * 0.5;
+            let swing = if step == 6 {
+                0.0
+            } else if step % 2 == 0 {
+                34.0
+            } else {
+                -34.0
+            };
+            actor.set_bone_rotation(BoneId::LeftLeg, t, Vec3::new(swing, 0.0, 0.0), Interpolation::SmoothStep);
+            actor.set_bone_rotation(BoneId::RightLeg, t, Vec3::new(-swing, 0.0, 0.0), Interpolation::SmoothStep);
+            actor.set_bone_rotation(BoneId::RightArm, t, Vec3::new(swing * 0.75, 0.0, 4.0), Interpolation::SmoothStep);
+            actor.set_bone_rotation(BoneId::LeftArm, t, Vec3::new(-swing * 0.75, 0.0, -4.0), Interpolation::SmoothStep);
+        }
+
+        // Wave right arm at camera (3.2s .. 4.8s)
+        actor.set_bone_rotation(BoneId::RightArm, 3.3, Vec3::new(-145.0, 0.0, 18.0), Interpolation::SmoothStep);
+        actor.set_bone_rotation(BoneId::RightArm, 3.7, Vec3::new(-145.0, 0.0, 42.0), Interpolation::SmoothStep);
+        actor.set_bone_rotation(BoneId::RightArm, 4.1, Vec3::new(-145.0, 0.0, 14.0), Interpolation::SmoothStep);
+        actor.set_bone_rotation(BoneId::RightArm, 4.5, Vec3::new(-145.0, 0.0, 38.0), Interpolation::SmoothStep);
+        actor.set_bone_rotation(BoneId::RightArm, 5.0, Vec3::new(0.0, 0.0, 4.0), Interpolation::SmoothStep);
+
+        // Head look-around
+        actor.set_bone_rotation(BoneId::Head, 0.0, Vec3::new(0.0, -8.0, 0.0), Interpolation::SmoothStep);
+        actor.set_bone_rotation(BoneId::Head, 3.2, Vec3::new(-6.0, 12.0, 4.0), Interpolation::SmoothStep);
+        actor.set_bone_rotation(BoneId::Head, 4.6, Vec3::new(4.0, -10.0, -3.0), Interpolation::SmoothStep);
+        actor.set_bone_rotation(BoneId::Head, 6.0, Vec3::new(0.0, 0.0, 0.0), Interpolation::SmoothStep);
+
+        // Natural knee & elbow bends during Steve's walk & wave!
+        actor.set_limb_bend(BoneId::LeftArm, 0.0, -22.0, Interpolation::SmoothStep);
+        actor.set_limb_bend(BoneId::RightArm, 0.0, -20.0, Interpolation::SmoothStep);
+        actor.set_limb_bend(BoneId::RightArm, 3.3, -42.0, Interpolation::SmoothStep);
+        actor.set_limb_bend(BoneId::RightArm, 4.5, -36.0, Interpolation::SmoothStep);
+        actor.set_limb_bend(BoneId::RightArm, 5.2, -16.0, Interpolation::SmoothStep);
+        actor.set_limb_bend(BoneId::LeftLeg, 0.5, 28.0, Interpolation::SmoothStep);
+        actor.set_limb_bend(BoneId::LeftLeg, 1.5, 28.0, Interpolation::SmoothStep);
+        actor.set_limb_bend(BoneId::LeftLeg, 3.0, 0.0, Interpolation::SmoothStep);
+        actor.set_limb_bend(BoneId::RightLeg, 0.0, 26.0, Interpolation::SmoothStep);
+        actor.set_limb_bend(BoneId::RightLeg, 1.0, 26.0, Interpolation::SmoothStep);
+        actor.set_limb_bend(BoneId::RightLeg, 3.0, 0.0, Interpolation::SmoothStep);
+
+        // Second actor: NPC Guardian (Kai skin) standing beneath the archway
+        let mut npc = RigTrack {
+            name: "NPC_Guardian_02".to_string(),
+            skin_name: "kai".to_string(),
+            palette: RigPalette::guardian(),
+            ..Default::default()
+        };
+        npc.set_limb_bend(BoneId::LeftArm, 0.0, -30.0, Interpolation::SmoothStep);
+        npc.set_limb_bend(BoneId::RightArm, 0.0, -18.0, Interpolation::SmoothStep);
+        npc.root_position
+            .set_key(0.0, Vec3::new(0.6, 0.0, -2.8), Interpolation::Linear);
+        npc.set_bone_rotation(BoneId::Root, 0.0, Vec3::new(0.0, -10.0, 0.0), Interpolation::SmoothStep);
+        npc.set_bone_rotation(BoneId::Head, 0.0, Vec3::new(0.0, -28.0, 0.0), Interpolation::SmoothStep);
+        npc.set_bone_rotation(BoneId::Head, 3.0, Vec3::new(4.0, 5.0, 0.0), Interpolation::SmoothStep);
+        npc.set_bone_rotation(BoneId::Head, 3.6, Vec3::new(16.0, 5.0, 0.0), Interpolation::SmoothStep);
+        npc.set_bone_rotation(BoneId::Head, 4.2, Vec3::new(-2.0, 8.0, 0.0), Interpolation::SmoothStep);
+        npc.set_bone_rotation(BoneId::Head, 6.0, Vec3::new(0.0, 22.0, 0.0), Interpolation::SmoothStep);
+        npc.set_bone_rotation(BoneId::LeftArm, 0.0, Vec3::new(-18.0, 0.0, -6.0), Interpolation::SmoothStep);
+        npc.set_bone_rotation(BoneId::LeftArm, 3.5, Vec3::new(-55.0, 0.0, -12.0), Interpolation::SmoothStep);
+        npc.set_bone_rotation(BoneId::LeftArm, 5.0, Vec3::new(-18.0, 0.0, -6.0), Interpolation::SmoothStep);
+
+        Self {
+            name: "Cutscene_01_Intro".to_string(),
+            fps: 60.0,
+            duration: 6.0,
+            current_time: 0.0,
+            playing: true,
+            looping: true,
+            time_scale: 1.0,
+            camera,
+            actors: vec![actor, npc],
+            trigger: NarrativeTrigger::demo(),
+            world_edits: Vec::new(),
+            extensions: std::collections::BTreeMap::new(),
+            audio_clips: Vec::new(),
+        }
+    }
+
+    /// Records or updates a persisted live voxel block edit at `(x, y, z)`.
+    pub fn upsert_world_edit(&mut self, x: i32, y: i32, z: i32, block_id: String) {
+        if let Some(existing) = self
+            .world_edits
+            .iter_mut()
+            .find(|e| e.x == x && e.y == y && e.z == z)
+        {
+            existing.block_id = block_id;
+        } else {
+            self.world_edits.push(VoxelBlockPatch { x, y, z, block_id });
+        }
+    }
+
+    pub fn save_json(&self, path: &Path) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("Failed to serialize sequence: {e}"))?;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create directory: {e}"))?;
+        }
+        std::fs::write(path, json).map_err(|e| format!("Failed to write {}: {e}", path.display()))
+    }
+
+    pub fn load_json(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+        serde_json::from_str(&text).map_err(|e| format!("Invalid sequence JSON: {e}"))
+    }
+
+    pub fn add_actor(&mut self, name: String, position: Vec3, palette: RigPalette) -> usize {
+        let mut rig = RigTrack {
+            name,
+            palette,
+            ..Default::default()
+        };
+        rig.root_position.set_key(0.0, position, Interpolation::SmoothStep);
+        self.actors.push(rig);
+        self.actors.len() - 1
+    }
+
+    pub fn advance(&mut self, dt_seconds: f64) {
+        if !self.playing {
+            return;
+        }
+        let next = self.current_time + dt_seconds * self.time_scale;
+        if next > self.duration {
+            if self.looping && self.duration > 0.0 {
+                self.current_time = next % self.duration;
+            } else {
+                self.current_time = self.duration;
+                self.playing = false;
+            }
+        } else if next < 0.0 {
+            self.current_time = 0.0;
+        } else {
+            self.current_time = next;
+        }
+    }
+
+    pub fn current_frame(&self) -> u32 {
+        (self.current_time * self.fps).round().max(0.0) as u32
+    }
+
+    pub fn total_frames(&self) -> u32 {
+        (self.duration * self.fps).round().max(1.0) as u32
+    }
+
+    pub fn step_frames(&mut self, delta: i32) {
+        let next_frame = (self.current_frame() as i64 + delta as i64)
+            .clamp(0, self.total_frames() as i64) as u32;
+        self.current_time = (next_frame as f64 / self.fps).clamp(0.0, self.duration);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_linear_and_step_interpolation() {
+        let mut ch = Channel::new();
+        ch.set_key(0.0, 0.0, Interpolation::Linear);
+        ch.set_key(2.0, 10.0, Interpolation::Constant);
+        ch.set_key(4.0, 20.0, Interpolation::Linear);
+
+        assert!((ch.sample(1.0, 0.0) - 5.0).abs() < 1e-5);
+        assert!((ch.sample(3.5, 0.0) - 10.0).abs() < 1e-5);
+        assert!((ch.sample(4.0, 0.0) - 20.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn demo_rig_evaluates_connected_hierarchy() {
+        let seq = Sequence::demo();
+        assert_eq!(seq.actors.len(), 2);
+        let bones = seq.actors[0].evaluate(1.5);
+        assert_eq!(bones.len(), BoneId::ALL.len());
+        let body = bones.iter().find(|b| b.id == BoneId::Body).unwrap();
+        let head = bones.iter().find(|b| b.id == BoneId::Head).unwrap();
+        // Head neck pivot sits 0.75 blocks above torso hips pivot
+        assert!((head.world_pivot.y - body.world_pivot.y - 0.75).abs() < 1e-4);
+    }
+
+    #[test]
+    fn sequence_json_roundtrip() {
+        let seq = Sequence::demo();
+        let json = serde_json::to_string(&seq).expect("serialize");
+        let back: Sequence = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back.name, seq.name);
+        assert_eq!(back.actors.len(), 2);
+        assert_eq!(back.trigger.dialogue.len(), 3);
+    }
+
+    #[test]
+    fn sequence_looping_and_frame_step() {
+        let mut seq = Sequence::demo();
+        seq.current_time = 5.9;
+        seq.advance(0.2);
+        assert!(seq.current_time < 0.2);
+        seq.playing = false;
+        let f0 = seq.current_frame();
+        seq.step_frames(5);
+        assert_eq!(seq.current_frame(), f0 + 5);
+    }
+
+    #[test]
+    fn bezier_handles_shape_overshoot_and_roundtrip() {
+        let mut ch = Channel::new();
+        ch.set_key(0.0, 0.0, Interpolation::Bezier);
+        ch.set_key(2.0, 10.0, Interpolation::Bezier);
+        // Drag outgoing handle strongly upward to create overshoot above 10.0
+        ch.keys[0].out_tangent = [0.4, 24.0];
+        ch.keys[1].in_tangent = [-0.4, 8.0];
+        let mid = ch.sample(1.0, 0.0);
+        assert!(mid > 12.0, "expected Bezier overshoot > 12.0, got {mid}");
+        assert!((ch.sample(0.0, 0.0) - 0.0).abs() < 1e-4);
+        assert!((ch.sample(2.0, 0.0) - 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn world_edits_deduplicate_and_serialize_cleanly() {
+        let mut seq = Sequence::demo();
+        seq.upsert_world_edit(1, 0, 2, "minecraft:gold_block".into());
+        seq.upsert_world_edit(1, 0, 2, "minecraft:diamond_block".into());
+        seq.upsert_world_edit(2, 0, 2, "minecraft:lantern".into());
+        assert_eq!(seq.world_edits.len(), 2);
+        assert_eq!(seq.world_edits[0].block_id, "minecraft:diamond_block");
+
+        let json = serde_json::to_string(&seq).expect("serialize");
+        let back: Sequence = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back.world_edits, seq.world_edits);
+    }
+}

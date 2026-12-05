@@ -1,0 +1,12 @@
+[package]
+name = "studio-rigging"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Blockbench (.bbmodel) hierarchical model importer and 2-bone IK solver for MC Rust Studio"
+
+[dependencies]
+glam.workspace = true
+png = "0.18"
+serde.workspace = true
+serde_json.workspace = true

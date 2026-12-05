@@ -1,0 +1,10 @@
+[package]
+name = "studio-scripting"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Embedded Rhai scripting runtime with hot-reload for MC Rust Studio narrative experiences & custom tools"
+
+[dependencies]
+rhai = { version = "1.24", features = ["sync"] }
+serde.workspace = true

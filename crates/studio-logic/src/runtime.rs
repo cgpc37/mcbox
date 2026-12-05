@@ -1,0 +1,847 @@
+//! Deterministic, renderer-agnostic execution engine for [`NodeGraph`].
+//!
+//! Drive the runtime from a host game loop or preview panel via [`GraphRuntime::fire`],
+//! [`GraphRuntime::tick`], and [`GraphRuntime::choose`]. Every interaction returns a pure
+//! `Vec<LogicEffect>` describing side effects for the host to execute.
+
+use crate::graph::{NodeGraph, NodeId, NodeKind, PortKind, Value};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Default duration (seconds) a recently executed node stays highlighted in the live trail.
+pub const DEFAULT_TRAIL_SECONDS: f32 = 1.25;
+
+/// Default maximum node evaluations per `fire` / `tick` / `choose` call to prevent infinite loops.
+pub const DEFAULT_MAX_STEPS_PER_TICK: usize = 256;
+
+/// External event fed into [`GraphRuntime::fire`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum LogicEvent {
+    Start,
+    TriggerEnter {
+        zone: String,
+        #[serde(default)]
+        entity: String,
+    },
+    NpcInteract {
+        npc: String,
+    },
+    BlockPlaced {
+        block: String,
+        #[serde(default)]
+        pos: [i32; 3],
+    },
+    ItemUsed {
+        item: String,
+    },
+}
+
+/// Active dialogue box state exposed by [`GraphRuntime::pending_dialogue`] and [`LogicEffect::ShowDialogue`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DialogueView {
+    pub node_id: NodeId,
+    pub speaker: String,
+    pub portrait_skin: String,
+    pub text: String,
+    pub choices: Vec<String>,
+}
+
+/// Side effect emitted by [`GraphRuntime`] for the host engine (editor, Horizon, or play mode).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum LogicEffect {
+    ShowDialogue(DialogueView),
+    HideDialogue,
+    PlayCutscene {
+        sequence: String,
+    },
+    SwitchCamera {
+        camera: String,
+    },
+    MoveNpc {
+        npc: String,
+        target: [f32; 3],
+        speed: f32,
+    },
+    PlayAnimation {
+        actor: String,
+        clip: String,
+    },
+    SetTimeOfDay {
+        time: f32,
+    },
+    GiveItem {
+        item: String,
+        count: u32,
+    },
+    PlaceBlock {
+        pos: [i32; 3],
+        state: String,
+    },
+    RunRhaiScript {
+        source: String,
+    },
+    ShowSubtitle {
+        text: String,
+        seconds: f32,
+    },
+    VarChanged {
+        name: String,
+        value: Value,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct PendingDialogue {
+    view: DialogueView,
+    /// Node whose output exec port should be resumed on `choose` / `advance_dialogue`.
+    continue_node: NodeId,
+    /// Optional preceding `Dialogue` node when fused with a `Choice` node.
+    dialogue_node: Option<NodeId>,
+    is_choice: bool,
+}
+
+#[derive(Clone, Debug)]
+struct PendingWait {
+    node_id: NodeId,
+    remaining: f32,
+}
+
+#[derive(Clone, Debug)]
+struct PendingMove {
+    node_id: NodeId,
+    npc: String,
+    target: [f32; 3],
+    remaining: f32,
+}
+
+#[derive(Clone, Debug)]
+struct TimerState {
+    node_id: NodeId,
+    elapsed: f32,
+    fired_once: bool,
+}
+
+/// Pure, deterministic execution runtime for a [`NodeGraph`].
+#[derive(Clone, Debug)]
+pub struct GraphRuntime {
+    graph: NodeGraph,
+    /// Live variable store initialized from [`NodeGraph::variables`].
+    pub vars: BTreeMap<String, Value>,
+    /// Optional host-updated item counts used by [`NodeKind::HasItem`] when no callback is passed.
+    pub inventory_snapshot: BTreeMap<String, u32>,
+    /// Optional tracked NPC world positions used to estimate [`NodeKind::MoveNpc`] travel durations.
+    pub npc_positions: BTreeMap<String, [f32; 3]>,
+    /// Safety cap on node executions per step to prevent infinite loops.
+    pub max_steps_per_tick: usize,
+    /// Set to `true` if the most recent `fire`/`tick`/`choose` hit `max_steps_per_tick`.
+    pub loop_guard_tripped: bool,
+    /// Seconds that executed nodes remain lit in [`Self::recent_trail`] / [`Self::active_nodes`].
+    pub trail_duration: f32,
+
+    pending_dialogue: Option<PendingDialogue>,
+    pending_waits: Vec<PendingWait>,
+    pending_moves: Vec<PendingMove>,
+    timers: Vec<TimerState>,
+    trail: Vec<(NodeId, f32)>,
+    /// Cached data outputs from the most recently triggered event nodes (`(node_id, port) -> Value`).
+    event_outputs: BTreeMap<(NodeId, usize), Value>,
+}
+
+impl GraphRuntime {
+    /// Creates a fresh runtime bound to a snapshot of `graph`.
+    pub fn new(graph: &NodeGraph) -> Self {
+        let mut rt = Self {
+            graph: graph.clone(),
+            vars: graph.variables.clone(),
+            inventory_snapshot: BTreeMap::new(),
+            npc_positions: BTreeMap::new(),
+            max_steps_per_tick: DEFAULT_MAX_STEPS_PER_TICK,
+            loop_guard_tripped: false,
+            trail_duration: DEFAULT_TRAIL_SECONDS,
+            pending_dialogue: None,
+            pending_waits: Vec::new(),
+            pending_moves: Vec::new(),
+            timers: Vec::new(),
+            trail: Vec::new(),
+            event_outputs: BTreeMap::new(),
+        };
+        rt.init_timers();
+        rt
+    }
+
+    /// Replaces the graph snapshot and resets runtime execution state.
+    pub fn reload_graph(&mut self, graph: &NodeGraph) {
+        self.graph = graph.clone();
+        self.reset();
+    }
+
+    /// Resets variables, pending waits/dialogues, timers, and highlight trails.
+    pub fn reset(&mut self) {
+        self.vars = self.graph.variables.clone();
+        self.pending_dialogue = None;
+        self.pending_waits.clear();
+        self.pending_moves.clear();
+        self.trail.clear();
+        self.event_outputs.clear();
+        self.loop_guard_tripped = false;
+        self.init_timers();
+    }
+
+    /// Returns the graph snapshot currently loaded into this runtime.
+    pub fn graph(&self) -> &NodeGraph {
+        &self.graph
+    }
+
+    /// Replaces the cached inventory snapshot used by `HasItem` nodes when no callback is provided.
+    pub fn set_inventory_snapshot(&mut self, counts: BTreeMap<String, u32>) {
+        self.inventory_snapshot = counts;
+    }
+
+    /// Sets the cached count of a single item in [`Self::inventory_snapshot`].
+    pub fn set_item_count(&mut self, item: impl Into<String>, count: u32) {
+        self.inventory_snapshot.insert(item.into(), count);
+    }
+
+    /// Updates a tracked NPC's world position for `MoveNpc` duration calculations.
+    pub fn set_npc_position(&mut self, npc: impl Into<String>, pos: [f32; 3]) {
+        self.npc_positions.insert(npc.into(), pos);
+    }
+
+    /// Returns the currently displayed dialogue/choice prompt, if execution is waiting on player input.
+    pub fn pending_dialogue(&self) -> Option<DialogueView> {
+        self.pending_dialogue.as_ref().map(|p| p.view.clone())
+    }
+
+    /// Returns nodes that are currently waiting (dialogue, wait, move) OR in the recent execution trail.
+    /// Pass this slice directly to [`crate::editor::node_editor`] for live highlight glow.
+    pub fn active_nodes(&self) -> Vec<NodeId> {
+        let mut set = BTreeSet::new();
+        if let Some(p) = &self.pending_dialogue {
+            set.insert(p.continue_node);
+            if let Some(d) = p.dialogue_node {
+                set.insert(d);
+            }
+        }
+        for w in &self.pending_waits {
+            set.insert(w.node_id);
+        }
+        for m in &self.pending_moves {
+            set.insert(m.node_id);
+        }
+        for &(id, ttl) in &self.trail {
+            if ttl > 0.0 {
+                set.insert(id);
+            }
+        }
+        set.into_iter().collect()
+    }
+
+    /// Returns the `(node_id, remaining_seconds)` recently-executed highlight trail.
+    pub fn recent_trail(&self) -> &[(NodeId, f32)] {
+        &self.trail
+    }
+
+    /// Fires a [`LogicEvent`] using the runtime's internal [`Self::inventory_snapshot`].
+    pub fn fire(&mut self, event: LogicEvent) -> Vec<LogicEffect> {
+        let snap = self.inventory_snapshot.clone();
+        self.fire_with_inventory(event, &|item, count| {
+            snap.get(item).copied().unwrap_or(0) >= count
+        })
+    }
+
+    /// Fires a [`LogicEvent`] using a custom `has_item(item_id, required_count)` query callback.
+    pub fn fire_with_inventory(
+        &mut self,
+        event: LogicEvent,
+        has_item: &dyn Fn(&str, u32) -> bool,
+    ) -> Vec<LogicEffect> {
+        self.loop_guard_tripped = false;
+        let mut effects = Vec::new();
+        let mut steps = 0usize;
+
+        let matching_events: Vec<NodeId> = self
+            .graph
+            .nodes
+            .iter()
+            .filter_map(|node| match (&event, &node.kind) {
+                (LogicEvent::Start, NodeKind::OnStart) => Some(node.id),
+                (LogicEvent::TriggerEnter { zone, .. }, NodeKind::OnTriggerEnter { zone: z })
+                    if z.is_empty() || z == zone =>
+                {
+                    Some(node.id)
+                }
+                (LogicEvent::NpcInteract { npc }, NodeKind::OnNpcInteract { npc: n })
+                    if n.is_empty() || n == npc =>
+                {
+                    Some(node.id)
+                }
+                (LogicEvent::BlockPlaced { block, .. }, NodeKind::OnBlockPlaced { block: b })
+                    if b.is_empty()
+                        || b == block
+                        || block
+                            .strip_prefix(b.as_str())
+                            .is_some_and(|rest| rest.starts_with('[')) =>
+                {
+                    Some(node.id)
+                }
+                (LogicEvent::ItemUsed { item }, NodeKind::OnItemUsed { item: i })
+                    if i.is_empty() || i == item =>
+                {
+                    Some(node.id)
+                }
+                _ => None,
+            })
+            .collect();
+
+        for event_id in matching_events {
+            // Cache data outputs for this firing event node.
+            match &event {
+                LogicEvent::TriggerEnter { entity, .. } => {
+                    self.event_outputs
+                        .insert((event_id, 1), Value::Entity(entity.clone()));
+                }
+                LogicEvent::NpcInteract { npc } => {
+                    self.event_outputs
+                        .insert((event_id, 1), Value::Entity(npc.clone()));
+                }
+                LogicEvent::BlockPlaced { block, .. } => {
+                    self.event_outputs
+                        .insert((event_id, 1), Value::Text(block.clone()));
+                }
+                LogicEvent::ItemUsed { item } => {
+                    self.event_outputs
+                        .insert((event_id, 1), Value::Text(item.clone()));
+                }
+                LogicEvent::Start => {}
+            }
+
+            self.touch_trail(event_id);
+            self.follow_exec_from(event_id, 0, has_item, &mut effects, &mut steps);
+            if self.loop_guard_tripped {
+                break;
+            }
+        }
+
+        effects
+    }
+
+    /// Advances timers (`OnTimer`), `Wait` nodes, `MoveNpc` travel durations, and highlight trails.
+    pub fn tick(&mut self, dt: f32) -> Vec<LogicEffect> {
+        let snap = self.inventory_snapshot.clone();
+        self.tick_with_inventory(dt, &|item, count| {
+            snap.get(item).copied().unwrap_or(0) >= count
+        })
+    }
+
+    /// Advances timers/waits/moves using a custom `has_item` query callback.
+    pub fn tick_with_inventory(
+        &mut self,
+        dt: f32,
+        has_item: &dyn Fn(&str, u32) -> bool,
+    ) -> Vec<LogicEffect> {
+        self.loop_guard_tripped = false;
+        let dt = dt.max(0.0);
+        if dt == 0.0 {
+            return Vec::new();
+        }
+
+        // Decay trail highlights
+        for (_, ttl) in &mut self.trail {
+            *ttl -= dt;
+        }
+        self.trail.retain(|(_, ttl)| *ttl > 0.0);
+
+        let mut effects = Vec::new();
+        let mut steps = 0usize;
+
+        // 1. Complete Wait nodes whose countdown reached zero
+        let mut completed_waits = Vec::new();
+        let mut remaining_waits = Vec::with_capacity(self.pending_waits.len());
+        for mut w in self.pending_waits.drain(..) {
+            w.remaining -= dt;
+            if w.remaining <= 0.0 {
+                completed_waits.push(w.node_id);
+            } else {
+                remaining_waits.push(w);
+            }
+        }
+        self.pending_waits = remaining_waits;
+
+        for node_id in completed_waits {
+            self.touch_trail(node_id);
+            self.follow_exec_from(node_id, 0, has_item, &mut effects, &mut steps);
+            if self.loop_guard_tripped {
+                return effects;
+            }
+        }
+
+        // 2. Complete MoveNpc durations
+        let mut completed_moves = Vec::new();
+        let mut remaining_moves = Vec::with_capacity(self.pending_moves.len());
+        for mut m in self.pending_moves.drain(..) {
+            m.remaining -= dt;
+            if m.remaining <= 0.0 {
+                completed_moves.push(m);
+            } else {
+                remaining_moves.push(m);
+            }
+        }
+        self.pending_moves = remaining_moves;
+
+        for m in completed_moves {
+            self.npc_positions.insert(m.npc, m.target);
+            self.touch_trail(m.node_id);
+            self.follow_exec_from(m.node_id, 0, has_item, &mut effects, &mut steps);
+            if self.loop_guard_tripped {
+                return effects;
+            }
+        }
+
+        // 3. Fire OnTimer event nodes
+        let mut timer_triggers = Vec::new();
+        for timer in &mut self.timers {
+            let Some(node) = self.graph.node(timer.node_id) else {
+                continue;
+            };
+            let NodeKind::OnTimer { seconds, repeat } = node.kind else {
+                continue;
+            };
+            if seconds <= 0.0 || (!repeat && timer.fired_once) {
+                continue;
+            }
+            timer.elapsed += dt;
+            let mut fires_this_tick = 0usize;
+            while timer.elapsed >= seconds {
+                timer_triggers.push(timer.node_id);
+                fires_this_tick += 1;
+                if repeat {
+                    timer.elapsed -= seconds;
+                    if fires_this_tick >= self.max_steps_per_tick {
+                        self.loop_guard_tripped = true;
+                        break;
+                    }
+                } else {
+                    timer.fired_once = true;
+                    timer.elapsed = 0.0;
+                    break;
+                }
+            }
+        }
+
+        for timer_id in timer_triggers {
+            self.touch_trail(timer_id);
+            self.follow_exec_from(timer_id, 0, has_item, &mut effects, &mut steps);
+            if self.loop_guard_tripped {
+                break;
+            }
+        }
+
+        effects
+    }
+
+    /// Selects `option_idx` when a `Choice` (or single-continue `Dialogue`) is pending.
+    pub fn choose(&mut self, option_idx: usize) -> Vec<LogicEffect> {
+        let snap = self.inventory_snapshot.clone();
+        self.choose_with_inventory(option_idx, &|item, count| {
+            snap.get(item).copied().unwrap_or(0) >= count
+        })
+    }
+
+    /// Selects `option_idx` with a custom `has_item` query callback.
+    pub fn choose_with_inventory(
+        &mut self,
+        option_idx: usize,
+        has_item: &dyn Fn(&str, u32) -> bool,
+    ) -> Vec<LogicEffect> {
+        self.loop_guard_tripped = false;
+        let Some(pending) = self.pending_dialogue.clone() else {
+            return Vec::new();
+        };
+
+        let out_port = if pending.is_choice {
+            if option_idx >= pending.view.choices.len() {
+                return Vec::new();
+            }
+            option_idx
+        } else {
+            if option_idx != 0 {
+                return Vec::new();
+            }
+            0
+        };
+
+        self.pending_dialogue = None;
+        let mut effects = Vec::new();
+        let mut steps = 0usize;
+        self.touch_trail(pending.continue_node);
+        self.follow_exec_from(
+            pending.continue_node,
+            out_port,
+            has_item,
+            &mut effects,
+            &mut steps,
+        );
+
+        // Only emit HideDialogue when no subsequent Dialogue/Choice took over the box.
+        if self.pending_dialogue.is_none() {
+            effects.insert(0, LogicEffect::HideDialogue);
+        }
+
+        effects
+    }
+
+    /// Advances a pending choice-less `Dialogue` node (equivalent to `choose(0)`).
+    pub fn advance_dialogue(&mut self) -> Vec<LogicEffect> {
+        self.choose(0)
+    }
+
+    fn init_timers(&mut self) {
+        self.timers.clear();
+        for node in &self.graph.nodes {
+            if matches!(node.kind, NodeKind::OnTimer { .. }) {
+                self.timers.push(TimerState {
+                    node_id: node.id,
+                    elapsed: 0.0,
+                    fired_once: false,
+                });
+            }
+        }
+    }
+
+    fn touch_trail(&mut self, node_id: NodeId) {
+        if let Some(entry) = self.trail.iter_mut().find(|(id, _)| *id == node_id) {
+            entry.1 = self.trail_duration;
+        } else {
+            self.trail.push((node_id, self.trail_duration));
+        }
+    }
+
+    fn follow_exec_from(
+        &mut self,
+        from_node: NodeId,
+        from_port: usize,
+        has_item: &dyn Fn(&str, u32) -> bool,
+        effects: &mut Vec<LogicEffect>,
+        steps: &mut usize,
+    ) {
+        let targets: Vec<NodeId> = self
+            .graph
+            .links
+            .iter()
+            .filter(|l| l.from == (from_node, from_port))
+            .filter(|l| {
+                self.graph
+                    .node(l.to.0)
+                    .and_then(|n| n.kind.schema().inputs.get(l.to.1).map(|p| p.kind))
+                    == Some(PortKind::Exec)
+            })
+            .map(|l| l.to.0)
+            .collect();
+
+        for target in targets {
+            self.exec_node(target, has_item, effects, steps);
+            if self.loop_guard_tripped {
+                return;
+            }
+        }
+    }
+
+    fn exec_node(
+        &mut self,
+        node_id: NodeId,
+        has_item: &dyn Fn(&str, u32) -> bool,
+        effects: &mut Vec<LogicEffect>,
+        steps: &mut usize,
+    ) {
+        if *steps >= self.max_steps_per_tick {
+            self.loop_guard_tripped = true;
+            return;
+        }
+        *steps += 1;
+
+        let Some(node) = self.graph.node(node_id).cloned() else {
+            return;
+        };
+        self.touch_trail(node_id);
+
+        match node.kind {
+            // Event nodes don't execute via incoming exec links, skip safely.
+            NodeKind::OnStart
+            | NodeKind::OnTriggerEnter { .. }
+            | NodeKind::OnNpcInteract { .. }
+            | NodeKind::OnBlockPlaced { .. }
+            | NodeKind::OnItemUsed { .. }
+            | NodeKind::OnTimer { .. }
+            | NodeKind::GetVar { .. }
+            | NodeKind::CompareVar { .. }
+            | NodeKind::HasItem { .. } => {}
+
+            NodeKind::Dialogue {
+                speaker,
+                portrait_skin,
+                text,
+            } => {
+                let resolved_text = self
+                    .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
+                    .map(|v| v.as_text())
+                    .unwrap_or(text);
+
+                // If directly linked to a single Choice node with options, fuse them into one
+                // DialogueView so the UI displays speaker + text + choices together seamlessly.
+                let next_exec_targets: Vec<NodeId> = self
+                    .graph
+                    .links
+                    .iter()
+                    .filter(|l| l.from == (node_id, 0))
+                    .map(|l| l.to.0)
+                    .collect();
+
+                if next_exec_targets.len() == 1
+                    && let Some(choice_node) = self.graph.node(next_exec_targets[0]).cloned()
+                    && let NodeKind::Choice { options, .. } = choice_node.kind
+                    && !options.is_empty()
+                {
+                    self.touch_trail(choice_node.id);
+                    let view = DialogueView {
+                        node_id: choice_node.id,
+                        speaker,
+                        portrait_skin,
+                        text: resolved_text,
+                        choices: options,
+                    };
+                    self.pending_dialogue = Some(PendingDialogue {
+                        view: view.clone(),
+                        continue_node: choice_node.id,
+                        dialogue_node: Some(node_id),
+                        is_choice: true,
+                    });
+                    effects.push(LogicEffect::ShowDialogue(view));
+                } else {
+                    let view = DialogueView {
+                        node_id,
+                        speaker,
+                        portrait_skin,
+                        text: resolved_text,
+                        choices: Vec::new(),
+                    };
+                    self.pending_dialogue = Some(PendingDialogue {
+                        view: view.clone(),
+                        continue_node: node_id,
+                        dialogue_node: Some(node_id),
+                        is_choice: false,
+                    });
+                    effects.push(LogicEffect::ShowDialogue(view));
+                }
+            }
+
+            NodeKind::Choice { prompt, options } => {
+                if options.is_empty() {
+                    return;
+                }
+                let view = DialogueView {
+                    node_id,
+                    speaker: String::new(),
+                    portrait_skin: String::new(),
+                    text: prompt,
+                    choices: options,
+                };
+                self.pending_dialogue = Some(PendingDialogue {
+                    view: view.clone(),
+                    continue_node: node_id,
+                    dialogue_node: None,
+                    is_choice: true,
+                });
+                effects.push(LogicEffect::ShowDialogue(view));
+            }
+
+            NodeKind::SetVar { name, value } => {
+                self.vars.insert(name.clone(), value.clone());
+                effects.push(LogicEffect::VarChanged { name, value });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::Branch => {
+                let cond = self
+                    .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
+                    .map(|v| v.as_bool())
+                    .unwrap_or(false);
+                let out_port = if cond { 0 } else { 1 };
+                self.follow_exec_from(node_id, out_port, has_item, effects, steps);
+            }
+
+            NodeKind::Wait { seconds } => {
+                if seconds <= 0.0 {
+                    self.follow_exec_from(node_id, 0, has_item, effects, steps);
+                } else {
+                    self.pending_waits.push(PendingWait {
+                        node_id,
+                        remaining: seconds,
+                    });
+                }
+            }
+
+            NodeKind::PlayCutscene { sequence } => {
+                effects.push(LogicEffect::PlayCutscene { sequence });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::SwitchCamera { camera } => {
+                effects.push(LogicEffect::SwitchCamera { camera });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::MoveNpc { npc, target, speed } => {
+                let npc_name = self
+                    .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
+                    .map(|v| v.as_entity())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(npc);
+
+                effects.push(LogicEffect::MoveNpc {
+                    npc: npc_name.clone(),
+                    target,
+                    speed,
+                });
+
+                let start = self
+                    .npc_positions
+                    .get(&npc_name)
+                    .copied()
+                    .unwrap_or([0.0, 0.0, 0.0]);
+                let dx = target[0] - start[0];
+                let dy = target[1] - start[1];
+                let dz = target[2] - start[2];
+                let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+
+                if speed > 1e-4 && dist > 1e-4 {
+                    self.pending_moves.push(PendingMove {
+                        node_id,
+                        npc: npc_name,
+                        target,
+                        remaining: dist / speed,
+                    });
+                } else {
+                    self.npc_positions.insert(npc_name, target);
+                    self.follow_exec_from(node_id, 0, has_item, effects, steps);
+                }
+            }
+
+            NodeKind::PlayAnimation { actor, clip } => {
+                let actor_name = self
+                    .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
+                    .map(|v| v.as_entity())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(actor);
+                effects.push(LogicEffect::PlayAnimation {
+                    actor: actor_name,
+                    clip,
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::SetTimeOfDay { time } => {
+                let resolved_time = self
+                    .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
+                    .map(|v| v.as_number() as f32)
+                    .unwrap_or(time)
+                    .clamp(0.0, 1.0);
+                effects.push(LogicEffect::SetTimeOfDay {
+                    time: resolved_time,
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::GiveItem { item, count } => {
+                effects.push(LogicEffect::GiveItem { item, count });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::PlaceBlock { pos, state } => {
+                effects.push(LogicEffect::PlaceBlock { pos, state });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::RunRhaiScript { source } => {
+                effects.push(LogicEffect::RunRhaiScript { source });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::ShowSubtitle { text, seconds } => {
+                let resolved_text = self
+                    .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
+                    .map(|v| v.as_text())
+                    .unwrap_or(text);
+                effects.push(LogicEffect::ShowSubtitle {
+                    text: resolved_text,
+                    seconds,
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+        }
+    }
+
+    fn eval_input(
+        &mut self,
+        node_id: NodeId,
+        input_port: usize,
+        has_item: &dyn Fn(&str, u32) -> bool,
+        visited: &mut BTreeSet<NodeId>,
+    ) -> Option<Value> {
+        let link = self
+            .graph
+            .links
+            .iter()
+            .find(|l| l.to == (node_id, input_port))?
+            .clone();
+        self.eval_output(link.from.0, link.from.1, has_item, visited)
+    }
+
+    fn eval_output(
+        &mut self,
+        node_id: NodeId,
+        output_port: usize,
+        has_item: &dyn Fn(&str, u32) -> bool,
+        visited: &mut BTreeSet<NodeId>,
+    ) -> Option<Value> {
+        if !visited.insert(node_id) {
+            return None;
+        }
+        let node = self.graph.node(node_id)?.clone();
+        self.touch_trail(node_id);
+
+        let result = match node.kind {
+            NodeKind::GetVar { name } => {
+                let raw = self
+                    .vars
+                    .get(&name)
+                    .cloned()
+                    .unwrap_or_else(|| Value::Text(String::new()));
+                match output_port {
+                    0 => Some(Value::Text(raw.as_text())),
+                    1 => Some(Value::Number(raw.as_number())),
+                    2 => Some(Value::Bool(raw.as_bool())),
+                    _ => Some(raw),
+                }
+            }
+            NodeKind::CompareVar { name, op, value } => {
+                let current = self
+                    .vars
+                    .get(&name)
+                    .cloned()
+                    .unwrap_or_else(|| Value::default_for(value.port_kind()));
+                Some(Value::Bool(op.eval(&current, &value)))
+            }
+            NodeKind::HasItem { item, count } => Some(Value::Bool(has_item(&item, count))),
+            NodeKind::OnTriggerEnter { .. }
+            | NodeKind::OnNpcInteract { .. }
+            | NodeKind::OnBlockPlaced { .. }
+            | NodeKind::OnItemUsed { .. } => self.event_outputs.get(&(node_id, output_port)).cloned(),
+            _ => None,
+        };
+
+        visited.remove(&node_id);
+        result
+    }
+}

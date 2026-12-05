@@ -1,0 +1,25 @@
+# Rust / Cargo build outputs
+/target/
+**/target/
+Cargo.lock
+
+# Vendor Horizon base (managed separately as MIT upstream checkout)
+/vendor/
+
+# Local runtime, caches, and prepared Mojang resources (NEVER COMMIT)
+/.local/
+/prepared/
+/runtime/
+/saves/
+/screenshots/
+*.jar
+*.mrpack
+options.txt
+horizon-*.txt
+sunrise-*.txt
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
