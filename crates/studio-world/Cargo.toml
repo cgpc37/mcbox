@@ -3,7 +3,7 @@ name = "studio-world"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Minecraft block catalog, BlockState schema, procedural world generation and scene management (renderer-agnostic)"
+description = "Minecraft block catalog, BlockState schema, and Horizon World-as-Project management (renderer-agnostic)"
 
 [dependencies]
 egui.workspace = true

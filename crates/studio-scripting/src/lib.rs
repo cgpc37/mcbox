@@ -7,7 +7,9 @@ use rhai::{AST, Dynamic, Engine, Scope};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-/// Engine side-effect emitted by a Rhai script during `on_start`, `on_update`, or `on_trigger_enter`.
+/// Engine side-effect emitted by a Rhai script during lifecycle hooks (`on_start`, `on_update`,
+/// `on_trigger_enter`, `on_dialogue_action`, `on_block_break`, `on_block_place`,
+/// `on_entity_interact`) or inline snippets.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScriptEffect {
     Log(String),
@@ -25,6 +27,45 @@ pub enum ScriptEffect {
         actor: usize,
         yaw_deg: f32,
     },
+    /// Runs a real Minecraft 26.3 server command via Horizon's integrated server.
+    RunMcCommand(String),
+    /// Mutates a real block in Horizon's live Minecraft 26.3 world (with lighting & `.mca` save).
+    SetBlock {
+        pos: [i32; 3],
+        block_state: String,
+    },
+    /// Summons a real Minecraft 26.3 mob/entity in Horizon's live world.
+    SummonEntity {
+        kind: String,
+        pos: [f32; 3],
+        custom_name: String,
+    },
+    /// Mutates a real Minecraft 26.3 gamerule live.
+    SetGamerule {
+        rule: String,
+        value: String,
+    },
+    /// Toggles any of Horizon's 15 vanilla HUD layers (or `"all"`).
+    SetVanillaHudVisible {
+        layer: String,
+        visible: bool,
+    },
+    /// Switches the GPU PostFX preset stack (e.g. `"Cinema 35mm"`, `"VHS 1994"`, `"Clean"`).
+    SetPostFx(String),
+}
+
+fn dynamic_to_f32(val: Dynamic) -> f32 {
+    if let Ok(f) = val.as_float() {
+        f as f32
+    } else if let Ok(i) = val.as_int() {
+        i as f32
+    } else {
+        0.0
+    }
+}
+
+fn clamp_i64_to_i32(v: i64) -> i32 {
+    v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
 #[derive(Default)]
@@ -188,6 +229,86 @@ impl ScriptRuntime {
                     .unwrap_or_default()
             });
         }
+        // ── Real Minecraft 26.3 Host Functions ───────────────────────────────
+        {
+            let b = bus.clone();
+            engine.register_fn("run_command", move |cmd: &str| {
+                if let Ok(mut g) = b.lock() {
+                    g.effects.push(ScriptEffect::RunMcCommand(cmd.to_string()));
+                }
+            });
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn("set_block", move |x: i64, y: i64, z: i64, block_state: &str| {
+                if let Ok(mut g) = b.lock() {
+                    g.effects.push(ScriptEffect::SetBlock {
+                        pos: [clamp_i64_to_i32(x), clamp_i64_to_i32(y), clamp_i64_to_i32(z)],
+                        block_state: block_state.to_string(),
+                    });
+                }
+            });
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn(
+                "summon",
+                move |kind: &str, x: Dynamic, y: Dynamic, z: Dynamic, name: &str| {
+                    if let Ok(mut g) = b.lock() {
+                        g.effects.push(ScriptEffect::SummonEntity {
+                            kind: kind.to_string(),
+                            pos: [dynamic_to_f32(x), dynamic_to_f32(y), dynamic_to_f32(z)],
+                            custom_name: name.to_string(),
+                        });
+                    }
+                },
+            );
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn(
+                "summon",
+                move |kind: &str, x: Dynamic, y: Dynamic, z: Dynamic| {
+                    if let Ok(mut g) = b.lock() {
+                        g.effects.push(ScriptEffect::SummonEntity {
+                            kind: kind.to_string(),
+                            pos: [dynamic_to_f32(x), dynamic_to_f32(y), dynamic_to_f32(z)],
+                            custom_name: String::new(),
+                        });
+                    }
+                },
+            );
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn("set_gamerule", move |rule: &str, value: Dynamic| {
+                if let Ok(mut g) = b.lock() {
+                    g.effects.push(ScriptEffect::SetGamerule {
+                        rule: rule.to_string(),
+                        value: value.to_string(),
+                    });
+                }
+            });
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn("set_hud_layer", move |layer: &str, visible: bool| {
+                if let Ok(mut g) = b.lock() {
+                    g.effects.push(ScriptEffect::SetVanillaHudVisible {
+                        layer: layer.to_string(),
+                        visible,
+                    });
+                }
+            });
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn("set_postfx", move |preset: &str| {
+                if let Ok(mut g) = b.lock() {
+                    g.effects.push(ScriptEffect::SetPostFx(preset.to_string()));
+                }
+            });
+        }
 
         let mut rt = Self {
             engine,
@@ -247,6 +368,46 @@ impl ScriptRuntime {
 
     pub fn call_on_dialogue_action(&mut self, action: &str) -> Vec<ScriptEffect> {
         self.invoke("on_dialogue_action", (action.to_string(),))
+    }
+
+    /// Invokes `on_block_break(block_id, x, y, z)` when a block is broken in the live Minecraft 26.3 world.
+    pub fn call_on_block_break(
+        &mut self,
+        block_id: &str,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Vec<ScriptEffect> {
+        self.invoke(
+            "on_block_break",
+            (block_id.to_string(), i64::from(x), i64::from(y), i64::from(z)),
+        )
+    }
+
+    /// Invokes `on_block_place(block_id, x, y, z)` when a block is placed in the live Minecraft 26.3 world.
+    pub fn call_on_block_place(
+        &mut self,
+        block_id: &str,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Vec<ScriptEffect> {
+        self.invoke(
+            "on_block_place",
+            (block_id.to_string(), i64::from(x), i64::from(y), i64::from(z)),
+        )
+    }
+
+    /// Invokes `on_entity_interact(entity_kind, custom_name)` when the player right-clicks a live Minecraft mob/entity.
+    pub fn call_on_entity_interact(
+        &mut self,
+        entity_kind: &str,
+        custom_name: &str,
+    ) -> Vec<ScriptEffect> {
+        self.invoke(
+            "on_entity_interact",
+            (entity_kind.to_string(), custom_name.to_string()),
+        )
     }
 
     /// Evaluates an arbitrary Rhai snippet (used by `studio-logic` `RunRhaiScript` nodes
@@ -341,8 +502,10 @@ mod tests {
 
     #[test]
     fn hot_reload_preserves_stability_on_syntax_error() {
-        let mut rt = ScriptRuntime::default();
-        rt.source = "fn broken( { !!!".to_string();
+        let mut rt = ScriptRuntime {
+            source: "fn broken( { !!!".to_string(),
+            ..Default::default()
+        };
         assert!(rt.compile().is_err());
         assert!(rt.last_error.is_some());
 
@@ -359,5 +522,119 @@ mod tests {
         assert!(eff.contains(&ScriptEffect::SetTimeOfDay(0.75)));
         assert!(eff.contains(&ScriptEffect::Log("hi".to_string())));
         assert_eq!(rt.vars_snapshot().get("quest").map(String::as_str), Some("done"));
+    }
+
+    #[test]
+    fn real_mc_26_3_host_functions_emit_exact_effects() {
+        let mut rt = ScriptRuntime::default();
+        let eff = rt.eval_snippet(
+            r#"
+            run_command("weather clear");
+            set_block(10, 64, -5, "minecraft:diamond_block");
+            summon("minecraft:villager", 10.5, 65.0, -4.5, "Blacksmith");
+            summon("minecraft:allay", 11, 66, -4);
+            set_gamerule("doDaylightCycle", "false");
+            set_gamerule("keepInventory", true);
+            set_hud_layer("hotbar", false);
+            set_postfx("Cinema 35mm");
+            "#,
+        );
+        assert!(rt.last_error.is_none(), "unexpected error: {:?}", rt.last_error);
+        assert_eq!(
+            eff,
+            vec![
+                ScriptEffect::RunMcCommand("weather clear".to_string()),
+                ScriptEffect::SetBlock {
+                    pos: [10, 64, -5],
+                    block_state: "minecraft:diamond_block".to_string(),
+                },
+                ScriptEffect::SummonEntity {
+                    kind: "minecraft:villager".to_string(),
+                    pos: [10.5, 65.0, -4.5],
+                    custom_name: "Blacksmith".to_string(),
+                },
+                ScriptEffect::SummonEntity {
+                    kind: "minecraft:allay".to_string(),
+                    pos: [11.0, 66.0, -4.0],
+                    custom_name: String::new(),
+                },
+                ScriptEffect::SetGamerule {
+                    rule: "doDaylightCycle".to_string(),
+                    value: "false".to_string(),
+                },
+                ScriptEffect::SetGamerule {
+                    rule: "keepInventory".to_string(),
+                    value: "true".to_string(),
+                },
+                ScriptEffect::SetVanillaHudVisible {
+                    layer: "hotbar".to_string(),
+                    visible: false,
+                },
+                ScriptEffect::SetPostFx("Cinema 35mm".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn real_mc_26_3_block_break_and_entity_interact_hooks_fire_cleanly() {
+        let script = r#"
+            fn on_block_break(block_id, x, y, z) {
+                if block_id == "minecraft:diamond_ore" {
+                    set_block(x, y, z, "minecraft:torch");
+                    run_command("say Found diamond at " + x + "," + y + "," + z);
+                    set_postfx("Moody Cave");
+                }
+            }
+
+            fn on_entity_interact(entity_kind, custom_name) {
+                if entity_kind == "minecraft:villager" {
+                    set_hud_layer("all", false);
+                    summon("minecraft:iron_golem", 0, 64, 0, "Guard of " + custom_name);
+                    set_gamerule("doMobSpawning", false);
+                }
+            }
+        "#;
+
+        let mut rt = ScriptRuntime::new(script);
+        assert!(rt.last_error.is_none(), "compile error: {:?}", rt.last_error);
+
+        // Non-matching block does nothing
+        assert!(rt.call_on_block_break("minecraft:stone", 1, 60, 2).is_empty());
+
+        // Matching diamond_ore emits exact effects
+        let break_eff = rt.call_on_block_break("minecraft:diamond_ore", 4, 12, -9);
+        assert_eq!(
+            break_eff,
+            vec![
+                ScriptEffect::SetBlock {
+                    pos: [4, 12, -9],
+                    block_state: "minecraft:torch".to_string(),
+                },
+                ScriptEffect::RunMcCommand("say Found diamond at 4,12,-9".to_string()),
+                ScriptEffect::SetPostFx("Moody Cave".to_string()),
+            ]
+        );
+
+        // Entity interact hook passes both entity_kind and custom_name
+        let ent_eff = rt.call_on_entity_interact("minecraft:villager", "Oakridge");
+        assert_eq!(
+            ent_eff,
+            vec![
+                ScriptEffect::SetVanillaHudVisible {
+                    layer: "all".to_string(),
+                    visible: false,
+                },
+                ScriptEffect::SummonEntity {
+                    kind: "minecraft:iron_golem".to_string(),
+                    pos: [0.0, 64.0, 0.0],
+                    custom_name: "Guard of Oakridge".to_string(),
+                },
+                ScriptEffect::SetGamerule {
+                    rule: "doMobSpawning".to_string(),
+                    value: "false".to_string(),
+                },
+            ]
+        );
+        assert!(rt.last_error.is_none());
     }
 }

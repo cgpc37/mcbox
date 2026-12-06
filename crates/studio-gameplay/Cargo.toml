@@ -3,7 +3,7 @@ name = "studio-gameplay"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Editable Minecraft gameplay: rules, inventory, stats, AABB player controller and declarative behaviors"
+description = "Horizon-native Studio overrides, custom UI/HUD overlays, Minecraft 26.3 rules, controller modes, narrative NPCs, and declarative behaviors"
 
 [dependencies]
 egui.workspace = true

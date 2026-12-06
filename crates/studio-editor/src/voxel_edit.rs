@@ -1,4 +1,5 @@
-//! Live Voxel Block Editor (Axiom / Godot-inspired) — 3D DDA Raycast, Brushes, Palette & Undo/Redo.
+//! Live Voxel Block Editor (Axiom / Godot-inspired) — 3D DDA Raycast, Brushes, Palette & Undo/Redo
+//! backed by Horizon's live `ServerHost::edit_blocks` (string BlockState deltas).
 
 use glam::{IVec3, Vec3};
 
@@ -316,29 +317,51 @@ pub fn box_fill_cells(a: IVec3, b: IVec3, hollow: bool) -> Vec<IVec3> {
     out
 }
 
-/// A single block state change recorded for Undo/Redo.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A single block-state change recorded for Undo/Redo against Horizon's `ServerHost::edit_blocks`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VoxelDelta {
     pub pos: IVec3,
-    pub old_state: u32,
-    pub new_state: u32,
+    pub old_state: String,
+    pub new_state: String,
 }
 
 /// One atomic user edit transaction (single block, brush stroke, or box fill).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VoxelTransaction {
     pub label: String,
     pub deltas: Vec<VoxelDelta>,
 }
 
+impl VoxelTransaction {
+    /// Returns the reverse `(pos, old_state)` edits needed to undo this transaction via `BulkVoxelApply`.
+    pub fn undo_edits(&self) -> Vec<(IVec3, String)> {
+        self.deltas
+            .iter()
+            .rev()
+            .map(|d| (d.pos, d.old_state.clone()))
+            .collect()
+    }
+
+    /// Returns the forward `(pos, new_state)` edits needed to redo this transaction via `BulkVoxelApply`.
+    pub fn redo_edits(&self) -> Vec<(IVec3, String)> {
+        self.deltas
+            .iter()
+            .map(|d| (d.pos, d.new_state.clone()))
+            .collect()
+    }
+}
+
 /// Bounded Undo/Redo stack for live voxel editing.
 #[derive(Clone, Debug, Default)]
-pub struct VoxelUndoStack {
+pub struct VoxelHistory {
     undo: Vec<VoxelTransaction>,
     redo: Vec<VoxelTransaction>,
 }
 
-impl VoxelUndoStack {
+/// Backwards-compatible alias for [`VoxelHistory`].
+pub type VoxelUndoStack = VoxelHistory;
+
+impl VoxelHistory {
     const MAX_HISTORY: usize = 128;
 
     pub fn push(&mut self, tx: VoxelTransaction) {
@@ -389,7 +412,7 @@ pub struct VoxelEditorState {
     pub hovered: Option<VoxelHit>,
     pub box_anchor: Option<IVec3>,
     pub last_edit_summary: String,
-    pub history: VoxelUndoStack,
+    pub history: VoxelHistory,
 }
 
 impl Default for VoxelEditorState {
@@ -402,8 +425,8 @@ impl Default for VoxelEditorState {
             box_hollow: false,
             hovered: None,
             box_anchor: None,
-            last_edit_summary: "Activa Block Editor (B) y haz clic en el mundo 3D.".to_string(),
-            history: VoxelUndoStack::default(),
+            last_edit_summary: "Enable Block Editor (B) and click in any 3D viewport.".to_string(),
+            history: VoxelHistory::default(),
         }
     }
 }
@@ -414,7 +437,6 @@ mod tests {
 
     #[test]
     fn dda_raycast_hits_top_face_with_exact_normal() {
-        // Floor at y = -1; camera at (0.5, 3.5, 0.5) looking straight down
         let hit = raycast_voxels(Vec3::new(0.5, 3.5, 0.5), Vec3::NEG_Y, 20.0, |p| p.y == -1)
             .expect("should hit floor");
         assert_eq!(hit.block, IVec3::new(0, -1, 0));
@@ -424,7 +446,6 @@ mod tests {
 
     #[test]
     fn dda_raycast_hits_side_wall_normal() {
-        // Wall at x = 4; ray moving +X from (0.2, 1.5, 0.5)
         let hit = raycast_voxels(Vec3::new(0.2, 1.5, 0.5), Vec3::X, 20.0, |p| p.x == 4)
             .expect("should hit wall");
         assert_eq!(hit.block, IVec3::new(4, 1, 0));
@@ -437,31 +458,40 @@ mod tests {
         let solid = box_fill_cells(IVec3::ZERO, IVec3::splat(2), false);
         assert_eq!(solid.len(), 27);
         let hollow = box_fill_cells(IVec3::ZERO, IVec3::splat(2), true);
-        assert_eq!(hollow.len(), 26); // only center (1,1,1) removed
+        assert_eq!(hollow.len(), 26);
         assert!(!hollow.contains(&IVec3::ONE));
     }
 
     #[test]
-    fn undo_redo_stack_roundtrips_transactions() {
-        let mut stack = VoxelUndoStack::default();
+    fn undo_redo_history_roundtrips_string_block_states() {
+        let mut stack = VoxelHistory::default();
         stack.push(VoxelTransaction {
-            label: "Place stone_bricks".into(),
+            label: "Place lantern".into(),
             deltas: vec![VoxelDelta {
-                pos: IVec3::new(1, 0, 1),
-                old_state: 0,
-                new_state: 42,
+                pos: IVec3::new(1, 64, 1),
+                old_state: "minecraft:air".into(),
+                new_state: "minecraft:lantern[hanging=true]".into(),
             }],
         });
         assert_eq!(stack.undo_count(), 1);
         assert_eq!(stack.redo_count(), 0);
 
         let undone = stack.pop_undo().expect("undo tx");
-        assert_eq!(undone.deltas[0].new_state, 42);
+        assert_eq!(
+            undone.undo_edits(),
+            vec![(IVec3::new(1, 64, 1), "minecraft:air".to_string())]
+        );
         assert_eq!(stack.undo_count(), 0);
         assert_eq!(stack.redo_count(), 1);
 
         let redone = stack.pop_redo().expect("redo tx");
-        assert_eq!(redone.deltas[0].old_state, 0);
+        assert_eq!(
+            redone.redo_edits(),
+            vec![(
+                IVec3::new(1, 64, 1),
+                "minecraft:lantern[hanging=true]".to_string()
+            )]
+        );
         assert_eq!(stack.undo_count(), 1);
         assert_eq!(stack.redo_count(), 0);
     }

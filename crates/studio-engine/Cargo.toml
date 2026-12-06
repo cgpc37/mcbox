@@ -1,0 +1,47 @@
+[package]
+name = "studio-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MC Rust Studio V4 — Unified Horizon-Native Minecraft 26.3 Game & Animation Engine Host"
+
+[[bin]]
+name = "studio-engine"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+bytemuck.workspace = true
+cpal = "0.16"
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+glam.workspace = true
+horizon-assets = { path = "../../vendor/horizon/crates/horizon-assets" }
+horizon-client = { path = "../../vendor/horizon/crates/horizon-client", default-features = false, features = ["audio", "horizon-extras"] }
+horizon-client-render = { path = "../../vendor/horizon/crates/horizon-client-render", features = ["audio"] }
+horizon-core = { path = "../../vendor/horizon/crates/horizon-core" }
+horizon-engine-slots = { path = "../../vendor/horizon/crates/horizon-engine-slots" }
+horizon-guest-stack = { path = "../../vendor/horizon/crates/horizon-guest-stack" }
+horizon-mod-api = { path = "../../vendor/horizon/crates/horizon-mod-api" }
+horizon-mod-package = { path = "../../vendor/horizon/crates/horizon-mod-package", default-features = false, features = ["index", "runtime-process"] }
+horizon-mod-points = { path = "../../vendor/horizon/crates/horizon-mod-points" }
+horizon-mod-render = { path = "../../vendor/horizon/crates/horizon-mod-render" }
+horizon-mod-vocab = { path = "../../vendor/horizon/crates/horizon-mod-vocab" }
+horizon-world = { path = "../../vendor/horizon/crates/horizon-world" }
+serde.workspace = true
+serde_json.workspace = true
+studio-cinematics = { path = "../studio-cinematics" }
+studio-editor = { path = "../studio-editor" }
+studio-gameplay = { path = "../studio-gameplay" }
+studio-hmod = { path = "../studio-hmod" }
+studio-logic = { path = "../studio-logic" }
+studio-rigging = { path = "../studio-rigging" }
+studio-scripting = { path = "../studio-scripting" }
+studio-timeline = { path = "../studio-timeline" }
+studio-world = { path = "../studio-world" }
+wgpu.workspace = true
+winit.workspace = true
+
+[lints]
+workspace = true

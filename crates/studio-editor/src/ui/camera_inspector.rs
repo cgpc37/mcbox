@@ -4,7 +4,7 @@
 
 use super::dope_sheet::camera_key_frames;
 use super::theme;
-use super::StudioState;
+use super::{StudioState, ViewportCameraBinding};
 use egui::{Align2, Color32, FontId, Pos2, Sense, Stroke, Vec2};
 use studio_timeline::CameraPose;
 
@@ -16,20 +16,30 @@ pub fn draw_camera_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.strong("Director Camera");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.checkbox(&mut state.use_director_camera, "Preview Cam");
+            let mut preview_cam = state.use_director_camera();
+            if ui.checkbox(&mut preview_cam, "Preview Cam").changed() {
+                state.set_active_camera_binding(if preview_cam {
+                    ViewportCameraBinding::DirectorTimeline
+                } else {
+                    ViewportCameraBinding::EditorPerspective
+                });
+            }
         });
     });
 
     ui.horizontal(|ui| {
         if ui
             .button("+ From Viewport")
-            .on_hover_text("Capture the current orbit viewport view as a Director Camera keyframe at the playhead")
+            .on_hover_text(
+                "Capture the active viewport camera view as a Director Camera keyframe at the playhead",
+            )
             .clicked()
         {
+            let cam = *state.active_camera();
             let pose = CameraPose {
-                position: state.editor_camera.eye_position(),
-                target: state.editor_camera.target,
-                fov_degrees: state.editor_camera.fov_degrees,
+                position: cam.eye_position(),
+                target: cam.target,
+                fov_degrees: cam.fov_degrees,
                 roll_degrees: 0.0,
             };
             state.sequence.camera.set_key(t, pose, interp);
@@ -56,8 +66,9 @@ pub fn draw_camera_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
     egui::ScrollArea::vertical()
         .id_salt("camera_inspector_scroll")
         .show(ui, |ui| {
-            // 1. Mini-curve previews (FOV, Roll, Speed)
-            ui.small(egui::RichText::new("Camera Path Curves (click to scrub)").color(theme::TEXT_MUTED));
+            ui.small(
+                egui::RichText::new("Camera Path Curves (click to scrub)").color(theme::TEXT_MUTED),
+            );
             ui.add_space(4.0);
 
             let dur = state.sequence.duration.max(0.01);
@@ -73,8 +84,16 @@ pub fn draw_camera_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
                 roll_pts.push(pose.roll_degrees);
 
                 let dt = (dur / samples as f64).max(1e-3);
-                let p0 = state.sequence.camera.sample((st - dt * 0.5).max(0.0)).position;
-                let p1 = state.sequence.camera.sample((st + dt * 0.5).min(dur)).position;
+                let p0 = state
+                    .sequence
+                    .camera
+                    .sample((st - dt * 0.5).max(0.0))
+                    .position;
+                let p1 = state
+                    .sequence
+                    .camera
+                    .sample((st + dt * 0.5).min(dur))
+                    .position;
                 let span = ((st + dt * 0.5).min(dur) - (st - dt * 0.5).max(0.0)).max(1e-4) as f32;
                 speed_pts.push(p1.distance(p0) / span);
             }
@@ -112,11 +131,7 @@ pub fn draw_camera_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
                 true,
             );
             ui.add_space(4.0);
-            let max_speed = speed_pts
-                .iter()
-                .copied()
-                .fold(4.0f32, f32::max)
-                .ceil();
+            let max_speed = speed_pts.iter().copied().fold(4.0f32, f32::max).ceil();
             draw_mini_curve(
                 state,
                 ui,
@@ -132,7 +147,6 @@ pub fn draw_camera_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
             ui.add_space(8.0);
             ui.separator();
 
-            // 2. Bookmarks List
             let key_frames = camera_key_frames(&state.sequence);
             ui.horizontal(|ui| {
                 ui.small(
@@ -207,7 +221,7 @@ pub fn draw_camera_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
             if let Some(jt) = jump_to_time {
                 state.sequence.current_time = jt.clamp(0.0, state.sequence.duration);
                 state.sequence.playing = false;
-                state.use_director_camera = true;
+                state.set_active_camera_binding(ViewportCameraBinding::DirectorTimeline);
                 state.status_message = format!("Jumped to camera bookmark @ {jt:.2}s");
             }
             if let Some(dt) = delete_time {
@@ -225,6 +239,7 @@ pub fn draw_camera_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_mini_curve(
     state: &mut StudioState,
     ui: &mut egui::Ui,
@@ -260,7 +275,10 @@ fn draw_mini_curve(
     if zero_center_line {
         let mid_y = rect.center().y;
         painter.line_segment(
-            [Pos2::new(rect.left() + 2.0, mid_y), Pos2::new(rect.right() - 2.0, mid_y)],
+            [
+                Pos2::new(rect.left() + 2.0, mid_y),
+                Pos2::new(rect.right() - 2.0, mid_y),
+            ],
             Stroke::new(1.0, Color32::from_rgb(44, 50, 58)),
         );
     }
@@ -283,11 +301,13 @@ fn draw_mini_curve(
         painter.add(egui::Shape::line(pts, Stroke::new(1.8, color)));
     }
 
-    // Playhead
     let dur = state.sequence.duration.max(0.001);
     let px = rect.left() + (state.sequence.current_time / dur) as f32 * rect.width();
     painter.line_segment(
-        [Pos2::new(px, rect.top() + 1.0), Pos2::new(px, rect.bottom() - 1.0)],
+        [
+            Pos2::new(px, rect.top() + 1.0),
+            Pos2::new(px, rect.bottom() - 1.0),
+        ],
         Stroke::new(1.5, theme::DANGER_RED),
     );
 

@@ -141,19 +141,13 @@ fn read_sample_abs(data: &[u8], base: usize, fmt: u16, bits: u16) -> f32 {
                 0.0
             }
         }
-        (3, 32) => {
-            if base + 4 <= data.len() {
-                f32::from_le_bytes([
-                    data[base],
-                    data[base + 1],
-                    data[base + 2],
-                    data[base + 3],
-                ])
-                .abs()
-            } else {
-                0.0
-            }
-        }
+        (3, 32) if base + 4 <= data.len() => f32::from_le_bytes([
+            data[base],
+            data[base + 1],
+            data[base + 2],
+            data[base + 3],
+        ])
+        .abs(),
         _ => 0.0,
     }
 }

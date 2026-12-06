@@ -1,5 +1,12 @@
-//! Minecraft 64x64 player skin UV mapping (with bendable limb upper/lower UV splits & overlay
-//! layers) and a 256x256 RGBA8 multi-skin atlas builder for Horizon's entity pipeline.
+//! Minecraft 64x64 player skin UV mapping (with bendable limb upper/lower UV splits &
+//! overlay layers) and a compact 512x512 RGBA8 texture atlas for player skins and custom
+//! `.bbmodel` textures.
+//!
+//! Layout of the 512x512 atlas (`8 × 8 = 64` slots of `64×64`):
+//! - Slot 0 (`0..64, 0..64`): solid opaque white for vertex-tinted props/geometry.
+//! - Slots `1..64`: player skins (`steve`, `alex`, custom PNGs) and embedded `.bbmodel` textures.
+//!
+//! All vanilla blocks, items, mobs, and block-break cracks are rendered natively by `horizon-client`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -59,7 +66,7 @@ impl SkinPart {
 
 /// Standard Minecraft `CubeDefinition` box unwrap in 64x64 skin pixel space.
 /// Face order: 0:+Z Front, 1:-Z Back, 2:+X Left, 3:-X Right, 4:+Y Top, 5:-Y Bottom.
-fn mc_box_uv(u: f32, v: f32, w: f32, h: f32, d: f32) -> BoxFaceUvs {
+pub fn mc_box_uv(u: f32, v: f32, w: f32, h: f32, d: f32) -> BoxFaceUvs {
     BoxFaceUvs {
         faces: [
             // +Z Front
@@ -80,7 +87,7 @@ fn mc_box_uv(u: f32, v: f32, w: f32, h: f32, d: f32) -> BoxFaceUvs {
 
 /// Splits a 12px tall Minecraft limb UV cleanly into upper (top 6px) and lower (bottom 6px) halves
 /// for bendable elbow/knee segments with zero texture stretching.
-fn mc_limb_half_uv(u: f32, v: f32, w: f32, half_h: f32, d: f32, is_upper: bool) -> BoxFaceUvs {
+pub fn mc_limb_half_uv(u: f32, v: f32, w: f32, half_h: f32, d: f32, is_upper: bool) -> BoxFaceUvs {
     let side_v0 = if is_upper { v + d } else { v + d + half_h };
     let side_v1 = side_v0 + half_h;
     let top_rect = if is_upper {
@@ -106,8 +113,9 @@ fn mc_limb_half_uv(u: f32, v: f32, w: f32, half_h: f32, d: f32, is_upper: bool) 
     }
 }
 
-/// A 256x256 RGBA8 texture atlas holding up to 15 64x64 Minecraft skins plus a solid white slot
-/// (slot 0) for vertex-tinted models/props.
+/// Compact `512×512` RGBA8 texture atlas (`8×8 = 64` slots of `64×64`):
+/// - Slot 0 (`0..64, 0..64`): solid opaque white for vertex-tinted models/props.
+/// - Slots `1..64`: player skins and custom `.bbmodel` textures.
 pub struct SkinAtlas {
     pub width: u32,
     pub height: u32,
@@ -123,10 +131,10 @@ impl Default for SkinAtlas {
 }
 
 impl SkinAtlas {
-    pub const ATLAS_SIZE: u32 = 256;
+    pub const ATLAS_SIZE: u32 = 512;
     pub const SLOT_SIZE: u32 = 64;
-    pub const SLOTS_PER_ROW: u32 = 4;
-    pub const MAX_SLOTS: u32 = 16;
+    pub const SLOTS_PER_ROW: u32 = 8;
+    pub const MAX_SLOTS: u32 = 64;
 
     pub fn new() -> Self {
         let mut pixels = vec![0u8; (Self::ATLAS_SIZE * Self::ATLAS_SIZE * 4) as usize];
@@ -171,7 +179,12 @@ impl SkinAtlas {
         loaded
     }
 
-    /// Decodes a PNG from disk and blits it into the atlas.
+    /// Backward-compatible alias for [`Self::insert_png_file`].
+    pub fn load_skin_png(&mut self, name: &str, path: &Path) -> Result<(u32, u32, u32), String> {
+        self.insert_png_file(name, path)
+    }
+
+    /// Decodes a PNG from disk and blits it into a `64×64` atlas slot.
     /// Returns `(slot_index, atlas_x, atlas_y)` on success.
     pub fn insert_png_file(&mut self, name: &str, path: &Path) -> Result<(u32, u32, u32), String> {
         let bytes = std::fs::read(path)
@@ -180,7 +193,7 @@ impl SkinAtlas {
         self.insert_rgba(name, w, h, &rgba)
     }
 
-    /// Blits an RGBA8 texture of arbitrary size into a 64x64 atlas slot (nearest-neighbor pixel art).
+    /// Blits an RGBA8 texture of arbitrary size into a `64×64` atlas slot (nearest-neighbor pixel art).
     /// Returns `(slot_index, atlas_x, atlas_y)` on success.
     pub fn insert_rgba(
         &mut self,
@@ -197,7 +210,10 @@ impl SkinAtlas {
             existing
         } else {
             if self.next_slot >= Self::MAX_SLOTS {
-                return Err("Skin atlas is full (max 15 slots)".to_string());
+                return Err(format!(
+                    "Skin atlas is full (max {} slots)",
+                    Self::MAX_SLOTS - 1
+                ));
             }
             let s = self.next_slot;
             self.next_slot += 1;
@@ -220,7 +236,8 @@ impl SkinAtlas {
         Ok((slot, sx, sy))
     }
 
-    /// Maps normalized `[u0, v0, u1, v1]` (in `0.0..=1.0`) inside `slot_name` to atlas UVs.
+    /// Maps normalized `[u0, v0, u1, v1]` (in `0.0..=1.0`) inside a `64×64` `slot_name`
+    /// to normalized atlas UVs.
     pub fn map_normalized_uv(&self, slot_name: &str, uv_norm: [f32; 4]) -> Option<[f32; 4]> {
         let slot = *self.slots.get(slot_name)?;
         let sx = ((slot % Self::SLOTS_PER_ROW) * Self::SLOT_SIZE) as f32;
@@ -235,6 +252,7 @@ impl SkinAtlas {
         ])
     }
 
+    /// Returns all loaded skin / custom model texture names in deterministic order.
     pub fn skin_names(&self) -> Vec<String> {
         self.slots.keys().cloned().collect()
     }
@@ -245,8 +263,9 @@ impl SkinAtlas {
         [4.0 / s, 4.0 / s, 60.0 / s, 60.0 / s]
     }
 
-    /// Maps a 64x64 pixel rect `[u0, v0, u1, v1]` inside the named skin to normalized atlas UVs.
-    /// Falls back to slot 1 (first loaded skin) or slot 0 (white) if `name` is unknown.
+    /// Maps a `64×64` pixel rect `[u0, v0, u1, v1]` inside the named skin to normalized atlas UVs.
+    ///
+    /// Falls back to `"steve"` if `skin_name` is unknown and `"steve"` is loaded.
     pub fn map_skin_uv(&self, skin_name: &str, px_rect: [f32; 4]) -> Option<[f32; 4]> {
         let slot = self
             .slots
@@ -325,6 +344,17 @@ pub fn write_png_rgba(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    fn prepared_26_3_root() -> Option<PathBuf> {
+        let candidates = [
+            PathBuf::from(".local/prepared-26.3"),
+            PathBuf::from("../../.local/prepared-26.3"),
+        ];
+        candidates
+            .into_iter()
+            .find(|p| p.join("assets/minecraft/textures/entity/player/wide").is_dir())
+    }
 
     #[test]
     fn head_and_bendable_limb_uvs_stay_inside_64x64() {
@@ -332,8 +362,17 @@ mod tests {
             SkinPart::Head,
             SkinPart::HeadOverlay,
             SkinPart::Torso,
+            SkinPart::TorsoOverlay,
+            SkinPart::RightArmFull,
             SkinPart::RightArmUpper,
             SkinPart::RightArmLower,
+            SkinPart::LeftArmFull,
+            SkinPart::LeftArmUpper,
+            SkinPart::LeftArmLower,
+            SkinPart::RightLegFull,
+            SkinPart::RightLegUpper,
+            SkinPart::RightLegLower,
+            SkinPart::LeftLegFull,
             SkinPart::LeftLegUpper,
             SkinPart::LeftLegLower,
         ] {
@@ -344,5 +383,99 @@ mod tests {
                 assert!(rect[2] > rect[0] && rect[3] > rect[1]);
             }
         }
+    }
+
+    #[test]
+    fn atlas_is_512x512_with_64_slots_and_white_slot_zero() {
+        let atlas = SkinAtlas::new();
+        assert_eq!(atlas.width, 512);
+        assert_eq!(atlas.height, 512);
+        assert_eq!(atlas.pixels.len(), 512 * 512 * 4);
+        assert_eq!(SkinAtlas::SLOT_SIZE, 64);
+        assert_eq!(SkinAtlas::SLOTS_PER_ROW, 8);
+        assert_eq!(SkinAtlas::MAX_SLOTS, 64);
+
+        // Slot 0 pixel (0,0) and (63,63) must be opaque white
+        assert_eq!(&atlas.pixels[0..4], &[255, 255, 255, 255]);
+        let idx = ((63 * 512 + 63) * 4) as usize;
+        assert_eq!(&atlas.pixels[idx..idx + 4], &[255, 255, 255, 255]);
+
+        let w = atlas.white_uv_rect();
+        assert!(w[0] > 0.0 && w[2] < 64.0 / 512.0);
+        assert!(w[1] > 0.0 && w[3] < 64.0 / 512.0);
+    }
+
+    #[test]
+    fn packs_player_skins_and_custom_bbmodel_textures_cleanly() {
+        let mut atlas = SkinAtlas::new();
+
+        let steve_px = vec![120u8; 64 * 64 * 4];
+        let (slot_s, sx, sy) = atlas.insert_rgba("steve", 64, 64, &steve_px).unwrap();
+        assert_eq!(slot_s, 1);
+        assert_eq!((sx, sy), (64, 0));
+
+        // 16x16 custom .bbmodel texture nearest-neighbor scales into a 64x64 slot
+        let mut bb_px = vec![0u8; 16 * 16 * 4];
+        for px in bb_px.chunks_exact_mut(4) {
+            px.copy_from_slice(&[30, 180, 240, 255]);
+        }
+        let (slot_b, bx, by) = atlas.insert_rgba("bb:robot", 16, 16, &bb_px).unwrap();
+        assert_eq!(slot_b, 2);
+        assert_eq!((bx, by), (128, 0));
+
+        let sample_idx = (((by + 32) * 512 + (bx + 32)) * 4) as usize;
+        assert_eq!(&atlas.pixels[sample_idx..sample_idx + 4], &[30, 180, 240, 255]);
+
+        // Overwriting existing key reuses the same slot
+        let (slot_b2, _, _) = atlas.insert_rgba("bb:robot", 16, 16, &bb_px).unwrap();
+        assert_eq!(slot_b2, slot_b);
+
+        assert_eq!(
+            atlas.skin_names(),
+            vec!["bb:robot".to_string(), "steve".to_string()]
+        );
+
+        let uv = atlas
+            .map_normalized_uv("bb:robot", [0.0, 0.0, 1.0, 1.0])
+            .unwrap();
+        assert!((uv[0] - 128.0 / 512.0).abs() < 1e-6);
+        assert!((uv[2] - 192.0 / 512.0).abs() < 1e-6);
+
+        // Unknown skin name falls back to "steve"
+        assert_eq!(
+            atlas.map_skin_uv("unknown_player", [0.0, 0.0, 8.0, 8.0]),
+            atlas.map_skin_uv("steve", [0.0, 0.0, 8.0, 8.0])
+        );
+
+        // Fill remaining slots up to capacity (63 user slots total)
+        for i in 3..SkinAtlas::MAX_SLOTS {
+            assert!(atlas.insert_rgba(&format!("skin_{i}"), 4, 4, &[255u8; 64]).is_ok());
+        }
+        assert!(atlas.insert_rgba("overflow", 4, 4, &[255u8; 64]).is_err());
+    }
+
+    #[test]
+    fn png_write_and_decode_roundtrip() {
+        let tmp = std::env::temp_dir().join("studio_rigging_skin_roundtrip_test.png");
+        let rgba = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128,
+        ];
+        write_png_rgba(&tmp, 2, 2, &rgba).expect("write png");
+        let bytes = std::fs::read(&tmp).expect("read png");
+        let _ = std::fs::remove_file(&tmp);
+        let (w, h, decoded) = decode_png_rgba(&bytes).expect("decode png");
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(decoded, rgba);
+    }
+
+    #[test]
+    fn loads_vanilla_player_skins_when_present() {
+        let Some(root) = prepared_26_3_root() else {
+            return;
+        };
+        let mut atlas = SkinAtlas::new();
+        let skins = atlas.load_vanilla_skins(&root);
+        assert!(skins >= 9, "expected >= 9 player skins, got {skins}");
+        assert!(atlas.map_skin_uv("steve", [0.0, 0.0, 8.0, 8.0]).is_some());
     }
 }

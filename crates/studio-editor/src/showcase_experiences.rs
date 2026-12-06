@@ -1,0 +1,2775 @@
+//! Builders and validation tests for the flagship playable MC Rust Studio showcase experiences:
+//! 1. **Animation Sandbox** (`build_animation_sandbox_experience`) — Flat Studio Stage + 3-Point Lights + Animated Actors
+//! 2. **Narrative Adventure: Eldergrove Shrine** (`build_narrative_adventure_experience` / `build_mini_rpg_experience`) — Shrine at Y=64 + 3-Choice Branching Quest + Real MC 26.3 Nodes + Archway ZoneTrigger
+//! 3. **The Whispering Cave** (`build_narrative_cave_experience`) — NarrativeCraft / Ink Story
+//! 4. **Minecraft Surfer** (`build_subway_surfer_experience`) — Infinite 3-Lane Runner + Officer Warden
+//! 5. **DOOMCRAFT: Deep Dark (FPS)** (`build_doomcraft_fps_experience`) — Classic First-Person Arena Shooter in the Deep Dark
+
+use glam::Vec3;
+use std::collections::BTreeMap;
+use studio_cinematics::{
+    AtmosphereConfig, AtmospherePreset, CameraLensConfig, CinematicsState, LensPreset, LightKind,
+    ParticleEmitter, ParticleKind, PostFxPreset, PostFxStack, SceneLight, SceneLightingState,
+    kelvin_to_rgb,
+};
+use studio_gameplay::{
+    BehaviorRegistry, CameraOverrideMode, CollectibleItem, EngineOverrides, ExperienceUiConfig,
+    GameRules, HudLayoutConfig, HudOverrideMode, InteractionKind, LaneRunnerConfig, MainMenuConfig,
+    MenuButtonAction, MenuButtonDef, MenuStyle, NPC_WORLD_EXTENSION_KEY, NpcAgentState,
+    NpcBehaviorKind, NpcWorldState, PlayerControllerMode, RULES_EXTENSION_KEY,
+    UI_CONFIG_EXTENSION_KEY, WorldInteraction,
+};
+use studio_logic::{
+    EXTENSION_KEY as LOGIC_EXTENSION_KEY, NodeGraph, NodeKind, Value, compile_story_to_graph,
+};
+use studio_timeline::{
+    BoneId, CameraPose, CameraTrack, Interpolation, NamedSequence, NarrativeTrigger, RigPalette,
+    RigTrack, Sequence, VoxelBlockPatch,
+};
+use studio_world::{
+    WorldProject, WorldProjectManager, WorldTemplate, scenes::DEFAULT_SUPERFLAT_PRESET,
+};
+
+fn patch(x: i32, y: i32, z: i32, block_id: &str) -> VoxelBlockPatch {
+    VoxelBlockPatch {
+        x,
+        y,
+        z,
+        block_id: block_id.to_string(),
+    }
+}
+
+fn build_actor(name: &str, skin: &str, palette: RigPalette, pos: Vec3, yaw_deg: f32) -> RigTrack {
+    let mut rig = RigTrack {
+        name: name.to_string(),
+        skin_name: skin.to_string(),
+        palette,
+        bendable_limbs: true,
+        ..Default::default()
+    };
+    rig.root_position
+        .set_key(0.0, pos, Interpolation::SmoothStep);
+    rig.root_position
+        .set_key(3.0, pos, Interpolation::SmoothStep);
+    rig.root_position
+        .set_key(6.0, pos, Interpolation::SmoothStep);
+    rig.set_bone_rotation(
+        BoneId::Root,
+        0.0,
+        Vec3::new(0.0, yaw_deg, 0.0),
+        Interpolation::SmoothStep,
+    );
+    rig.set_bone_rotation(
+        BoneId::Head,
+        0.0,
+        Vec3::new(-4.0, -8.0, 0.0),
+        Interpolation::SmoothStep,
+    );
+    rig.set_bone_rotation(
+        BoneId::Head,
+        3.0,
+        Vec3::new(3.0, 10.0, 0.0),
+        Interpolation::SmoothStep,
+    );
+    rig.set_bone_rotation(
+        BoneId::Head,
+        6.0,
+        Vec3::new(-4.0, -8.0, 0.0),
+        Interpolation::SmoothStep,
+    );
+    rig.set_bone_rotation(
+        BoneId::RightArm,
+        0.0,
+        Vec3::new(-18.0, 0.0, 8.0),
+        Interpolation::SmoothStep,
+    );
+    rig.set_bone_rotation(
+        BoneId::RightArm,
+        3.0,
+        Vec3::new(-32.0, 0.0, 14.0),
+        Interpolation::SmoothStep,
+    );
+    rig.set_bone_rotation(
+        BoneId::RightArm,
+        6.0,
+        Vec3::new(-18.0, 0.0, 8.0),
+        Interpolation::SmoothStep,
+    );
+    rig.set_bone_rotation(
+        BoneId::LeftArm,
+        0.0,
+        Vec3::new(-10.0, 0.0, -6.0),
+        Interpolation::SmoothStep,
+    );
+    rig.set_limb_bend(BoneId::RightArm, 0.0, -24.0, Interpolation::SmoothStep);
+    rig.set_limb_bend(BoneId::LeftArm, 0.0, -16.0, Interpolation::SmoothStep);
+    rig
+}
+
+fn showcase_world_project_manager(title: &str, template: WorldTemplate) -> WorldProjectManager {
+    let mut mgr = WorldProjectManager::default();
+    let idx = mgr.add_or_update(WorldProject::new(title, template));
+    mgr.select(idx);
+    mgr
+}
+
+/// Showcase 0: **Animation Sandbox** — Clean flat studio stage centered at `(0, 64, 0)` with
+/// 3-point Cinema 4D dynamic lights (warm key spot, cyan rim, soft fill), 2 animated Minecraft
+/// actors (`Steve_Hero` & `Alex_Director`) with smooth walk/wave keyframes, crane Director Camera,
+/// and `WorldTemplate::Superflat`.
+pub fn build_animation_sandbox_experience() -> Sequence {
+    let mut edits: Vec<VoxelBlockPatch> = Vec::new();
+    let base_y = 64i32;
+
+    // Clean flat studio stage platform centered at (0, 64, 0) (surface at y = 63 so actors stand at y = 64)
+    for x in -6i32..=6 {
+        for z in -6i32..=6 {
+            let is_border = x.abs() == 6 || z.abs() == 6;
+            let is_corner_light = x.abs() == 5 && z.abs() == 5;
+            let blk = if is_corner_light {
+                "minecraft:sea_lantern"
+            } else if is_border {
+                "minecraft:chiseled_stone_bricks"
+            } else if (x + z).rem_euclid(2) == 0 {
+                "minecraft:smooth_stone"
+            } else {
+                "minecraft:polished_andesite"
+            };
+            edits.push(patch(x, base_y - 1, z, blk));
+        }
+    }
+
+    // Sleek studio backdrop wall along z = -6 with mounted lanterns
+    for x in -5..=5 {
+        for dy in 0..=3 {
+            let blk = if dy == 3 && x % 4 == 0 {
+                "minecraft:sea_lantern"
+            } else {
+                "minecraft:polished_deepslate"
+            };
+            edits.push(patch(x, base_y + dy, -6, blk));
+        }
+    }
+    edits.push(patch(-4, base_y + 1, -5, "minecraft:lantern"));
+    edits.push(patch(4, base_y + 1, -5, "minecraft:lantern"));
+
+    // Actor 1: Steve_Hero — smooth walk & friendly wave on the flat stage
+    let mut steve = RigTrack {
+        name: "Steve_Hero".to_string(),
+        skin_name: "steve".to_string(),
+        palette: RigPalette::steve(),
+        bendable_limbs: true,
+        ..Default::default()
+    };
+    steve.root_position.set_key(
+        0.0,
+        Vec3::new(-1.8, 64.0, 1.4),
+        Interpolation::SmoothStep,
+    );
+    steve.root_position.set_key(
+        2.0,
+        Vec3::new(-1.4, 64.0, 0.2),
+        Interpolation::SmoothStep,
+    );
+    steve.root_position.set_key(
+        4.0,
+        Vec3::new(-1.4, 64.0, 0.2),
+        Interpolation::SmoothStep,
+    );
+    steve.root_position.set_key(
+        6.0,
+        Vec3::new(-1.8, 64.0, 1.4),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::Root,
+        0.0,
+        Vec3::new(0.0, 26.0, 0.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::Root,
+        3.0,
+        Vec3::new(0.0, 42.0, 0.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::Root,
+        6.0,
+        Vec3::new(0.0, 26.0, 0.0),
+        Interpolation::SmoothStep,
+    );
+    // Walk leg stride 0..2s and 4..6s
+    for &(t, swing) in &[
+        (0.0, 0.0f32),
+        (0.5, 28.0),
+        (1.0, -28.0),
+        (1.5, 24.0),
+        (2.0, 0.0),
+        (4.0, 0.0),
+        (4.5, -24.0),
+        (5.0, 24.0),
+        (6.0, 0.0),
+    ] {
+        steve.set_bone_rotation(
+            BoneId::LeftLeg,
+            t,
+            Vec3::new(swing, 0.0, 0.0),
+            Interpolation::SmoothStep,
+        );
+        steve.set_bone_rotation(
+            BoneId::RightLeg,
+            t,
+            Vec3::new(-swing, 0.0, 0.0),
+            Interpolation::SmoothStep,
+        );
+    }
+    // Wave with right arm while paused at center (2..4s)
+    steve.set_bone_rotation(
+        BoneId::RightArm,
+        0.0,
+        Vec3::new(-12.0, 0.0, 6.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::RightArm,
+        2.3,
+        Vec3::new(-140.0, 0.0, 22.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::RightArm,
+        2.9,
+        Vec3::new(-145.0, 0.0, -14.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::RightArm,
+        3.5,
+        Vec3::new(-140.0, 0.0, 22.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::RightArm,
+        4.2,
+        Vec3::new(-12.0, 0.0, 6.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_limb_bend(BoneId::RightArm, 2.3, -28.0, Interpolation::SmoothStep);
+    steve.set_limb_bend(BoneId::LeftArm, 0.0, -14.0, Interpolation::SmoothStep);
+
+    // Actor 2: Alex_Director — gesturing and waving back from stage right
+    let mut alex = RigTrack {
+        name: "Alex_Director".to_string(),
+        skin_name: "alex".to_string(),
+        palette: RigPalette::guardian(),
+        bendable_limbs: true,
+        ..Default::default()
+    };
+    alex.root_position.set_key(
+        0.0,
+        Vec3::new(1.8, 64.0, 0.4),
+        Interpolation::SmoothStep,
+    );
+    alex.root_position.set_key(
+        6.0,
+        Vec3::new(1.8, 64.0, 0.4),
+        Interpolation::SmoothStep,
+    );
+    alex.set_bone_rotation(
+        BoneId::Root,
+        0.0,
+        Vec3::new(0.0, -34.0, 0.0),
+        Interpolation::SmoothStep,
+    );
+    alex.set_bone_rotation(
+        BoneId::Head,
+        0.0,
+        Vec3::new(-3.0, -12.0, 0.0),
+        Interpolation::SmoothStep,
+    );
+    alex.set_bone_rotation(
+        BoneId::Head,
+        3.0,
+        Vec3::new(4.0, 14.0, 0.0),
+        Interpolation::SmoothStep,
+    );
+    alex.set_bone_rotation(
+        BoneId::Head,
+        6.0,
+        Vec3::new(-3.0, -12.0, 0.0),
+        Interpolation::SmoothStep,
+    );
+    alex.set_bone_rotation(
+        BoneId::LeftArm,
+        0.0,
+        Vec3::new(-18.0, 0.0, -10.0),
+        Interpolation::SmoothStep,
+    );
+    alex.set_bone_rotation(
+        BoneId::LeftArm,
+        2.5,
+        Vec3::new(-128.0, 0.0, -24.0),
+        Interpolation::SmoothStep,
+    );
+    alex.set_bone_rotation(
+        BoneId::LeftArm,
+        3.3,
+        Vec3::new(-132.0, 0.0, 10.0),
+        Interpolation::SmoothStep,
+    );
+    alex.set_bone_rotation(
+        BoneId::LeftArm,
+        4.5,
+        Vec3::new(-18.0, 0.0, -10.0),
+        Interpolation::SmoothStep,
+    );
+    alex.set_limb_bend(BoneId::LeftArm, 2.5, -24.0, Interpolation::SmoothStep);
+    alex.set_limb_bend(BoneId::RightArm, 0.0, -18.0, Interpolation::SmoothStep);
+
+    // Crane Director Camera orbiting gracefully above (0, 65.4, 0)
+    let mut camera = CameraTrack::default();
+    camera.set_key(
+        0.0,
+        CameraPose {
+            position: Vec3::new(-5.2, 66.2, 6.8),
+            target: Vec3::new(0.0, 65.4, 0.4),
+            fov_degrees: 50.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+    camera.set_key(
+        2.0,
+        CameraPose {
+            position: Vec3::new(0.0, 68.0, 7.6),
+            target: Vec3::new(0.0, 65.3, 0.2),
+            fov_degrees: 46.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+    camera.set_key(
+        4.0,
+        CameraPose {
+            position: Vec3::new(5.4, 66.5, 6.0),
+            target: Vec3::new(0.0, 65.4, 0.4),
+            fov_degrees: 48.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+    camera.set_key(
+        6.0,
+        CameraPose {
+            position: Vec3::new(-5.2, 66.2, 6.8),
+            target: Vec3::new(0.0, 65.4, 0.4),
+            fov_degrees: 50.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+
+    // 3-Point Dynamic Cinema 4D Studio Lighting Rig (Warm Key Spot, Cyan Rim, Soft Fill)
+    let key_pos = Vec3::new(-3.8, 68.5, 4.2);
+    let rim_pos = Vec3::new(4.2, 67.6, -3.8);
+    let stage_center = Vec3::new(0.0, 65.2, 0.2);
+
+    let mut stage_motes = ParticleEmitter::new(10, ParticleKind::Dust, Vec3::new(0.0, 65.2, 0.0));
+    stage_motes.name = "Stage Air Motes".to_string();
+    stage_motes.rate = 14.0;
+
+    let lighting = SceneLightingState {
+        lights: vec![
+            SceneLight {
+                id: 1,
+                name: "Warm Key Spot".to_string(),
+                enabled: true,
+                kind: LightKind::Spot {
+                    direction: (stage_center - key_pos).normalize(),
+                    inner_angle_deg: 20.0,
+                    outer_angle_deg: 38.0,
+                },
+                position: key_pos,
+                color_rgb: kelvin_to_rgb(3400.0),
+                kelvin: 3400.0,
+                use_kelvin: true,
+                intensity: 1.9,
+                range: 20.0,
+                volumetric_cone: true,
+                volumetric_opacity: 0.26,
+            },
+            SceneLight {
+                id: 2,
+                name: "Cyan Rim Light".to_string(),
+                enabled: true,
+                kind: LightKind::Spot {
+                    direction: (stage_center - rim_pos).normalize(),
+                    inner_angle_deg: 22.0,
+                    outer_angle_deg: 44.0,
+                },
+                position: rim_pos,
+                color_rgb: [0.18, 0.92, 1.0],
+                kelvin: 9000.0,
+                use_kelvin: false,
+                intensity: 1.65,
+                range: 18.0,
+                volumetric_cone: true,
+                volumetric_opacity: 0.22,
+            },
+            SceneLight {
+                id: 3,
+                name: "Soft Fill Light".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(4.2, 66.2, 3.8),
+                color_rgb: kelvin_to_rgb(5600.0),
+                kelvin: 5600.0,
+                use_kelvin: true,
+                intensity: 1.05,
+                range: 16.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.2,
+            },
+        ],
+        selected_light: Some(0),
+        next_id: 20,
+        atmosphere: AtmosphereConfig::from_preset(AtmospherePreset::ClearDay),
+        emitters: vec![stage_motes],
+    };
+
+    let mut postfx = PostFxStack::from_preset(PostFxPreset::Cinema35mm);
+    postfx.letterbox_aspect = 0.0;
+    postfx.vignette = 0.16;
+    postfx.film_grain = 0.04;
+
+    let cinematics = CinematicsState {
+        lighting,
+        lens: CameraLensConfig::default(),
+        postfx,
+        actor_fx: BTreeMap::new(),
+        camera_cuts: Default::default(),
+    };
+
+    // Clean validated starter Logic Graph (0 diagnostics)
+    let mut graph = NodeGraph::new();
+    let n_start = graph.add_node([80.0, 80.0], NodeKind::OnStart);
+    let n_obj = graph.add_node(
+        [340.0, 80.0],
+        NodeKind::SetObjective {
+            text: "Animation Sandbox — Click Lights/Actors to pose, Space to play Timeline"
+                .to_string(),
+        },
+    );
+    let n_sub = graph.add_node(
+        [620.0, 80.0],
+        NodeKind::ShowSubtitle {
+            text: "3-Point Studio Stage ready — right-click Viewport to insert Lights, Actors & Props"
+                .to_string(),
+            seconds: 4.5,
+        },
+    );
+    let _ = graph.connect((n_start, 0), (n_obj, 0));
+    let _ = graph.connect((n_obj, 0), (n_sub, 0));
+
+    let ui_config = ExperienceUiConfig {
+        player_mode: PlayerControllerMode::VanillaMinecraft,
+        lane_runner: LaneRunnerConfig::default(),
+        main_menu: MainMenuConfig {
+            enabled: false,
+            title: "ANIMATION SANDBOX".to_string(),
+            subtitle: "Flat Studio Stage • 3-Point Cinema 4D Lighting • Rigged Actors".to_string(),
+            bg_camera_pos: [-5.2, 66.2, 6.8],
+            bg_camera_target: [0.0, 65.4, 0.4],
+            theme: MenuStyle::CinematicDark,
+            buttons: vec![
+                MenuButtonDef {
+                    label: "Enter Stage".to_string(),
+                    action: MenuButtonAction::StartExperience,
+                },
+                MenuButtonDef {
+                    label: "Return to Studio".to_string(),
+                    action: MenuButtonAction::QuitToEditor,
+                },
+            ],
+        },
+        hud: HudLayoutConfig {
+            show_objective: true,
+            show_score_counter: false,
+            objective_text: "Animation Sandbox — Space plays timeline, Right-Click inserts objects"
+                .to_string(),
+            score_label: "FRAME".to_string(),
+            score_value: 0,
+            coins_value: 0,
+            speed_value: 0.0,
+        },
+    };
+
+    let overrides = EngineOverrides {
+        hud_mode: HudOverrideMode::Vanilla1To1,
+        camera_mode: CameraOverrideMode::VanillaPlayer,
+        cinematics_fx: true,
+        logic_and_scripts: true,
+        ..EngineOverrides::vanilla_1to1()
+    };
+
+    let mut extensions = BTreeMap::new();
+    extensions.insert(
+        WorldProjectManager::EXTENSION_KEY.to_string(),
+        showcase_world_project_manager(
+            "Animation Sandbox",
+            WorldTemplate::Superflat {
+                seed: 42,
+                preset: DEFAULT_SUPERFLAT_PRESET.to_string(),
+                structures: false,
+            },
+        )
+        .to_extension_value()
+        .unwrap_or(serde_json::Value::Null),
+    );
+    overrides.save_to_extensions(&mut extensions);
+    extensions.insert(LOGIC_EXTENSION_KEY.to_string(), graph.to_value());
+    extensions.insert(
+        RULES_EXTENSION_KEY.to_string(),
+        GameRules::creative().to_value(),
+    );
+    extensions.insert(
+        studio_gameplay::BEHAVIORS_EXTENSION_KEY.to_string(),
+        BehaviorRegistry::default_behaviors().to_value(),
+    );
+    extensions.insert("cinematics".to_string(), cinematics.to_json_value());
+    extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
+    extensions.insert(
+        NPC_WORLD_EXTENSION_KEY.to_string(),
+        NpcWorldState::default().to_value(),
+    );
+    extensions.insert("time_of_day".to_string(), serde_json::json!(0.22));
+    extensions.insert("world_spawn".to_string(), serde_json::json!([0.0, 64.0, 6.0]));
+    extensions.insert(
+        "experience_name".to_string(),
+        serde_json::Value::String("Animation Sandbox".to_string()),
+    );
+    extensions.insert(
+        "rhai_script".to_string(),
+        serde_json::Value::String(
+            "// Animation Sandbox — Studio Stage Hook\nfn on_start() { log(\"Animation Sandbox stage ready.\"); }\n"
+                .to_string(),
+        ),
+    );
+
+    Sequence {
+        name: "Animation Sandbox".to_string(),
+        fps: 60.0,
+        duration: 6.0,
+        current_time: 0.0,
+        playing: false,
+        looping: true,
+        time_scale: 1.0,
+        camera,
+        actors: vec![steve, alex],
+        trigger: NarrativeTrigger {
+            name: "Stage_Center_Zone".to_string(),
+            center: Vec3::new(0.0, 65.0, 0.0),
+            size: Vec3::new(4.0, 2.5, 4.0),
+            dialogue: NarrativeTrigger::demo().dialogue,
+        },
+        world_edits: edits,
+        audio_clips: Vec::new(),
+        extra_sequences: Vec::new(),
+        extensions,
+    }
+}
+
+/// Showcase 1: **Narrative Adventure — Eldergrove Shrine** — Real built Eldergrove Shrine at `Y = 64`
+/// (stone brick archway, glowing lanterns, gold altar, campfire), Guardian NPC (`NPC_Guardian_02`),
+/// rich 3-choice branching Node Graph using real Minecraft 26.3 nodes (`RunMcCommand`, `SetTimeOfDay`,
+/// `GiveItem`, `SummonEntity`, `SetPostFx`, `PlayCutscene`, `ShowTitleCard`, `WorldSpeechBubble`),
+/// plus `ZoneTrigger` at the archway entrance!
+pub fn build_narrative_adventure_experience() -> Sequence {
+    let mut edits: Vec<VoxelBlockPatch> = Vec::new();
+    let y0 = 64i32;
+
+    // 1. Eldergrove Courtyard Stone Floor (y = 63 so player & actors stand cleanly at Y = 64)
+    for x in -6i32..=6 {
+        for z in -6i32..=6 {
+            let blk = if x.abs() <= 1 && z >= -3 {
+                "minecraft:mossy_stone_bricks"
+            } else if (x + z).rem_euclid(3) == 0 {
+                "minecraft:cracked_stone_bricks"
+            } else {
+                "minecraft:stone_bricks"
+            };
+            edits.push(patch(x, y0 - 1, z, blk));
+        }
+    }
+
+    // 2. Grand Stone Brick Archway Entrance at z = 3 (with glowing lanterns)
+    for dy in 0..=3 {
+        edits.push(patch(-2, y0 + dy, 3, "minecraft:stone_bricks"));
+        edits.push(patch(2, y0 + dy, 3, "minecraft:stone_bricks"));
+    }
+    for x in -2..=2 {
+        edits.push(patch(x, y0 + 4, 3, "minecraft:chiseled_stone_bricks"));
+    }
+    edits.push(patch(-1, y0 + 3, 3, "minecraft:mossy_stone_bricks"));
+    edits.push(patch(1, y0 + 3, 3, "minecraft:mossy_stone_bricks"));
+    edits.push(patch(0, y0 + 3, 3, "minecraft:lantern"));
+    edits.push(patch(-2, y0 + 2, 4, "minecraft:lantern"));
+    edits.push(patch(2, y0 + 2, 4, "minecraft:lantern"));
+
+    // 3. Ancient Golden Altar at z = -3
+    for x in -2..=2 {
+        edits.push(patch(x, y0 - 1, -3, "minecraft:chiseled_stone_bricks"));
+        edits.push(patch(x, y0 - 1, -2, "minecraft:mossy_stone_bricks"));
+    }
+    edits.push(patch(0, y0, -3, "minecraft:gold_block"));
+    edits.push(patch(0, y0 + 1, -3, "minecraft:sea_lantern"));
+    edits.push(patch(-1, y0, -3, "minecraft:chiseled_stone_bricks"));
+    edits.push(patch(1, y0, -3, "minecraft:chiseled_stone_bricks"));
+    edits.push(patch(-1, y0 + 1, -3, "minecraft:lantern"));
+    edits.push(patch(1, y0 + 1, -3, "minecraft:lantern"));
+
+    // Flanked ruined pillars with lanterns
+    for dy in 0..=2 {
+        edits.push(patch(-4, y0 + dy, -3, "minecraft:mossy_stone_bricks"));
+        edits.push(patch(4, y0 + dy, -3, "minecraft:mossy_stone_bricks"));
+    }
+    edits.push(patch(-4, y0 + 3, -3, "minecraft:lantern"));
+    edits.push(patch(4, y0 + 3, -3, "minecraft:lantern"));
+
+    // 4. Cozy Courtyard Campfire + Oak Log Benches
+    edits.push(patch(-2, y0 - 1, 0, "minecraft:cobblestone"));
+    edits.push(patch(-2, y0, 0, "minecraft:campfire"));
+    edits.push(patch(-3, y0, 1, "minecraft:oak_log"));
+    edits.push(patch(-1, y0, 1, "minecraft:oak_log"));
+
+    // 5. Three Treasure Pedestals for Sun Relics
+    edits.push(patch(-4, y0, 1, "minecraft:chiseled_stone_bricks"));
+    edits.push(patch(0, y0, -2, "minecraft:gold_block"));
+    edits.push(patch(4, y0, 1, "minecraft:chiseled_stone_bricks"));
+    edits.push(patch(4, y0 + 1, 0, "minecraft:lantern"));
+
+    // Actors standing at Y = 64
+    let guardian = build_actor(
+        "NPC_Guardian_02",
+        "kai",
+        RigPalette::guardian(),
+        Vec3::new(1.6, 64.0, -1.2),
+        -32.0,
+    );
+    let explorer = build_actor(
+        "Hero_Explorer",
+        "alex",
+        RigPalette::steve(),
+        Vec3::new(-4.0, 64.0, -0.8),
+        112.0,
+    );
+
+    // Director camera framing the archway, campfire, Guardian & Golden Altar
+    let mut camera = CameraTrack::default();
+    camera.set_key(
+        0.0,
+        CameraPose {
+            position: Vec3::new(-4.8, 67.0, 6.4),
+            target: Vec3::new(0.2, 65.3, -1.0),
+            fov_degrees: 54.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+    camera.set_key(
+        3.0,
+        CameraPose {
+            position: Vec3::new(3.2, 66.6, 5.4),
+            target: Vec3::new(0.0, 65.2, -2.0),
+            fov_degrees: 50.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+    camera.set_key(
+        6.0,
+        CameraPose {
+            position: Vec3::new(-4.8, 67.0, 6.4),
+            target: Vec3::new(0.2, 65.3, -1.0),
+            fov_degrees: 54.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+
+    // Alternate Victory Cutscene sequence
+    let mut victory_cam = CameraTrack::default();
+    victory_cam.set_key(
+        0.0,
+        CameraPose {
+            position: Vec3::new(0.0, 66.4, 4.8),
+            target: Vec3::new(0.5, 65.6, -2.5),
+            fov_degrees: 48.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+    victory_cam.set_key(
+        2.5,
+        CameraPose {
+            position: Vec3::new(-3.4, 67.8, 1.6),
+            target: Vec3::new(0.5, 65.6, -2.5),
+            fov_degrees: 44.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+    victory_cam.set_key(
+        5.0,
+        CameraPose {
+            position: Vec3::new(3.4, 67.2, 2.4),
+            target: Vec3::new(0.5, 65.6, -2.5),
+            fov_degrees: 50.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+    let victory_seq = NamedSequence {
+        name: "Victory_Altar".to_string(),
+        duration: 5.0,
+        fps: 60.0,
+        camera: victory_cam,
+        actors: vec![guardian.clone()],
+    };
+
+    // Rich Branching Quest NodeGraph (0 validation diagnostics) using real Minecraft 26.3 nodes:
+    // RunMcCommand, SetTimeOfDay, GiveItem, SummonEntity, SetPostFx, PlayCutscene, ShowTitleCard, WorldSpeechBubble
+    let mut graph = NodeGraph::new();
+
+    // Branch A: OnStart -> Objective -> Title Card -> Clear Weather
+    let n_start = graph.add_node([60.0, 60.0], NodeKind::OnStart);
+    let n_obj = graph.add_node(
+        [300.0, 60.0],
+        NodeKind::SetObjective {
+            text: "Step under the Archway & speak with the Eldergrove Guardian [E]".to_string(),
+        },
+    );
+    let n_intro_title = graph.add_node(
+        [580.0, 60.0],
+        NodeKind::ShowTitleCard {
+            title: "ELDERGROVE SHRINE".to_string(),
+            subtitle: "An interactive Minecraft 26.3 Narrative Adventure".to_string(),
+            seconds: 3.8,
+        },
+    );
+    let n_weather = graph.add_node(
+        [860.0, 60.0],
+        NodeKind::RunMcCommand {
+            command: "/weather clear".to_string(),
+        },
+    );
+    let _ = graph.connect((n_start, 0), (n_obj, 0));
+    let _ = graph.connect((n_obj, 0), (n_intro_title, 0));
+    let _ = graph.connect((n_intro_title, 0), (n_weather, 0));
+
+    // Branch B: Archway Entrance ZoneTrigger -> Guardian Greeting + Cinema PostFX
+    let n_arch = graph.add_node(
+        [60.0, 220.0],
+        NodeKind::OnTriggerEnter {
+            zone: "shrine_archway_entrance".to_string(),
+        },
+    );
+    let n_arch_bubble = graph.add_node(
+        [340.0, 220.0],
+        NodeKind::WorldSpeechBubble {
+            speaker: "NPC_Guardian_02".to_string(),
+            text: "Welcome beneath the Eldergrove Archway! Approach the Golden Altar and press [E]."
+                .to_string(),
+            seconds: 4.5,
+        },
+    );
+    let n_arch_fx = graph.add_node(
+        [640.0, 220.0],
+        NodeKind::SetPostFx {
+            preset: "Cinema 35mm".to_string(),
+            intensity: 0.65,
+        },
+    );
+    let _ = graph.connect((n_arch, 0), (n_arch_bubble, 0));
+    let _ = graph.connect((n_arch_bubble, 0), (n_arch_fx, 0));
+
+    // Branch C: Guardian NPC Interaction -> Speech Bubble -> 3 Meaningful Dialogue Choices
+    let n_talk = graph.add_node(
+        [60.0, 460.0],
+        NodeKind::OnNpcInteract {
+            npc: "NPC_Guardian_02".to_string(),
+        },
+    );
+    let n_greet = graph.add_node(
+        [320.0, 460.0],
+        NodeKind::WorldSpeechBubble {
+            speaker: "NPC_Guardian_02".to_string(),
+            text: "Traveler! The Golden Altar responds to your resolve. How will you awaken Eldergrove?"
+                .to_string(),
+            seconds: 4.5,
+        },
+    );
+    let n_choice = graph.add_node(
+        [620.0, 460.0],
+        NodeKind::Choice {
+            prompt: "Choose your Shrine Blessing:".to_string(),
+            options: vec![
+                "Invoke Golden Sunset & Claim Relic Blessing".to_string(),
+                "Summon an Allay Spirit Guide at the Altar".to_string(),
+                "Awaken Twilight Mood (Dramatic Cinema FX)".to_string(),
+            ],
+        },
+    );
+
+    // Choice 0: Solar Blessing -> SetVar -> SetTimeOfDay(sunset) -> GiveItem(emeralds) -> PlayCutscene
+    let n_c0_var = graph.add_node(
+        [940.0, 320.0],
+        NodeKind::SetVar {
+            name: "shrine_path".to_string(),
+            value: Value::Text("solar".to_string()),
+        },
+    );
+    let n_c0_time = graph.add_node([1200.0, 320.0], NodeKind::SetTimeOfDay { time: 0.49 });
+    let n_c0_give = graph.add_node(
+        [1460.0, 320.0],
+        NodeKind::GiveItem {
+            item: "minecraft:emerald".to_string(),
+            count: 5,
+        },
+    );
+    let n_c0_cut = graph.add_node(
+        [1720.0, 320.0],
+        NodeKind::PlayCutscene {
+            sequence: "Victory_Altar".to_string(),
+        },
+    );
+
+    // Choice 1: Summon Allay Guide -> SetVar -> SummonEntity -> RunMcCommand -> WorldSpeechBubble
+    let n_c1_var = graph.add_node(
+        [940.0, 480.0],
+        NodeKind::SetVar {
+            name: "shrine_path".to_string(),
+            value: Value::Text("spirit".to_string()),
+        },
+    );
+    let n_c1_summon = graph.add_node(
+        [1200.0, 480.0],
+        NodeKind::SummonEntity {
+            kind: "minecraft:allay".to_string(),
+            pos: [0.0, 66.0, -2.0],
+            custom_name: "Shrine Spirit".to_string(),
+        },
+    );
+    let n_c1_cmd = graph.add_node(
+        [1480.0, 480.0],
+        NodeKind::RunMcCommand {
+            command: "/time set 12500".to_string(),
+        },
+    );
+    let n_c1_say = graph.add_node(
+        [1740.0, 480.0],
+        NodeKind::WorldSpeechBubble {
+            speaker: "NPC_Guardian_02".to_string(),
+            text: "A Shrine Spirit answers your call! Follow its glow across the ruins.".to_string(),
+            seconds: 4.2,
+        },
+    );
+
+    // Choice 2: Twilight Ritual -> SetVar -> SetTimeOfDay(night) -> SetPostFx -> ShowTitleCard
+    let n_c2_var = graph.add_node(
+        [940.0, 640.0],
+        NodeKind::SetVar {
+            name: "shrine_path".to_string(),
+            value: Value::Text("twilight".to_string()),
+        },
+    );
+    let n_c2_time = graph.add_node([1200.0, 640.0], NodeKind::SetTimeOfDay { time: 0.78 });
+    let n_c2_fx = graph.add_node(
+        [1460.0, 640.0],
+        NodeKind::SetPostFx {
+            preset: "Moody Cave".to_string(),
+            intensity: 0.72,
+        },
+    );
+    let n_c2_title = graph.add_node(
+        [1720.0, 640.0],
+        NodeKind::ShowTitleCard {
+            title: "TWILIGHT OF ELDERGROVE".to_string(),
+            subtitle: "Ancient lanterns awaken beneath the moon".to_string(),
+            seconds: 3.6,
+        },
+    );
+
+    let _ = graph.connect((n_talk, 0), (n_greet, 0));
+    let _ = graph.connect((n_greet, 0), (n_choice, 0));
+    let _ = graph.connect((n_choice, 0), (n_c0_var, 0));
+    let _ = graph.connect((n_c0_var, 0), (n_c0_time, 0));
+    let _ = graph.connect((n_c0_time, 0), (n_c0_give, 0));
+    let _ = graph.connect((n_c0_give, 0), (n_c0_cut, 0));
+
+    let _ = graph.connect((n_choice, 1), (n_c1_var, 0));
+    let _ = graph.connect((n_c1_var, 0), (n_c1_summon, 0));
+    let _ = graph.connect((n_c1_summon, 0), (n_c1_cmd, 0));
+    let _ = graph.connect((n_c1_cmd, 0), (n_c1_say, 0));
+
+    let _ = graph.connect((n_choice, 2), (n_c2_var, 0));
+    let _ = graph.connect((n_c2_var, 0), (n_c2_time, 0));
+    let _ = graph.connect((n_c2_time, 0), (n_c2_fx, 0));
+    let _ = graph.connect((n_c2_fx, 0), (n_c2_title, 0));
+
+    // Branch D: All 3 Sun Relics collected victory sequence
+    let n_all = graph.add_node(
+        [60.0, 760.0],
+        NodeKind::OnTriggerEnter {
+            zone: "all_relics_collected".to_string(),
+        },
+    );
+    let n_title = graph.add_node(
+        [340.0, 760.0],
+        NodeKind::ShowTitleCard {
+            title: "ELDERGROVE RESTORED".to_string(),
+            subtitle: "All 3 Sun Relics returned to the Golden Altar!".to_string(),
+            seconds: 4.0,
+        },
+    );
+    let n_reward = graph.add_node(
+        [640.0, 760.0],
+        NodeKind::GiveItem {
+            item: "minecraft:nether_star".to_string(),
+            count: 1,
+        },
+    );
+    let n_cut = graph.add_node(
+        [920.0, 760.0],
+        NodeKind::PlayCutscene {
+            sequence: "Victory_Altar".to_string(),
+        },
+    );
+    let _ = graph.connect((n_all, 0), (n_title, 0));
+    let _ = graph.connect((n_title, 0), (n_reward, 0));
+    let _ = graph.connect((n_reward, 0), (n_cut, 0));
+
+    // Cinematics at Y = 64: Golden Sunset + Warm Campfire + Altar Volumetric Spot + Fire/Embers/Magic Particles
+    let mut campfire_fire =
+        ParticleEmitter::new(10, ParticleKind::Fire, Vec3::new(-1.5, 64.45, 0.5));
+    campfire_fire.name = "Campfire Flames".to_string();
+    campfire_fire.rate = 22.0;
+    let mut campfire_embers =
+        ParticleEmitter::new(11, ParticleKind::Embers, Vec3::new(-1.5, 64.75, 0.5));
+    campfire_embers.name = "Sunset Embers".to_string();
+    let mut altar_magic =
+        ParticleEmitter::new(12, ParticleKind::Magic, Vec3::new(0.5, 65.6, -2.5));
+    altar_magic.name = "Altar Aura".to_string();
+    altar_magic.color_rgb = [1.0, 0.85, 0.32];
+
+    let lighting = SceneLightingState {
+        lights: vec![
+            SceneLight {
+                id: 1,
+                name: "Campfire Glow".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(-1.5, 65.25, 0.5),
+                color_rgb: kelvin_to_rgb(2400.0),
+                kelvin: 2400.0,
+                use_kelvin: true,
+                intensity: 1.85,
+                range: 14.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.25,
+            },
+            SceneLight {
+                id: 2,
+                name: "Altar Sunbeam".to_string(),
+                enabled: true,
+                kind: LightKind::Spot {
+                    direction: Vec3::new(0.0, -0.88, -0.47).normalize(),
+                    inner_angle_deg: 16.0,
+                    outer_angle_deg: 34.0,
+                },
+                position: Vec3::new(0.5, 69.4, -0.6),
+                color_rgb: kelvin_to_rgb(3600.0),
+                kelvin: 3600.0,
+                use_kelvin: true,
+                intensity: 1.75,
+                range: 18.0,
+                volumetric_cone: true,
+                volumetric_opacity: 0.30,
+            },
+            SceneLight {
+                id: 3,
+                name: "Archway Lantern Rim".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(0.5, 67.2, 3.2),
+                color_rgb: kelvin_to_rgb(2800.0),
+                kelvin: 2800.0,
+                use_kelvin: true,
+                intensity: 1.35,
+                range: 14.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.2,
+            },
+        ],
+        selected_light: Some(0),
+        next_id: 20,
+        atmosphere: AtmosphereConfig {
+            preset: AtmospherePreset::GoldenSunset,
+            fog_enabled: true,
+            fog_color: [0.92, 0.56, 0.34],
+            fog_start: 28.0,
+            fog_end: 120.0,
+            haze_intensity: 0.26,
+            ambient_tint: [1.0, 0.86, 0.72],
+        },
+        emitters: vec![campfire_fire, campfire_embers, altar_magic],
+    };
+
+    let mut postfx = PostFxStack::from_preset(PostFxPreset::Cinema35mm);
+    postfx.letterbox_aspect = 0.0;
+    postfx.vignette = 0.22;
+    postfx.film_grain = 0.08;
+    postfx.temperature = 0.10;
+    postfx.saturation = 1.08;
+
+    let cinematics = CinematicsState {
+        lighting,
+        lens: CameraLensConfig::default(),
+        postfx,
+        actor_fx: BTreeMap::new(),
+        camera_cuts: Default::default(),
+    };
+
+    let ui_config = ExperienceUiConfig {
+        player_mode: PlayerControllerMode::VanillaMinecraft,
+        lane_runner: LaneRunnerConfig::default(),
+        main_menu: MainMenuConfig {
+            enabled: true,
+            title: "ELDERGROVE SHRINE".to_string(),
+            subtitle: "Branching Narrative Adventure • Real Minecraft 26.3 Shrine".to_string(),
+            bg_camera_pos: [-4.8, 67.0, 6.4],
+            bg_camera_target: [0.2, 65.3, -1.0],
+            theme: MenuStyle::VanillaMinecraft,
+            buttons: vec![
+                MenuButtonDef {
+                    label: "Play Adventure".to_string(),
+                    action: MenuButtonAction::StartExperience,
+                },
+                MenuButtonDef {
+                    label: "Talk to Guardian".to_string(),
+                    action: MenuButtonAction::FireLogicEvent("NPC_Guardian_02".to_string()),
+                },
+                MenuButtonDef {
+                    label: "Options".to_string(),
+                    action: MenuButtonAction::OpenOptions,
+                },
+                MenuButtonDef {
+                    label: "Quit to Studio".to_string(),
+                    action: MenuButtonAction::QuitToEditor,
+                },
+            ],
+        },
+        hud: HudLayoutConfig {
+            show_objective: true,
+            show_score_counter: false,
+            objective_text: "Enter the Archway & speak with the Eldergrove Guardian [E]".to_string(),
+            score_label: "RELICS".to_string(),
+            score_value: 0,
+            coins_value: 0,
+            speed_value: 0.0,
+        },
+    };
+
+    // NPC AI & World Interactions (Guardian Talk + Archway Entrance ZoneTrigger)
+    let npc_world = NpcWorldState {
+        agents: vec![NpcAgentState {
+            actor_name: "NPC_Guardian_02".to_string(),
+            behavior: NpcBehaviorKind::LookAtPlayer,
+            current_waypoint: 0,
+            pos: Vec3::new(1.6, 64.0, -1.2),
+            yaw_deg: -32.0,
+            walk_phase: 0.0,
+            moving: false,
+        }],
+        interactions: vec![
+            WorldInteraction {
+                id: "talk_guardian".to_string(),
+                label: "[E] Talk to Eldergrove Guardian".to_string(),
+                kind: InteractionKind::NpcTalk {
+                    npc_name: "NPC_Guardian_02".to_string(),
+                },
+                position: Vec3::new(1.6, 64.9, -1.2),
+                radius: 4.2,
+                event_name: "talk_guardian".to_string(),
+                one_shot: false,
+                triggered: false,
+                ..WorldInteraction::default()
+            },
+            WorldInteraction {
+                id: "shrine_archway_entrance".to_string(),
+                label: "Shrine Archway Entrance".to_string(),
+                kind: InteractionKind::ZoneTrigger,
+                position: Vec3::new(0.0, 64.9, 3.0),
+                radius: 2.8,
+                event_name: "shrine_archway_entrance".to_string(),
+                one_shot: true,
+                triggered: false,
+                ..WorldInteraction::default()
+            },
+        ],
+    };
+
+    let collectibles = vec![
+        CollectibleItem {
+            id: 1,
+            pos: Vec3::new(-3.5, 65.55, 1.5),
+            item_id: "minecraft:sun_relic_west".to_string(),
+            points: 100,
+            collected: false,
+        },
+        CollectibleItem {
+            id: 2,
+            pos: Vec3::new(0.5, 65.55, -1.5),
+            item_id: "minecraft:sun_relic_altar".to_string(),
+            points: 150,
+            collected: false,
+        },
+        CollectibleItem {
+            id: 3,
+            pos: Vec3::new(4.5, 65.55, 1.5),
+            item_id: "minecraft:sun_relic_east".to_string(),
+            points: 100,
+            collected: false,
+        },
+    ];
+
+    let rhai_script = r#"// Eldergrove Shrine — Narrative Adventure Script
+fn on_start() {
+    log("Eldergrove Shrine initialized at Y=64 with 3 branching dialogue paths.");
+}
+fn on_trigger(zone) {
+    if zone == "shrine_archway_entrance" {
+        log("Player stepped through the Eldergrove Stone Archway!");
+    } else if zone == "all_relics_collected" {
+        log("All 3 Sun Relics collected! Playing Victory Altar cutscene.");
+    }
+}
+"#;
+
+    let overrides = EngineOverrides {
+        hud_mode: HudOverrideMode::Vanilla1To1,
+        camera_mode: CameraOverrideMode::VanillaPlayer,
+        cinematics_fx: true,
+        logic_and_scripts: true,
+        ..EngineOverrides::vanilla_1to1()
+    };
+
+    let mut extensions = BTreeMap::new();
+    extensions.insert(
+        WorldProjectManager::EXTENSION_KEY.to_string(),
+        showcase_world_project_manager(
+            "Eldergrove Shrine",
+            WorldTemplate::VanillaOverworld {
+                seed: 2026,
+                structures: true,
+            },
+        )
+        .to_extension_value()
+        .unwrap_or(serde_json::Value::Null),
+    );
+    overrides.save_to_extensions(&mut extensions);
+    extensions.insert(LOGIC_EXTENSION_KEY.to_string(), graph.to_value());
+    extensions.insert(
+        RULES_EXTENSION_KEY.to_string(),
+        GameRules::survival().to_value(),
+    );
+    extensions.insert(
+        studio_gameplay::BEHAVIORS_EXTENSION_KEY.to_string(),
+        BehaviorRegistry::default_behaviors().to_value(),
+    );
+    extensions.insert("cinematics".to_string(), cinematics.to_json_value());
+    extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
+    extensions.insert(NPC_WORLD_EXTENSION_KEY.to_string(), npc_world.to_value());
+    extensions.insert(
+        "collectibles".to_string(),
+        serde_json::to_value(&collectibles).unwrap_or(serde_json::Value::Null),
+    );
+    extensions.insert("time_of_day".to_string(), serde_json::json!(0.49));
+    extensions.insert("world_spawn".to_string(), serde_json::json!([0.0, 64.0, 5.5]));
+    extensions.insert(
+        "experience_name".to_string(),
+        serde_json::Value::String("Eldergrove Shrine".to_string()),
+    );
+    extensions.insert(
+        "rhai_script".to_string(),
+        serde_json::Value::String(rhai_script.to_string()),
+    );
+
+    Sequence {
+        name: "Eldergrove Shrine".to_string(),
+        fps: 60.0,
+        duration: 6.0,
+        current_time: 0.0,
+        playing: false,
+        looping: true,
+        time_scale: 1.0,
+        camera,
+        actors: vec![guardian, explorer],
+        trigger: NarrativeTrigger {
+            name: "Altar_Sanctuary_Zone".to_string(),
+            center: Vec3::new(0.5, 65.0, -1.8),
+            size: Vec3::new(3.2, 2.4, 2.8),
+            dialogue: NarrativeTrigger::demo().dialogue,
+        },
+        world_edits: edits,
+        audio_clips: Vec::new(),
+        extra_sequences: vec![victory_seq],
+        extensions,
+    }
+}
+
+/// Showcase 1 alias: **Ruins of Eldergrove** Mini-RPG experience (delegates to the upgraded
+/// Y=64 [`build_narrative_adventure_experience`]).
+pub fn build_mini_rpg_experience() -> Sequence {
+    build_narrative_adventure_experience()
+}
+
+/// Showcase 2: **The Whispering Cave** — NarrativeCraft / Ink story experience with dramatic
+/// moody cave mouth, Chloe escort NPC AI, 35mm DoF + letterbox PostFX, volumetric cave beam,
+/// and compiled Ink story graph.
+pub fn build_narrative_cave_experience() -> Sequence {
+    let mut edits: Vec<VoxelBlockPatch> = Vec::new();
+
+    // Mossy stone forest trail leading straight into the Whispering Cave mouth
+    for z in -7..=5 {
+        edits.push(patch(0, -1, z, "minecraft:mossy_cobblestone"));
+        if z % 2 == 0 {
+            edits.push(patch(-1, -1, z, "minecraft:moss_block"));
+            edits.push(patch(1, -1, z, "minecraft:mossy_stone_bricks"));
+        }
+    }
+
+    // Rugged deepslate + mossy cliff wall & hollow cave mouth (z = -4..-8)
+    for x in -7i32..=7 {
+        for z in -8i32..=-4 {
+            for y in 0i32..=6 {
+                let in_opening = (-2..=2).contains(&x) && y <= 3 && !(x.abs() == 2 && y == 3);
+                if in_opening && z > -8 {
+                    edits.push(patch(x, y, z, "minecraft:air"));
+                    continue;
+                }
+                let is_cliff = z <= -5
+                    || x.abs() >= 3
+                    || y >= 4
+                    || (x.abs() == 2 && y == 3);
+                if is_cliff {
+                    // Taper cliff roof naturally at outer edges
+                    if y == 6 && x.abs() >= 5 {
+                        continue;
+                    }
+                    if y == 5 && x.abs() >= 6 {
+                        continue;
+                    }
+                    let blk = if y >= 5 {
+                        "minecraft:moss_block"
+                    } else if (x + y + z).rem_euclid(4) == 0 {
+                        "minecraft:mossy_cobblestone"
+                    } else if (x * 3 + z).rem_euclid(3) == 0 {
+                        "minecraft:cobbled_deepslate"
+                    } else {
+                        "minecraft:deepslate"
+                    };
+                    edits.push(patch(x, y, z, blk));
+                }
+            }
+        }
+    }
+    // Glowing cave mouth sconces & amethyst crystals
+    edits.push(patch(0, 3, -4, "minecraft:soul_lantern"));
+    edits.push(patch(-2, 1, -4, "minecraft:sea_lantern"));
+    edits.push(patch(2, 1, -4, "minecraft:sea_lantern"));
+    edits.push(patch(-2, 0, -6, "minecraft:amethyst_block"));
+    edits.push(patch(2, 0, -6, "minecraft:amethyst_block"));
+    edits.push(patch(0, 0, -6, "minecraft:sea_lantern"));
+    edits.push(patch(1, 0, -7, "minecraft:soul_lantern"));
+
+    // Trailhead mossy stump with warm lantern + glowing campfire near Chloe
+    edits.push(patch(-2, 0, 0, "minecraft:spruce_log"));
+    edits.push(patch(-2, 1, 0, "minecraft:lantern"));
+    edits.push(patch(2, 0, 1, "minecraft:campfire"));
+    edits.push(patch(3, 0, 0, "minecraft:spruce_log"));
+    edits.push(patch(3, 1, 0, "minecraft:lantern"));
+
+    // Additional moody dark spruce tree framing the right side
+    for y in 0..=5 {
+        edits.push(patch(5, y, -1, "minecraft:spruce_log"));
+    }
+    for lx in -2i32..=2 {
+        for lz in -2i32..=2 {
+            for ly in 2..=4 {
+                if lx == 0 && lz == 0 {
+                    continue;
+                }
+                if lx.abs() == 2 && lz.abs() == 2 && ly >= 3 {
+                    continue;
+                }
+                edits.push(patch(5 + lx, ly, -1 + lz, "minecraft:spruce_leaves"));
+            }
+        }
+    }
+    edits.push(patch(5, 6, -1, "minecraft:spruce_leaves"));
+
+    // Chloe actor standing beside the warm trailhead campfire looking toward the player
+    let chloe = build_actor(
+        "Chloe",
+        "alex",
+        RigPalette::guardian(),
+        Vec3::new(1.5, 0.0, 1.1),
+        -34.0,
+    );
+
+    let story_source = r#"// The Whispering Cave — NarrativeCraft Story Script
+#trigger Chloe
+
+=== intro ===
+#title Everything here runs in-game! | The Whispering Cave — Chapter I
+#fade 0.0 1.2
+#fx Moody Horror Cave 0.72
+#sound cave_rumble
+#objective Follow Chloe to the Whispering Cave
+Chloe: "All right, we are not too far from the cave."
+#wait 2.2
+#give minecraft:filled_map 1
+Chloe: "Use the map if you get lost in the mist."
+* [You don't know what's inside?] -> ask_cave
+* [I wonder what's inside...] -> wonder_cave
+
+=== ask_cave ===
+~ cave_trust = "cautious"
+#sound dialogue_open
+Chloe: "We are going to find out together. Just stay close."
+#wait 2.0
+Chloe: "Keep your lantern up — the stone hums louder ahead."
+-> cave_threshold
+
+=== wonder_cave ===
+~ cave_trust = "curious"
+#sound quest_complete
+Chloe: "Some say ancient builders left a star crystal deep inside."
+-> cave_threshold
+
+=== cave_threshold ===
+#npc_follow Chloe true
+#objective Enter the Whispering Cave with Chloe
+#sound cave_rumble
+Chloe: "Here we are. Listen closely — the cave is whispering."
+"#;
+
+    let graph = compile_story_to_graph(story_source, "Chloe")
+        .expect("narrative_cave story script must compile cleanly");
+
+    let mut camera = CameraTrack::default();
+    camera.set_key(
+        0.0,
+        CameraPose {
+            position: Vec3::new(-2.8, 2.3, 5.4),
+            target: Vec3::new(0.4, 1.5, -2.8),
+            fov_degrees: 42.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+    camera.set_key(
+        6.0,
+        CameraPose {
+            position: Vec3::new(-1.8, 2.0, 4.2),
+            target: Vec3::new(0.4, 1.5, -3.5),
+            fov_degrees: 40.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+
+    // Moody twilight lighting + cyan volumetric cave beam + warm lantern near Chloe
+    let mut dust = ParticleEmitter::new(10, ParticleKind::Dust, Vec3::new(0.0, 1.4, -1.2));
+    dust.name = "Forest Mist Motes".to_string();
+    dust.rate = 16.0;
+    let mut cave_wisps = ParticleEmitter::new(11, ParticleKind::Magic, Vec3::new(0.2, 1.1, -4.5));
+    cave_wisps.name = "Cave Whisper Wisps".to_string();
+    cave_wisps.color_rgb = [0.22, 0.90, 1.0];
+    cave_wisps.rate = 20.0;
+
+    let lighting = SceneLightingState {
+        lights: vec![
+            SceneLight {
+                id: 1,
+                name: "Cave Soul Beam".to_string(),
+                enabled: true,
+                kind: LightKind::Spot {
+                    direction: Vec3::new(0.0, -0.58, 0.81).normalize(),
+                    inner_angle_deg: 18.0,
+                    outer_angle_deg: 38.0,
+                },
+                position: Vec3::new(0.2, 3.4, -5.2),
+                color_rgb: [0.20, 0.88, 1.0],
+                kelvin: 9200.0,
+                use_kelvin: false,
+                intensity: 2.2,
+                range: 18.0,
+                volumetric_cone: true,
+                volumetric_opacity: 0.36,
+            },
+            SceneLight {
+                id: 2,
+                name: "Trail Lantern".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(-1.6, 1.6, 0.6),
+                color_rgb: kelvin_to_rgb(2600.0),
+                kelvin: 2600.0,
+                use_kelvin: true,
+                intensity: 1.65,
+                range: 11.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.25,
+            },
+            SceneLight {
+                id: 3,
+                name: "Amethyst Depths".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(0.6, 1.2, -6.5),
+                color_rgb: [0.68, 0.28, 1.0],
+                kelvin: 8000.0,
+                use_kelvin: false,
+                intensity: 1.5,
+                range: 12.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.25,
+            },
+        ],
+        selected_light: Some(0),
+        next_id: 20,
+        atmosphere: AtmosphereConfig {
+            preset: AtmospherePreset::MoodyCave,
+            fog_enabled: true,
+            fog_color: [0.16, 0.22, 0.34],
+            fog_start: 16.0,
+            fog_end: 72.0,
+            haze_intensity: 0.28,
+            ambient_tint: [0.74, 0.80, 0.96],
+        },
+        emitters: vec![dust, cave_wisps],
+    };
+
+    let mut lens = CameraLensConfig::default();
+    lens.apply_preset(LensPreset::Cinema35mm);
+    lens.dof_enabled = true;
+    lens.focus_distance = 6.2;
+    lens.dof_strength = 0.32;
+    lens.aperture_fstop = 2.4;
+
+    let mut postfx = PostFxStack::from_preset(PostFxPreset::Cinema35mm);
+    postfx.exposure = 0.16;
+    postfx.contrast = 1.12;
+    postfx.saturation = 1.04;
+    postfx.temperature = -0.08;
+    postfx.vignette = 0.22;
+    postfx.chromatic_aberration = 0.08;
+    postfx.film_grain = 0.10;
+    postfx.letterbox_aspect = 2.39;
+
+    let cinematics = CinematicsState {
+        lighting,
+        lens,
+        postfx,
+        actor_fx: BTreeMap::new(),
+        camera_cuts: Default::default(),
+    };
+
+    let ui_config = ExperienceUiConfig {
+        player_mode: PlayerControllerMode::VanillaMinecraft,
+        lane_runner: LaneRunnerConfig::default(),
+        main_menu: MainMenuConfig {
+            enabled: true,
+            title: "THE WHISPERING CAVE".to_string(),
+            subtitle: "An interactive NarrativeCraft story running natively in MC Rust Studio"
+                .to_string(),
+            bg_camera_pos: [-2.4, 2.3, 6.2],
+            bg_camera_target: [0.3, 1.5, -2.5],
+            theme: MenuStyle::CinematicDark,
+            buttons: vec![
+                MenuButtonDef {
+                    label: "Begin Chapter I".to_string(),
+                    action: MenuButtonAction::StartExperience,
+                },
+                MenuButtonDef {
+                    label: "Speak with Chloe".to_string(),
+                    action: MenuButtonAction::FireLogicEvent("Chloe".to_string()),
+                },
+                MenuButtonDef {
+                    label: "Options".to_string(),
+                    action: MenuButtonAction::OpenOptions,
+                },
+                MenuButtonDef {
+                    label: "Return to Studio".to_string(),
+                    action: MenuButtonAction::QuitToEditor,
+                },
+            ],
+        },
+        hud: HudLayoutConfig {
+            show_objective: true,
+            show_score_counter: false,
+            objective_text: "Talk to Chloe [E] at the Whispering Cave trailhead".to_string(),
+            score_label: "SCORE".to_string(),
+            score_value: 0,
+            coins_value: 0,
+            speed_value: 0.0,
+        },
+    };
+
+    let npc_world = NpcWorldState {
+        agents: vec![NpcAgentState {
+            actor_name: "Chloe".to_string(),
+            behavior: NpcBehaviorKind::LeadPlayerTo {
+                points: vec![Vec3::new(0.4, 0.0, -2.0), Vec3::new(0.2, 0.0, -4.6)],
+                wait_dist: 5.5,
+                speed: 2.6,
+            },
+            current_waypoint: 0,
+            pos: Vec3::new(1.5, 0.0, 1.1),
+            yaw_deg: -34.0,
+            walk_phase: 0.0,
+            moving: false,
+        }],
+        interactions: vec![WorldInteraction {
+            id: "talk_chloe".to_string(),
+            label: "[E] Talk to Chloe".to_string(),
+            kind: InteractionKind::NpcTalk {
+                npc_name: "Chloe".to_string(),
+            },
+            position: Vec3::new(1.5, 0.9, 1.1),
+            radius: 4.5,
+            event_name: "talk_chloe".to_string(),
+            one_shot: false,
+            triggered: false,
+            ..WorldInteraction::default()
+        }],
+    };
+
+    let mut overrides = EngineOverrides {
+        hud_mode: HudOverrideMode::SelectiveLayers,
+        camera_mode: CameraOverrideMode::VanillaPlayer,
+        cinematics_fx: true,
+        logic_and_scripts: true,
+        ..EngineOverrides::vanilla_1to1()
+    };
+    overrides.set_layer_hidden("minecraft:player_health", true);
+
+    let mut extensions = BTreeMap::new();
+    extensions.insert(
+        WorldProjectManager::EXTENSION_KEY.to_string(),
+        showcase_world_project_manager(
+            "The Whispering Cave",
+            WorldTemplate::VanillaOverworld {
+                seed: 7331,
+                structures: true,
+            },
+        )
+        .to_extension_value()
+        .unwrap_or(serde_json::Value::Null),
+    );
+    overrides.save_to_extensions(&mut extensions);
+    extensions.insert(LOGIC_EXTENSION_KEY.to_string(), graph.to_value());
+    extensions.insert(
+        RULES_EXTENSION_KEY.to_string(),
+        GameRules::adventure().to_value(),
+    );
+    extensions.insert(
+        studio_gameplay::BEHAVIORS_EXTENSION_KEY.to_string(),
+        BehaviorRegistry::default_behaviors().to_value(),
+    );
+    extensions.insert("cinematics".to_string(), cinematics.to_json_value());
+    extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
+    extensions.insert(NPC_WORLD_EXTENSION_KEY.to_string(), npc_world.to_value());
+    extensions.insert(
+        "story_script".to_string(),
+        serde_json::Value::String(story_source.to_string()),
+    );
+    extensions.insert("time_of_day".to_string(), serde_json::json!(0.475));
+    extensions.insert("world_spawn".to_string(), serde_json::json!([-1.4, 0.0, 4.2]));
+    extensions.insert(
+        "experience_name".to_string(),
+        serde_json::Value::String("The Whispering Cave".to_string()),
+    );
+    extensions.insert(
+        "rhai_script".to_string(),
+        serde_json::Value::String(
+            "// The Whispering Cave — NarrativeCraft Hook\nfn on_start() { log(\"Chapter I ready.\"); }\n"
+                .to_string(),
+        ),
+    );
+
+    Sequence {
+        name: "The Whispering Cave".to_string(),
+        fps: 60.0,
+        duration: 6.0,
+        current_time: 0.0,
+        playing: false,
+        looping: true,
+        time_scale: 1.0,
+        camera,
+        actors: vec![chloe],
+        trigger: NarrativeTrigger {
+            name: "Cave_Threshold_Zone".to_string(),
+            center: Vec3::new(0.2, 1.2, -4.0),
+            size: Vec3::new(3.5, 2.5, 2.5),
+            dialogue: NarrativeTrigger::demo().dialogue,
+        },
+        world_edits: edits,
+        audio_clips: Vec::new(),
+        extra_sequences: Vec::new(),
+        extensions,
+    }
+}
+
+/// Showcase 3: **MineRunners: Subway Dash** — 3-Lane Minecraft Subway Surfers arcade runner!
+///
+/// Exact lane collision alignment (`lane_spacing = 2.0`, `HALF_WIDTH = 0.26`):
+/// - Lane `-1` (`x = -2.0`) -> voxel columns `x in {-3, -2}`
+/// - Lane `0`  (`x =  0.0`) -> voxel columns `x in {-1,  0}`
+/// - Lane `+1` (`x = +2.0`) -> voxel columns `x in { 1,  2}`
+/// - Raised neon curbs at `x = -4` and `x = +3`, arch pillars at `x = -5` and `x = +4`.
+pub fn build_subway_surfer_experience() -> Sequence {
+    let mut edits: Vec<VoxelBlockPatch> = Vec::new();
+
+    // 1. Clear all base Courtyard Studio props along the entire starting zone so nothing blocks the runway
+    for z in -6..=12 {
+        for x in -6..=6 {
+            for y in 0..=6 {
+                edits.push(patch(x, y, z, "minecraft:air"));
+            }
+        }
+    }
+
+    // 2. Build 104-block 3-lane Neon Subway Track (z = -6..=98)
+    for z in -6i32..=98 {
+        for x in -4i32..=3 {
+            let floor_blk = if x == -4 || x == 3 {
+                "minecraft:purple_concrete"
+            } else if z.rem_euclid(8) == 0 && (x == -2 || x == 0 || x == 2) {
+                "minecraft:sea_lantern"
+            } else if x == -2 || x == -3 {
+                "minecraft:polished_deepslate"
+            } else if x == -1 || x == 0 {
+                "minecraft:deepslate_tiles"
+            } else {
+                "minecraft:polished_deepslate"
+            };
+            edits.push(patch(x, -1, z, floor_blk));
+        }
+
+        // Raised vibrant neon curbs flanking the 3 lanes
+        let curb_blk = if z.rem_euclid(4) < 2 {
+            "minecraft:cyan_concrete"
+        } else {
+            "minecraft:magenta_concrete"
+        };
+        edits.push(patch(-4, 0, z, curb_blk));
+        edits.push(patch(3, 0, z, curb_blk));
+    }
+
+    // 3. Vibrant Neon Subway Arches every 12 blocks
+    for &az in &[8, 20, 32, 44, 56, 68, 80, 92] {
+        for y in 0..=4 {
+            let col_blk = if y == 2 {
+                "minecraft:sea_lantern"
+            } else {
+                "minecraft:deepslate_bricks"
+            };
+            edits.push(patch(-5, y, az, col_blk));
+            edits.push(patch(4, y, az, col_blk));
+        }
+        for x in -5..=4 {
+            let beam_blk = if x == -1 || x == 0 {
+                "minecraft:glowstone"
+            } else if (x + az).rem_euclid(2) == 0 {
+                "minecraft:cyan_concrete"
+            } else {
+                "minecraft:magenta_concrete"
+            };
+            edits.push(patch(x, 5, az, beam_blk));
+        }
+    }
+
+    // Helper closures for exact lane voxel columns
+    let lane_cols = |lane: i32| -> [i32; 2] {
+        match lane {
+            -1 => [-3, -2],
+            0 => [-1, 0],
+            _ => [1, 2],
+        }
+    };
+
+    // 4. Low 1-block Jump Hurdles (y = 0, jump cleanly over with Space!)
+    for &(z, lane) in &[
+        (16, 0),
+        (28, -1),
+        (28, 1),
+        (42, 0),
+        (58, -1),
+        (58, 0),
+        (74, 1),
+    ] {
+        for x in lane_cols(lane) {
+            edits.push(patch(x, 0, z, "minecraft:redstone_block"));
+        }
+    }
+
+    // 5. High Overhead Slide Barriers (y = 1..=2, leaving y = 0 open to slide underneath with S!)
+    for &(z, lane, blk) in &[
+        (24, 0, "minecraft:oak_planks"),
+        (38, 1, "minecraft:cyan_concrete"),
+        (52, 0, "minecraft:magenta_concrete"),
+        (66, -1, "minecraft:cyan_concrete"),
+        (84, 0, "minecraft:gold_block"),
+    ] {
+        for x in lane_cols(lane) {
+            edits.push(patch(x, 1, z, blk));
+            edits.push(patch(x, 2, z, "minecraft:glowstone"));
+        }
+    }
+
+    // 6. Full Subway Train-Car Blockers (3 blocks long, 2 blocks tall — dodge with A/D!)
+    for &(z_start, lane, body_blk) in &[
+        (11, 1, "minecraft:blue_concrete"),
+        (11, -1, "minecraft:orange_concrete"),
+        (33, -1, "minecraft:orange_concrete"),
+        (47, 1, "minecraft:lime_concrete"),
+        (62, 0, "minecraft:red_concrete"),
+        (77, -1, "minecraft:blue_concrete"),
+    ] {
+        for dz in 0..=2 {
+            for x in lane_cols(lane) {
+                let blk = if dz == 0 {
+                    "minecraft:glowstone"
+                } else {
+                    body_blk
+                };
+                edits.push(patch(x, 0, z_start + dz, blk));
+                edits.push(patch(x, 1, z_start + dz, body_blk));
+            }
+        }
+    }
+
+    // 7. Grand Gold/Diamond Finish Gate at z = 95
+    for y in 0..=5 {
+        edits.push(patch(-4, y, 95, "minecraft:gold_block"));
+        edits.push(patch(3, y, 95, "minecraft:gold_block"));
+    }
+    for x in -4..=3 {
+        edits.push(patch(x, 5, 95, "minecraft:diamond_block"));
+    }
+
+    // 8. 28 Floating Glowing Coins & Jump-Arc Diamond Gems along the 3 lanes
+    let mut collectibles: Vec<CollectibleItem> = Vec::new();
+    let mut cid = 1u32;
+    let mut push_coin = |lane: i32, y: f32, z: f32, item_id: &str, pts: u32| {
+        collectibles.push(CollectibleItem {
+            id: cid,
+            pos: Vec3::new(lane as f32 * 2.0, y, z),
+            item_id: item_id.to_string(),
+            points: pts,
+            collected: false,
+        });
+        cid += 1;
+    };
+
+    // Opening center lane welcome coin trail
+    for &z in &[4.0, 6.0, 8.0, 10.0, 12.0] {
+        push_coin(0, 0.95, z, "minecraft:gold_nugget", 25);
+    }
+    // Jump arc diamond over z=16 center hurdle
+    push_coin(0, 1.95, 16.0, "minecraft:diamond", 100);
+    // Side lane coin streak
+    for &z in &[18.0, 20.0, 22.0] {
+        push_coin(1, 0.95, z, "minecraft:gold_nugget", 25);
+    }
+    // Low slide emerald under z=24 overhead bar
+    push_coin(0, 0.55, 24.0, "minecraft:emerald", 75);
+    // Center safe trail past dual hurdles at z=28
+    for &z in &[27.0, 29.0, 31.0] {
+        push_coin(0, 0.95, z, "minecraft:gold_nugget", 25);
+    }
+    // Right/Left lane gems
+    for &z in &[34.0, 36.0] {
+        push_coin(1, 0.95, z, "minecraft:gold_nugget", 25);
+    }
+    push_coin(1, 0.55, 38.0, "minecraft:emerald", 75);
+    push_coin(0, 1.95, 42.0, "minecraft:diamond", 100);
+    for &z in &[46.0, 48.0, 50.0] {
+        push_coin(-1, 0.95, z, "minecraft:gold_nugget", 25);
+    }
+    push_coin(0, 0.55, 52.0, "minecraft:emerald", 75);
+    for &z in &[56.0, 58.0, 60.0] {
+        push_coin(1, 0.95, z, "minecraft:gold_nugget", 25);
+    }
+    push_coin(-1, 0.55, 66.0, "minecraft:emerald", 75);
+    for &z in &[70.0, 74.0, 80.0, 88.0] {
+        push_coin(0, 1.15, z, "minecraft:diamond", 100);
+    }
+
+    // Cheering spectators safely outside the neon curbs
+    let spec_left = build_actor(
+        "Spectator_Left",
+        "steve",
+        RigPalette::steve(),
+        Vec3::new(-5.2, 0.0, 9.5),
+        90.0,
+    );
+    let spec_right = build_actor(
+        "Spectator_Right",
+        "kai",
+        RigPalette::guardian(),
+        Vec3::new(4.8, 0.0, 16.5),
+        -90.0,
+    );
+
+    let mut camera = CameraTrack::default();
+    camera.set_key(
+        0.0,
+        CameraPose {
+            position: Vec3::new(0.0, 3.8, -5.4),
+            target: Vec3::new(0.0, 1.4, 14.0),
+            fov_degrees: 68.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+
+    let mut graph = NodeGraph::new();
+    let n_start = graph.add_node([80.0, 80.0], NodeKind::OnStart);
+    let n_mode = graph.add_node(
+        [340.0, 80.0],
+        NodeKind::SetPlayerMode {
+            mode: "LaneRunner3D".to_string(),
+        },
+    );
+    let n_obj = graph.add_node(
+        [640.0, 80.0],
+        NodeKind::SetObjective {
+            text: "A/D Switch Lanes  |  SPACE Jump  |  S Slide  |  R Restart".to_string(),
+        },
+    );
+    let _ = graph.connect((n_start, 0), (n_mode, 0));
+    let _ = graph.connect((n_mode, 0), (n_obj, 0));
+
+    // Vibrant Neon Night lighting + volumetric cyan arch spotlight + magic sparks
+    let mut sparks_l = ParticleEmitter::new(10, ParticleKind::Magic, Vec3::new(-4.0, 2.2, 8.0));
+    sparks_l.name = "Neon Arch Sparks L".to_string();
+    sparks_l.color_rgb = [0.18, 0.94, 1.0];
+    let mut sparks_r = ParticleEmitter::new(11, ParticleKind::Magic, Vec3::new(3.0, 2.2, 8.0));
+    sparks_r.name = "Neon Arch Sparks R".to_string();
+    sparks_r.color_rgb = [1.0, 0.24, 0.86];
+
+    let lighting = SceneLightingState {
+        lights: vec![
+            SceneLight {
+                id: 1,
+                name: "Neon Start Beam".to_string(),
+                enabled: true,
+                kind: LightKind::Spot {
+                    direction: Vec3::new(0.0, -0.78, 0.62).normalize(),
+                    inner_angle_deg: 20.0,
+                    outer_angle_deg: 42.0,
+                },
+                position: Vec3::new(0.0, 5.0, 8.0),
+                color_rgb: [0.22, 0.92, 1.0],
+                kelvin: 9000.0,
+                use_kelvin: false,
+                intensity: 1.9,
+                range: 18.0,
+                volumetric_cone: true,
+                volumetric_opacity: 0.26,
+            },
+            SceneLight {
+                id: 2,
+                name: "Magenta Arch 1".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(0.0, 4.2, 20.0),
+                color_rgb: [1.0, 0.22, 0.85],
+                kelvin: 6500.0,
+                use_kelvin: false,
+                intensity: 1.8,
+                range: 18.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.2,
+            },
+            SceneLight {
+                id: 3,
+                name: "Cyan Arch 2".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(0.0, 4.2, 32.0),
+                color_rgb: [0.18, 0.95, 1.0],
+                kelvin: 8500.0,
+                use_kelvin: false,
+                intensity: 1.8,
+                range: 18.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.2,
+            },
+            SceneLight {
+                id: 4,
+                name: "Gold Hurdle Glow".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(0.0, 3.6, 44.0),
+                color_rgb: [1.0, 0.82, 0.20],
+                kelvin: 3200.0,
+                use_kelvin: false,
+                intensity: 1.7,
+                range: 18.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.2,
+            },
+            SceneLight {
+                id: 5,
+                name: "Officer Warden Alert".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(0.0, 2.8, -2.5),
+                color_rgb: [0.16, 0.88, 0.96],
+                kelvin: 9500.0,
+                use_kelvin: false,
+                intensity: 2.0,
+                range: 16.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.25,
+            },
+        ],
+        selected_light: Some(0),
+        next_id: 20,
+        atmosphere: AtmosphereConfig {
+            preset: AtmospherePreset::NeonNight,
+            fog_enabled: true,
+            fog_color: [0.06, 0.04, 0.16],
+            fog_start: 30.0,
+            fog_end: 110.0,
+            haze_intensity: 0.36,
+            ambient_tint: [0.70, 0.62, 1.0],
+        },
+        emitters: vec![sparks_l, sparks_r],
+    };
+
+    let postfx = PostFxStack {
+        enabled: true,
+        preset: PostFxPreset::Custom,
+        exposure: 0.08,
+        contrast: 1.16,
+        saturation: 1.24,
+        temperature: -0.06,
+        tint: 0.10,
+        vignette: 0.22,
+        chromatic_aberration: 0.08,
+        film_grain: 0.04,
+        glitch_intensity: 0.0,
+        vhs_intensity: 0.0,
+        retro_pixel_size: 1.0,
+        retro_color_steps: 0.0,
+        letterbox_aspect: 0.0,
+        fade_black: 0.0,
+        flash_white: 0.0,
+    };
+
+    let cinematics = CinematicsState {
+        lighting,
+        lens: CameraLensConfig::default(),
+        postfx,
+        actor_fx: BTreeMap::new(),
+        camera_cuts: Default::default(),
+    };
+
+    let ui_config = ExperienceUiConfig {
+        player_mode: PlayerControllerMode::LaneRunner3D,
+        lane_runner: LaneRunnerConfig {
+            lane_spacing: 2.0,
+            base_speed: 9.5,
+            max_speed: 22.0,
+            accel_per_sec: 0.45,
+            jump_velocity: 10.5,
+            slide_duration: 0.65,
+            start_z: 0.0,
+        },
+        main_menu: MainMenuConfig {
+            enabled: true,
+            title: "MINECRAFT SURFER".to_string(),
+            subtitle: "ESCAPE OFFICER WARDEN • INFINITE 3-LANE RUNNER".to_string(),
+            bg_camera_pos: [0.0, 3.8, -5.4],
+            bg_camera_target: [0.0, 1.4, 14.0],
+            theme: MenuStyle::ArcadeNeon,
+            buttons: vec![
+                MenuButtonDef {
+                    label: "START RUN".to_string(),
+                    action: MenuButtonAction::StartExperience,
+                },
+                MenuButtonDef {
+                    label: "Options".to_string(),
+                    action: MenuButtonAction::OpenOptions,
+                },
+                MenuButtonDef {
+                    label: "Quit to Studio".to_string(),
+                    action: MenuButtonAction::QuitToEditor,
+                },
+            ],
+        },
+        hud: HudLayoutConfig {
+            show_objective: true,
+            show_score_counter: true,
+            objective_text: "A/D Switch Lanes  |  SPACE Jump  |  S Slide  |  R Restart"
+                .to_string(),
+            score_label: "SCORE".to_string(),
+            score_value: 0,
+            coins_value: 0,
+            speed_value: 9.5,
+        },
+    };
+
+    let overrides = EngineOverrides {
+        hud_mode: HudOverrideMode::CustomOnly,
+        camera_mode: CameraOverrideMode::LaneRunner3D,
+        cinematics_fx: true,
+        logic_and_scripts: true,
+        ..EngineOverrides::vanilla_1to1()
+    };
+
+    let mut extensions = BTreeMap::new();
+    extensions.insert(
+        WorldProjectManager::EXTENSION_KEY.to_string(),
+        showcase_world_project_manager(
+            "Minecraft Surfer",
+            WorldTemplate::EmptyVoid {
+                seed: 777,
+                starter_platform: false,
+            },
+        )
+        .to_extension_value()
+        .unwrap_or(serde_json::Value::Null),
+    );
+    overrides.save_to_extensions(&mut extensions);
+    extensions.insert(LOGIC_EXTENSION_KEY.to_string(), graph.to_value());
+    extensions.insert(
+        RULES_EXTENSION_KEY.to_string(),
+        GameRules::adventure().to_value(),
+    );
+    extensions.insert(
+        studio_gameplay::BEHAVIORS_EXTENSION_KEY.to_string(),
+        BehaviorRegistry::default_behaviors().to_value(),
+    );
+    extensions.insert("cinematics".to_string(), cinematics.to_json_value());
+    extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
+    extensions.insert(
+        NPC_WORLD_EXTENSION_KEY.to_string(),
+        NpcWorldState::default().to_value(),
+    );
+    extensions.insert(
+        "collectibles".to_string(),
+        serde_json::to_value(&collectibles).unwrap_or(serde_json::Value::Null),
+    );
+    extensions.insert("time_of_day".to_string(), serde_json::json!(0.78));
+    extensions.insert("world_spawn".to_string(), serde_json::json!([0.0, 0.0, 0.0]));
+    extensions.insert(
+        "experience_name".to_string(),
+        serde_json::Value::String("Minecraft Surfer".to_string()),
+    );
+    extensions.insert(
+        "rhai_script".to_string(),
+        serde_json::Value::String(
+            "// Minecraft Surfer — Infinite 3-Lane Runner Hook\nfn on_start() { log(\"Minecraft Surfer track ready! Escape Officer Warden!\"); }\n"
+                .to_string(),
+        ),
+    );
+
+    Sequence {
+        name: "Minecraft Surfer".to_string(),
+        fps: 60.0,
+        duration: 6.0,
+        current_time: 0.0,
+        playing: false,
+        looping: true,
+        time_scale: 1.0,
+        camera,
+        actors: vec![spec_left, spec_right],
+        trigger: NarrativeTrigger {
+            name: "Finish_Gate_Zone".to_string(),
+            center: Vec3::new(0.0, 1.5, 95.0),
+            size: Vec3::new(8.0, 4.0, 2.0),
+            dialogue: Vec::new(),
+        },
+        world_edits: edits,
+        audio_clips: Vec::new(),
+        extra_sequences: Vec::new(),
+        extensions,
+    }
+}
+
+/// Showcase 5: **DOOMCRAFT: Deep Dark (FPS)** — Moody obsidian & deepslate subterranean arena
+/// centered at `Y = 64` with sculk-lit core dais, crimson hellgate columns, high-contrast Cinema
+/// PostFX, custom FPS HUD overrides (`HudOverrideMode::CustomOnly`), validated starter Logic Graph,
+/// and embedded Rhai combat hook.
+pub fn build_doomcraft_fps_experience() -> Sequence {
+    let mut edits: Vec<VoxelBlockPatch> = Vec::new();
+    let y0 = 64i32;
+
+    // 1. Enclosed 21x21 Deep Dark arena floor (y = 63 so player & mobs stand cleanly at Y = 64)
+    for x in -10i32..=10 {
+        for z in -10i32..=10 {
+            let is_outer = x.abs() == 10 || z.abs() == 10;
+            let is_core = x.abs() <= 2 && z.abs() <= 2;
+            let is_lane = x == 0 || z == 0;
+            let blk = if is_outer {
+                "minecraft:crying_obsidian"
+            } else if is_core {
+                if (x + z).rem_euclid(2) == 0 {
+                    "minecraft:sculk"
+                } else {
+                    "minecraft:polished_deepslate"
+                }
+            } else if is_lane && (x + z).rem_euclid(3) == 0 {
+                "minecraft:gilded_blackstone"
+            } else if (x + z).rem_euclid(2) == 0 {
+                "minecraft:deepslate_bricks"
+            } else {
+                "minecraft:polished_deepslate"
+            };
+            edits.push(patch(x, y0 - 1, z, blk));
+        }
+    }
+
+    // 2. Perimeter fortress walls (4 blocks high) with glowing redstone/soul-lantern accents
+    for x in -10i32..=10 {
+        for dy in 0..=4 {
+            let accent = dy == 2 && x % 4 == 0;
+            let blk = if accent {
+                "minecraft:redstone_block"
+            } else if dy == 4 {
+                "minecraft:crying_obsidian"
+            } else {
+                "minecraft:deepslate_bricks"
+            };
+            edits.push(patch(x, y0 + dy, -10, blk));
+            edits.push(patch(x, y0 + dy, 10, blk));
+        }
+    }
+    for z in -9i32..=9 {
+        for dy in 0..=4 {
+            let accent = dy == 2 && z % 4 == 0;
+            let blk = if accent {
+                "minecraft:redstone_block"
+            } else if dy == 4 {
+                "minecraft:crying_obsidian"
+            } else {
+                "minecraft:deepslate_bricks"
+            };
+            edits.push(patch(-10, y0 + dy, z, blk));
+            edits.push(patch(10, y0 + dy, z, blk));
+        }
+    }
+
+    // 3. Four tactical cover pillars with soul lanterns + glowing magma trims
+    for &(px, pz) in &[(-5, -5), (5, -5), (-5, 5), (5, 5)] {
+        for dy in 0..=3 {
+            let blk = if dy == 0 {
+                "minecraft:gilded_blackstone"
+            } else if dy == 3 {
+                "minecraft:crying_obsidian"
+            } else {
+                "minecraft:polished_deepslate"
+            };
+            edits.push(patch(px, y0 + dy, pz, blk));
+        }
+        edits.push(patch(px, y0 + 4, pz, "minecraft:soul_lantern"));
+    }
+
+    // 4. Central Sculk Altar Core & Crimson Hellgate Archway at z = -8
+    edits.push(patch(0, y0, 0, "minecraft:sculk"));
+    edits.push(patch(0, y0 + 1, 0, "minecraft:soul_lantern"));
+    for dy in 0..=3 {
+        edits.push(patch(-2, y0 + dy, -8, "minecraft:crying_obsidian"));
+        edits.push(patch(2, y0 + dy, -8, "minecraft:crying_obsidian"));
+    }
+    for x in -2..=2 {
+        edits.push(patch(x, y0 + 4, -8, "minecraft:redstone_block"));
+    }
+
+    // Director preview camera sweeping across the Deep Dark FPS Arena
+    let mut camera = CameraTrack::default();
+    camera.set_key(
+        0.0,
+        CameraPose {
+            position: Vec3::new(0.0, 67.2, 8.8),
+            target: Vec3::new(0.0, 65.4, -3.5),
+            fov_degrees: 72.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+    camera.set_key(
+        3.0,
+        CameraPose {
+            position: Vec3::new(5.6, 66.8, 6.2),
+            target: Vec3::new(0.0, 65.2, -2.0),
+            fov_degrees: 68.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+    camera.set_key(
+        6.0,
+        CameraPose {
+            position: Vec3::new(0.0, 67.2, 8.8),
+            target: Vec3::new(0.0, 65.4, -3.5),
+            fov_degrees: 72.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+
+    // Moody Deep Dark lighting: crimson hellgate key + sculk cyan core + ember sparks
+    let mut hell_embers = ParticleEmitter::new(10, ParticleKind::Fire, Vec3::new(0.0, 65.6, -7.5));
+    hell_embers.name = "Hellgate Embers".to_string();
+    hell_embers.rate = 24.0;
+    hell_embers.color_rgb = [1.0, 0.34, 0.14];
+
+    let mut sculk_spores = ParticleEmitter::new(11, ParticleKind::Magic, Vec3::new(0.0, 65.4, 0.0));
+    sculk_spores.name = "Sculk Core Spores".to_string();
+    sculk_spores.rate = 18.0;
+    sculk_spores.color_rgb = [0.14, 0.88, 0.96];
+
+    let lighting = SceneLightingState {
+        lights: vec![
+            SceneLight {
+                id: 1,
+                name: "Sculk Core Spot".to_string(),
+                enabled: true,
+                kind: LightKind::Spot {
+                    direction: Vec3::new(0.0, -1.0, 0.0),
+                    inner_angle_deg: 24.0,
+                    outer_angle_deg: 46.0,
+                },
+                position: Vec3::new(0.0, 71.0, 0.0),
+                color_rgb: [0.12, 0.88, 0.96],
+                kelvin: 9200.0,
+                use_kelvin: false,
+                intensity: 2.1,
+                range: 22.0,
+                volumetric_cone: true,
+                volumetric_opacity: 0.30,
+            },
+            SceneLight {
+                id: 2,
+                name: "Crimson Hellgate Glow".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(0.0, 67.0, -7.2),
+                color_rgb: [1.0, 0.22, 0.14],
+                kelvin: 2200.0,
+                use_kelvin: false,
+                intensity: 2.2,
+                range: 18.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.25,
+            },
+            SceneLight {
+                id: 3,
+                name: "West Brazier Rim".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(-5.0, 68.5, 5.0),
+                color_rgb: kelvin_to_rgb(2600.0),
+                kelvin: 2600.0,
+                use_kelvin: true,
+                intensity: 1.4,
+                range: 15.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.2,
+            },
+            SceneLight {
+                id: 4,
+                name: "East Brazier Rim".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(5.0, 68.5, 5.0),
+                color_rgb: kelvin_to_rgb(2600.0),
+                kelvin: 2600.0,
+                use_kelvin: true,
+                intensity: 1.4,
+                range: 15.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.2,
+            },
+        ],
+        selected_light: Some(0),
+        next_id: 20,
+        atmosphere: AtmosphereConfig {
+            preset: AtmospherePreset::MoodyCave,
+            fog_enabled: true,
+            fog_color: [0.03, 0.05, 0.09],
+            fog_start: 10.0,
+            fog_end: 46.0,
+            haze_intensity: 0.42,
+            ambient_tint: [0.56, 0.68, 0.86],
+        },
+        emitters: vec![hell_embers, sculk_spores],
+    };
+
+    // High-contrast Cinema PostFX tuned for moody Deep Dark FPS combat
+    let postfx = PostFxStack {
+        enabled: true,
+        preset: PostFxPreset::Custom,
+        exposure: -0.05,
+        contrast: 1.24,
+        saturation: 1.08,
+        temperature: -0.08,
+        tint: 0.04,
+        vignette: 0.36,
+        chromatic_aberration: 0.06,
+        film_grain: 0.06,
+        glitch_intensity: 0.0,
+        vhs_intensity: 0.0,
+        retro_pixel_size: 1.0,
+        retro_color_steps: 0.0,
+        letterbox_aspect: 0.0,
+        fade_black: 0.0,
+        flash_white: 0.0,
+    };
+
+    let mut lens = CameraLensConfig::default();
+    lens.apply_preset(LensPreset::Wide24mm);
+
+    let cinematics = CinematicsState {
+        lighting,
+        lens,
+        postfx,
+        actor_fx: BTreeMap::new(),
+        camera_cuts: Default::default(),
+    };
+
+    // Validated starter Logic Graph (0 diagnostics)
+    let mut graph = NodeGraph::new();
+    let n_start = graph.add_node([60.0, 80.0], NodeKind::OnStart);
+    let n_obj = graph.add_node(
+        [320.0, 80.0],
+        NodeKind::SetObjective {
+            text: "DOOMCRAFT: Deep Dark — WASD Move | LMB Fire | 1-3 Weapons | Survive the Horde"
+                .to_string(),
+        },
+    );
+    let n_title = graph.add_node(
+        [600.0, 80.0],
+        NodeKind::ShowTitleCard {
+            title: "DOOMCRAFT: DEEP DARK".to_string(),
+            subtitle: "Classic First-Person Arena • Purge the Sculk Horde".to_string(),
+            seconds: 3.2,
+        },
+    );
+    let n_night = graph.add_node([880.0, 80.0], NodeKind::SetTimeOfDay { time: 0.82 });
+    let n_clear = graph.add_node(
+        [1140.0, 80.0],
+        NodeKind::RunMcCommand {
+            command: "/weather clear".to_string(),
+        },
+    );
+    let _ = graph.connect((n_start, 0), (n_obj, 0));
+    let _ = graph.connect((n_obj, 0), (n_title, 0));
+    let _ = graph.connect((n_title, 0), (n_night, 0));
+    let _ = graph.connect((n_night, 0), (n_clear, 0));
+
+    let n_core_trig = graph.add_node(
+        [60.0, 260.0],
+        NodeKind::OnTriggerEnter {
+            zone: "deep_dark_arena_core".to_string(),
+        },
+    );
+    let n_core_sub = graph.add_node(
+        [340.0, 260.0],
+        NodeKind::ShowSubtitle {
+            text: "Sculk sensors tripped — hostile wave inbound!".to_string(),
+            seconds: 3.5,
+        },
+    );
+    let n_core_sfx = graph.add_node(
+        [640.0, 260.0],
+        NodeKind::PlaySound {
+            sound: "warden_roar".to_string(),
+            volume: 0.9,
+        },
+    );
+    let _ = graph.connect((n_core_trig, 0), (n_core_sub, 0));
+    let _ = graph.connect((n_core_sub, 0), (n_core_sfx, 0));
+
+    let npc_world = NpcWorldState {
+        agents: Vec::new(),
+        interactions: vec![WorldInteraction {
+            id: "deep_dark_arena_core".to_string(),
+            label: "Sculk Core Ambush Zone".to_string(),
+            kind: InteractionKind::ZoneTrigger,
+            position: Vec3::new(0.0, 64.5, 0.0),
+            radius: 3.5,
+            event_name: "deep_dark_arena_core".to_string(),
+            one_shot: true,
+            triggered: false,
+            ..WorldInteraction::default()
+        }],
+    };
+
+    let ui_config = ExperienceUiConfig {
+        player_mode: PlayerControllerMode::ClassicDoomFps,
+        lane_runner: LaneRunnerConfig::default(),
+        main_menu: MainMenuConfig {
+            enabled: true,
+            title: "DOOMCRAFT: DEEP DARK".to_string(),
+            subtitle: "CLASSIC FIRST-PERSON ARENA • SCULK HORDE SURVIVAL".to_string(),
+            bg_camera_pos: [0.0, 67.2, 8.8],
+            bg_camera_target: [0.0, 65.4, -3.5],
+            theme: MenuStyle::CinematicDark,
+            buttons: vec![
+                MenuButtonDef {
+                    label: "ENTER ARENA".to_string(),
+                    action: MenuButtonAction::StartExperience,
+                },
+                MenuButtonDef {
+                    label: "Options".to_string(),
+                    action: MenuButtonAction::OpenOptions,
+                },
+                MenuButtonDef {
+                    label: "Quit to Studio".to_string(),
+                    action: MenuButtonAction::QuitToEditor,
+                },
+            ],
+        },
+        hud: HudLayoutConfig {
+            show_objective: true,
+            show_score_counter: true,
+            objective_text: "WASD Move  |  LMB Fire  |  1-3 Weapons  |  R Restart".to_string(),
+            score_label: "KILLS".to_string(),
+            score_value: 0,
+            coins_value: 0,
+            speed_value: 0.0,
+        },
+    };
+
+    let overrides = EngineOverrides {
+        hud_mode: HudOverrideMode::CustomOnly,
+        camera_mode: CameraOverrideMode::FirstPersonDoom,
+        cinematics_fx: true,
+        logic_and_scripts: true,
+        ..EngineOverrides::vanilla_1to1()
+    };
+
+    let mut doom_world = WorldProject::new(
+        "DOOMCRAFT: Deep Dark",
+        WorldTemplate::EmptyVoid {
+            seed: 666,
+            starter_platform: false,
+        },
+    );
+    doom_world.id = "doomcraft_fps".to_string();
+    doom_world.folder_name = "doomcraft_fps".to_string();
+    doom_world.creative = false;
+    let mut world_mgr = WorldProjectManager::default();
+    let idx = world_mgr.add_or_update(doom_world);
+    world_mgr.select(idx);
+
+    let rhai_script = r#"// DOOMCRAFT: Deep Dark (FPS) — Arena Combat Hook
+fn on_start() {
+    log("DOOMCRAFT: Deep Dark arena armed. Lock and load!");
+    set_postfx("Moody Cave");
+}
+
+fn on_trigger_enter(zone) {
+    if zone == "deep_dark_arena_core" {
+        log("Arena core breached — spawning reinforcements!");
+        run_command("/title @p actionbar \"WAVE INBOUND\"");
+    }
+}
+"#;
+
+    let mut extensions = BTreeMap::new();
+    extensions.insert(
+        WorldProjectManager::EXTENSION_KEY.to_string(),
+        world_mgr
+            .to_extension_value()
+            .unwrap_or(serde_json::Value::Null),
+    );
+    overrides.save_to_extensions(&mut extensions);
+    extensions.insert(LOGIC_EXTENSION_KEY.to_string(), graph.to_value());
+    extensions.insert(
+        RULES_EXTENSION_KEY.to_string(),
+        GameRules::adventure().to_value(),
+    );
+    extensions.insert(
+        studio_gameplay::BEHAVIORS_EXTENSION_KEY.to_string(),
+        BehaviorRegistry::default_behaviors().to_value(),
+    );
+    extensions.insert("cinematics".to_string(), cinematics.to_json_value());
+    extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
+    extensions.insert(NPC_WORLD_EXTENSION_KEY.to_string(), npc_world.to_value());
+    extensions.insert("time_of_day".to_string(), serde_json::json!(0.82));
+    extensions.insert("world_spawn".to_string(), serde_json::json!([0.0, 64.0, 8.0]));
+    extensions.insert(
+        "experience_name".to_string(),
+        serde_json::Value::String("DOOMCRAFT: Deep Dark".to_string()),
+    );
+    extensions.insert(
+        "rhai_script".to_string(),
+        serde_json::Value::String(rhai_script.to_string()),
+    );
+
+    Sequence {
+        name: "DOOMCRAFT: Deep Dark".to_string(),
+        fps: 60.0,
+        duration: 6.0,
+        current_time: 0.0,
+        playing: false,
+        looping: true,
+        time_scale: 1.0,
+        camera,
+        actors: Vec::new(),
+        trigger: NarrativeTrigger {
+            name: "deep_dark_arena_core".to_string(),
+            center: Vec3::new(0.0, 65.0, 0.0),
+            size: Vec3::new(5.0, 3.0, 5.0),
+            dialogue: Vec::new(),
+        },
+        world_edits: edits,
+        audio_clips: Vec::new(),
+        extra_sequences: Vec::new(),
+        extensions,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn workspace_experiences_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("examples")
+            .join("experiences")
+    }
+
+    fn assert_experience_valid(seq: &Sequence, expected_mode: PlayerControllerMode) {
+        let cin_val = seq
+            .extensions
+            .get("cinematics")
+            .expect("experience missing extensions[\"cinematics\"]");
+        let cin: CinematicsState =
+            serde_json::from_value(cin_val.clone()).expect("cinematics deserialization");
+        assert!(
+            !cin.lighting.lights.is_empty(),
+            "{}: expected scene lights",
+            seq.name
+        );
+
+        let graph_val = seq
+            .extensions
+            .get(LOGIC_EXTENSION_KEY)
+            .expect("experience missing extensions[\"logic_graph\"]");
+        let graph = NodeGraph::from_value(graph_val).expect("logic_graph deserialization");
+        let diags = graph.validate();
+        assert!(
+            diags.is_empty(),
+            "{}: logic graph validation diagnostics: {:?}",
+            seq.name,
+            diags
+        );
+
+        let ui_val = seq
+            .extensions
+            .get(UI_CONFIG_EXTENSION_KEY)
+            .expect("experience missing extensions[\"ui_config\"]");
+        let ui = ExperienceUiConfig::from_value(ui_val).expect("ui_config deserialization");
+        assert_eq!(ui.player_mode, expected_mode);
+
+        let npc_val = seq
+            .extensions
+            .get(NPC_WORLD_EXTENSION_KEY)
+            .expect("experience missing extensions[\"npc_world\"]");
+        let _npc = NpcWorldState::from_value(npc_val).expect("npc_world deserialization");
+    }
+
+    #[test]
+    fn builders_produce_valid_experiences() {
+        let sandbox = build_animation_sandbox_experience();
+        assert_experience_valid(&sandbox, PlayerControllerMode::VanillaMinecraft);
+        assert_eq!(sandbox.actors.len(), 2);
+        assert_eq!(sandbox.actors[0].name, "Steve_Hero");
+        assert_eq!(sandbox.actors[1].name, "Alex_Director");
+        let sandbox_cin: CinematicsState =
+            serde_json::from_value(sandbox.extensions["cinematics"].clone()).unwrap();
+        assert_eq!(sandbox_cin.lighting.lights.len(), 3);
+        let sandbox_world = WorldProjectManager::from_extension_value(
+            &sandbox.extensions[WorldProjectManager::EXTENSION_KEY],
+        )
+        .unwrap();
+        assert!(matches!(
+            sandbox_world.active_project().unwrap().template,
+            WorldTemplate::Superflat { .. }
+        ));
+        let sandbox_json = serde_json::to_string(&sandbox).expect("serialize sandbox");
+        let sandbox_rt: Sequence = serde_json::from_str(&sandbox_json).expect("roundtrip sandbox");
+        assert_experience_valid(&sandbox_rt, PlayerControllerMode::VanillaMinecraft);
+
+        let narrative = build_narrative_adventure_experience();
+        assert_experience_valid(&narrative, PlayerControllerMode::VanillaMinecraft);
+        assert!(!narrative.extra_sequences.is_empty());
+        assert!(narrative.world_edits.iter().any(|e| e.y == 64));
+        assert!(narrative
+            .extensions
+            .contains_key(WorldProjectManager::EXTENSION_KEY));
+        let narrative_ov = EngineOverrides::load_from_extensions(&narrative.extensions);
+        assert!(narrative_ov.cinematics_fx && narrative_ov.logic_and_scripts);
+        let narrative_graph =
+            NodeGraph::from_value(&narrative.extensions[LOGIC_EXTENSION_KEY]).unwrap();
+        assert!(narrative_graph.validate().is_empty());
+        assert!(narrative_graph.nodes.iter().any(|n| matches!(
+            &n.kind,
+            NodeKind::Choice { options, .. } if options.len() == 3
+        )));
+        assert!(narrative_graph
+            .nodes
+            .iter()
+            .any(|n| matches!(n.kind, NodeKind::RunMcCommand { .. })));
+        assert!(narrative_graph
+            .nodes
+            .iter()
+            .any(|n| matches!(n.kind, NodeKind::SummonEntity { .. })));
+        let narrative_npc =
+            NpcWorldState::from_value(&narrative.extensions[NPC_WORLD_EXTENSION_KEY]).unwrap();
+        assert!(narrative_npc
+            .interactions
+            .iter()
+            .any(|i| matches!(i.kind, InteractionKind::ZoneTrigger)));
+        let narrative_json = serde_json::to_string(&narrative).expect("serialize narrative");
+        let narrative_rt: Sequence =
+            serde_json::from_str(&narrative_json).expect("roundtrip narrative");
+        assert_experience_valid(&narrative_rt, PlayerControllerMode::VanillaMinecraft);
+
+        let rpg = build_mini_rpg_experience();
+        assert_experience_valid(&rpg, PlayerControllerMode::VanillaMinecraft);
+        assert!(!rpg.extra_sequences.is_empty());
+        assert!(rpg
+            .extensions
+            .contains_key(WorldProjectManager::EXTENSION_KEY));
+        let rpg_ov = EngineOverrides::load_from_extensions(&rpg.extensions);
+        assert!(rpg_ov.cinematics_fx && rpg_ov.logic_and_scripts);
+
+        let cave = build_narrative_cave_experience();
+        assert_experience_valid(&cave, PlayerControllerMode::VanillaMinecraft);
+        assert!(cave.extensions.contains_key("story_script"));
+        let cave_ov = EngineOverrides::load_from_extensions(&cave.extensions);
+        assert!(cave_ov.should_hide_vanilla_layer("minecraft:player_health"));
+
+        let runner = build_subway_surfer_experience();
+        assert_experience_valid(&runner, PlayerControllerMode::LaneRunner3D);
+        let runner_ov = EngineOverrides::load_from_extensions(&runner.extensions);
+        assert_eq!(runner_ov.hud_mode, HudOverrideMode::CustomOnly);
+        assert_eq!(runner_ov.camera_mode, CameraOverrideMode::LaneRunner3D);
+        let runner_ui =
+            ExperienceUiConfig::from_value(&runner.extensions[UI_CONFIG_EXTENSION_KEY]).unwrap();
+        assert_eq!(runner_ui.main_menu.title, "MINECRAFT SURFER");
+        assert_eq!(
+            runner_ui.main_menu.subtitle,
+            "ESCAPE OFFICER WARDEN • INFINITE 3-LANE RUNNER"
+        );
+        let runner_world = WorldProjectManager::from_extension_value(
+            &runner.extensions[WorldProjectManager::EXTENSION_KEY],
+        )
+        .unwrap();
+        assert_eq!(
+            runner_world.active_project().unwrap().template,
+            WorldTemplate::EmptyVoid {
+                seed: 777,
+                starter_platform: false
+            }
+        );
+        let coins: Vec<CollectibleItem> =
+            serde_json::from_value(runner.extensions["collectibles"].clone()).unwrap();
+        assert!(coins.len() >= 24);
+        let runner_json = serde_json::to_string(&runner).expect("serialize runner");
+        let runner_rt: Sequence = serde_json::from_str(&runner_json).expect("roundtrip runner");
+        assert_experience_valid(&runner_rt, PlayerControllerMode::LaneRunner3D);
+
+        let doom = build_doomcraft_fps_experience();
+        assert_experience_valid(&doom, PlayerControllerMode::ClassicDoomFps);
+        let doom_ov = EngineOverrides::load_from_extensions(&doom.extensions);
+        assert_eq!(doom_ov.hud_mode, HudOverrideMode::CustomOnly);
+        assert_eq!(doom_ov.camera_mode, CameraOverrideMode::FirstPersonDoom);
+        assert!(doom_ov.cinematics_fx && doom_ov.logic_and_scripts);
+        let doom_world = WorldProjectManager::from_extension_value(
+            &doom.extensions[WorldProjectManager::EXTENSION_KEY],
+        )
+        .unwrap();
+        assert_eq!(doom_world.active_project().unwrap().id, "doomcraft_fps");
+        let doom_cin: CinematicsState =
+            serde_json::from_value(doom.extensions["cinematics"].clone()).unwrap();
+        assert!(doom_cin.postfx.enabled);
+        assert!(doom_cin.postfx.contrast > 1.15);
+        assert!(doom_cin.lighting.lights.len() >= 4);
+        let mut rhai_rt = studio_scripting::ScriptRuntime::default();
+        rhai_rt.source = doom.extensions["rhai_script"]
+            .as_str()
+            .expect("rhai_script string")
+            .to_string();
+        rhai_rt
+            .compile()
+            .expect("doomcraft starter Rhai script compiles cleanly");
+        let doom_json = serde_json::to_string(&doom).expect("serialize doomcraft");
+        let doom_rt: Sequence = serde_json::from_str(&doom_json).expect("roundtrip doomcraft");
+        assert_experience_valid(&doom_rt, PlayerControllerMode::ClassicDoomFps);
+    }
+
+    #[test]
+    #[ignore]
+    fn write_showcase_experience_files() {
+        let dir = workspace_experiences_dir();
+        std::fs::create_dir_all(&dir).expect("create examples/experiences");
+
+        let specs = [
+            ("mini_rpg.mcstudio.json", build_mini_rpg_experience()),
+            ("narrative_cave.mcstudio.json", build_narrative_cave_experience()),
+            ("subway_surfer_mc.mcstudio.json", build_subway_surfer_experience()),
+        ];
+        for (file, seq) in specs {
+            let path = dir.join(file);
+            seq.save_json(&path).expect("save showcase json");
+        }
+    }
+
+    #[test]
+    fn all_three_showcase_experience_files_deserialize_cleanly() {
+        let dir = workspace_experiences_dir();
+        let specs = [
+            ("mini_rpg.mcstudio.json", PlayerControllerMode::VanillaMinecraft),
+            ("narrative_cave.mcstudio.json", PlayerControllerMode::VanillaMinecraft),
+            ("subway_surfer_mc.mcstudio.json", PlayerControllerMode::LaneRunner3D),
+        ];
+        for (file, expected_mode) in specs {
+            let path = dir.join(file);
+            assert!(
+                path.is_file(),
+                "expected showcase experience file at {}",
+                path.display()
+            );
+            let seq = Sequence::load_json(&path)
+                .unwrap_or_else(|e| panic!("failed loading {}: {e}", path.display()));
+            assert_experience_valid(&seq, expected_mode);
+        }
+    }
+}

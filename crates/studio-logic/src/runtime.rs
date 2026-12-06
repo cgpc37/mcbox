@@ -32,6 +32,16 @@ pub enum LogicEvent {
         #[serde(default)]
         pos: [i32; 3],
     },
+    BlockBroken {
+        block: String,
+        #[serde(default)]
+        pos: [i32; 3],
+    },
+    EntityInteracted {
+        entity: String,
+        #[serde(default)]
+        custom_name: String,
+    },
     ItemUsed {
         item: String,
     },
@@ -85,6 +95,58 @@ pub enum LogicEffect {
     ShowSubtitle {
         text: String,
         seconds: f32,
+    },
+    FadeScreen {
+        to_black: f32,
+        seconds: f32,
+    },
+    SetObjective {
+        text: String,
+    },
+    SetPostFx {
+        preset: String,
+        intensity: f32,
+    },
+    NpcFollow {
+        npc: String,
+        follow_player: bool,
+    },
+    SetPlayerMode {
+        mode: String,
+    },
+    ShowTitleCard {
+        title: String,
+        subtitle: String,
+        seconds: f32,
+    },
+    WorldSpeechBubble {
+        speaker: String,
+        text: String,
+        seconds: f32,
+    },
+    PlaySound {
+        sound: String,
+        volume: f32,
+    },
+    RunMcCommand {
+        command: String,
+    },
+    SetBlock {
+        pos: [i32; 3],
+        block_state: String,
+    },
+    SummonEntity {
+        kind: String,
+        pos: [f32; 3],
+        custom_name: String,
+    },
+    SetGamerule {
+        rule: String,
+        value: String,
+    },
+    SetVanillaHudVisible {
+        layer: String,
+        visible: bool,
     },
     VarChanged {
         name: String,
@@ -278,14 +340,25 @@ impl GraphRuntime {
                     Some(node.id)
                 }
                 (LogicEvent::BlockPlaced { block, .. }, NodeKind::OnBlockPlaced { block: b })
-                    if b.is_empty()
-                        || b == block
-                        || block
-                            .strip_prefix(b.as_str())
-                            .is_some_and(|rest| rest.starts_with('[')) =>
+                    if block_filter_matches(b, block) =>
                 {
                     Some(node.id)
                 }
+                (
+                    LogicEvent::BlockPlaced { block, .. },
+                    NodeKind::OnBlockPlace { block_filter },
+                ) if block_filter_matches(block_filter, block) => Some(node.id),
+                (
+                    LogicEvent::BlockBroken { block, .. },
+                    NodeKind::OnBlockBreak { block_filter },
+                ) if block_filter_matches(block_filter, block) => Some(node.id),
+                (
+                    LogicEvent::EntityInteracted {
+                        entity,
+                        custom_name,
+                    },
+                    NodeKind::OnEntityInteract { entity_filter },
+                ) if entity_filter_matches(entity_filter, entity, custom_name) => Some(node.id),
                 (LogicEvent::ItemUsed { item }, NodeKind::OnItemUsed { item: i })
                     if i.is_empty() || i == item =>
                 {
@@ -306,9 +379,18 @@ impl GraphRuntime {
                     self.event_outputs
                         .insert((event_id, 1), Value::Entity(npc.clone()));
                 }
-                LogicEvent::BlockPlaced { block, .. } => {
+                LogicEvent::BlockPlaced { block, .. } | LogicEvent::BlockBroken { block, .. } => {
                     self.event_outputs
                         .insert((event_id, 1), Value::Text(block.clone()));
+                }
+                LogicEvent::EntityInteracted {
+                    entity,
+                    custom_name,
+                } => {
+                    self.event_outputs
+                        .insert((event_id, 1), Value::Entity(entity.clone()));
+                    self.event_outputs
+                        .insert((event_id, 2), Value::Text(custom_name.clone()));
                 }
                 LogicEvent::ItemUsed { item } => {
                     self.event_outputs
@@ -572,6 +654,9 @@ impl GraphRuntime {
             | NodeKind::OnTriggerEnter { .. }
             | NodeKind::OnNpcInteract { .. }
             | NodeKind::OnBlockPlaced { .. }
+            | NodeKind::OnBlockBreak { .. }
+            | NodeKind::OnBlockPlace { .. }
+            | NodeKind::OnEntityInteract { .. }
             | NodeKind::OnItemUsed { .. }
             | NodeKind::OnTimer { .. }
             | NodeKind::GetVar { .. }
@@ -779,6 +864,144 @@ impl GraphRuntime {
                 });
                 self.follow_exec_from(node_id, 0, has_item, effects, steps);
             }
+
+            NodeKind::FadeScreen { to_black, seconds } => {
+                effects.push(LogicEffect::FadeScreen {
+                    to_black: to_black.clamp(0.0, 1.0),
+                    seconds: seconds.max(0.0),
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::SetObjective { text } => {
+                let resolved_text = self
+                    .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
+                    .map(|v| v.as_text())
+                    .unwrap_or(text);
+                effects.push(LogicEffect::SetObjective {
+                    text: resolved_text,
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::SetPostFx { preset, intensity } => {
+                effects.push(LogicEffect::SetPostFx {
+                    preset,
+                    intensity: intensity.clamp(0.0, 1.0),
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::NpcFollow { npc, follow_player } => {
+                let npc_name = self
+                    .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
+                    .map(|v| v.as_entity())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(npc);
+                effects.push(LogicEffect::NpcFollow {
+                    npc: npc_name,
+                    follow_player,
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::SetPlayerMode { mode } => {
+                effects.push(LogicEffect::SetPlayerMode { mode });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::ShowTitleCard {
+                title,
+                subtitle,
+                seconds,
+            } => {
+                effects.push(LogicEffect::ShowTitleCard {
+                    title,
+                    subtitle,
+                    seconds: seconds.max(0.0),
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::WorldSpeechBubble {
+                speaker,
+                text,
+                seconds,
+            } => {
+                let resolved_text = self
+                    .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
+                    .map(|v| v.as_text())
+                    .unwrap_or(text);
+                effects.push(LogicEffect::WorldSpeechBubble {
+                    speaker,
+                    text: resolved_text,
+                    seconds: seconds.max(0.0),
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::PlaySound { sound, volume } => {
+                effects.push(LogicEffect::PlaySound {
+                    sound,
+                    volume: volume.clamp(0.0, 2.0),
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::RunMcCommand { command } => {
+                let resolved_cmd = self
+                    .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
+                    .map(|v| v.as_text())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(command);
+                effects.push(LogicEffect::RunMcCommand {
+                    command: resolved_cmd,
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::SetBlock { pos, block_state } => {
+                let resolved_state = self
+                    .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
+                    .map(|v| v.as_text())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(block_state);
+                effects.push(LogicEffect::SetBlock {
+                    pos,
+                    block_state: resolved_state,
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::SummonEntity {
+                kind,
+                pos,
+                custom_name,
+            } => {
+                effects.push(LogicEffect::SummonEntity {
+                    kind,
+                    pos,
+                    custom_name,
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::SetGamerule { rule, value } => {
+                effects.push(LogicEffect::SetGamerule { rule, value });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::SetVanillaHudVisible { layer, visible } => {
+                let resolved_visible = self
+                    .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
+                    .map(|v| v.as_bool())
+                    .unwrap_or(visible);
+                effects.push(LogicEffect::SetVanillaHudVisible {
+                    layer,
+                    visible: resolved_visible,
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
         }
     }
 
@@ -837,6 +1060,9 @@ impl GraphRuntime {
             NodeKind::OnTriggerEnter { .. }
             | NodeKind::OnNpcInteract { .. }
             | NodeKind::OnBlockPlaced { .. }
+            | NodeKind::OnBlockBreak { .. }
+            | NodeKind::OnBlockPlace { .. }
+            | NodeKind::OnEntityInteract { .. }
             | NodeKind::OnItemUsed { .. } => self.event_outputs.get(&(node_id, output_port)).cloned(),
             _ => None,
         };
@@ -844,4 +1070,42 @@ impl GraphRuntime {
         visited.remove(&node_id);
         result
     }
+}
+
+fn block_filter_matches(filter: &str, block: &str) -> bool {
+    let filter = filter.trim();
+    if filter.is_empty() || filter == block {
+        return true;
+    }
+    if block
+        .strip_prefix(filter)
+        .is_some_and(|rest| rest.starts_with('['))
+    {
+        return true;
+    }
+    if !filter.contains(':') {
+        let canonical = format!("minecraft:{filter}");
+        if canonical == block
+            || block
+                .strip_prefix(canonical.as_str())
+                .is_some_and(|rest| rest.starts_with('['))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn entity_filter_matches(filter: &str, entity: &str, custom_name: &str) -> bool {
+    let filter = filter.trim();
+    if filter.is_empty() || filter == entity || (!custom_name.is_empty() && filter == custom_name) {
+        return true;
+    }
+    if !filter.contains(':') {
+        let canonical = format!("minecraft:{filter}");
+        if canonical == entity {
+            return true;
+        }
+    }
+    false
 }

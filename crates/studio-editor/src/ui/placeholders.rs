@@ -1,26 +1,28 @@
-//! Phase B integrated workspace panels backed by `studio-world`, `studio-logic`,
-//! and `studio-gameplay`:
-//! - `draw_scene_manager` (`studio_world::scenes_panel` + `.mca` world loader)
-//! - `draw_node_graph` (`studio_logic::node_editor` + validation diagnostics strip)
-//! - `draw_game_rules` (`studio_gameplay::rules_panel`)
-//! - `draw_behaviors` (`studio_gameplay::behaviors_panel`)
-//! - `draw_live_variables` (Play telemetry, `PlayerStats`, Logic & Rhai vars, Event Log)
+//! Integrated Horizon-native workspace panels backed by `studio-world`, `studio-logic`,
+//! `studio-cinematics`, and `studio-gameplay`:
+//! - `draw_scene_manager`: real Horizon World-as-Project panel (`studio_world::world_projects_panel`)
+//! - `draw_node_graph`: visual logic node graph (`studio_logic::node_editor`) + validation strip
+//! - `draw_game_rules`: `studio_gameplay::engine_overrides_panel` + `rules_panel` + live Apply button
+//! - `draw_behaviors`: `studio_gameplay::behaviors_panel`
+//! - `draw_live_variables`: live Horizon telemetry, `/command` console, Logic & Rhai variables, Event Log
 
 use super::theme;
-use super::{StudioCommand, StudioState};
+use super::{StudioCommand, StudioRuntimeMode, StudioShowcaseKind, StudioState};
 use egui::{Color32, RichText};
-use std::path::PathBuf;
-use studio_gameplay::{behaviors_panel, rules_panel};
-use studio_logic::{DiagnosticSeverity, node_editor};
-use studio_world::{SceneAction, SceneDescriptor, SceneKind, scenes_panel};
+use studio_cinematics::cinematics_panel;
+use studio_gameplay::{
+    behaviors_panel, engine_overrides_panel, rules_panel, ui_menu_editor_panel,
+};
+use studio_logic::{DiagnosticSeverity, node_editor, story_script_panel};
+use studio_world::{ShowcasePreset, WorldProjectAction, world_projects_panel};
 
 pub fn draw_scene_manager(state: &mut StudioState, ui: &mut egui::Ui) {
-    let mut action: Option<SceneAction> = None;
+    let mut action: Option<WorldProjectAction> = None;
 
     egui::ScrollArea::vertical()
-        .id_salt("scene_manager_scroll")
+        .id_salt("world_projects_manager_scroll")
         .show(ui, |ui| {
-            action = scenes_panel(ui, &mut state.scene_manager, &mut state.scenes_panel_state);
+            action = world_projects_panel(ui, &mut state.world_projects, &mut state.new_world_draft);
 
             if let Some(progress) = &state.world_gen_progress {
                 ui.add_space(6.0);
@@ -29,92 +31,60 @@ pub fn draw_scene_manager(state: &mut StudioState, ui: &mut egui::Ui) {
                     ui.colored_label(theme::ACCENT_GREEN_BRIGHT, progress);
                 });
             }
-
-            ui.add_space(8.0);
-            theme::card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.strong("Load .mca World Save");
-                ui.add_space(4.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.world_save_input)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Path to saves/<world>"),
-                );
-                ui.add_space(4.0);
-                if ui.button("Load World Save").clicked() {
-                    let p = PathBuf::from(state.world_save_input.trim());
-                    if !p.as_os_str().is_empty() {
-                        let name = p
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "MCA Save".to_string());
-                        let idx = state
-                            .scene_manager
-                            .add_scene(SceneDescriptor::new(name, SceneKind::McaSave(p.clone())));
-                        state.scene_manager.select(idx);
-                        state.sync_extensions_to_sequence();
-                        state.pending_commands.push(StudioCommand::LoadWorldSave(p));
-                    }
-                }
-            });
-
-            ui.add_space(6.0);
-            ui.small(
-                RichText::new(format!(
-                    "Persisted voxel edits: {} blocks",
-                    state.sequence.world_edits.len()
-                ))
-                .color(theme::TEXT_MUTED),
-            );
         });
 
     if let Some(act) = action {
         match act {
-            SceneAction::Switch(idx) => {
-                if state.scene_manager.select(idx) {
-                    state.sync_extensions_to_sequence();
-                    state.pending_commands.push(StudioCommand::SwitchScene(idx));
-                }
-            }
-            SceneAction::Generate(params) => {
-                let name = format!("{} #{}", params.preset.label(), params.seed % 10_000);
-                let idx = state.scene_manager.add_scene(SceneDescriptor::new(
-                    name,
-                    SceneKind::Procedural(params.clone()),
-                ));
-                state.scene_manager.select(idx);
+            WorldProjectAction::CreateProject(project) => {
+                let name = project.display_name.clone();
+                let idx = state.world_projects.add_or_update(project.clone());
+                state.world_projects.select(idx);
                 state.sync_extensions_to_sequence();
                 state
                     .pending_commands
-                    .push(StudioCommand::GenerateWorld(params));
+                    .push(StudioCommand::CreateWorldProject(project));
+                state.push_event_log(format!("[world] Creating Horizon World Project '{name}'"));
+                state.status_message = format!("Creating World Project '{name}'...");
             }
-            SceneAction::AddFlat => {
-                let idx = state
-                    .scene_manager
-                    .add_scene(SceneDescriptor::new("Flat Canvas", SceneKind::FlatCanvas));
-                state.scene_manager.select(idx);
+            WorldProjectAction::OpenProject(id) => {
+                state.world_projects.select_by_id(&id);
                 state.sync_extensions_to_sequence();
-                state.pending_commands.push(StudioCommand::SwitchScene(idx));
+                state
+                    .pending_commands
+                    .push(StudioCommand::OpenWorldProject(id.clone()));
+                state.push_event_log(format!("[world] Opening World Project '{id}'"));
+                state.status_message = format!("Opening World Project '{id}'...");
             }
-            SceneAction::AddCourtyard => {
-                let idx = state.scene_manager.add_scene(SceneDescriptor::new(
-                    "Studio Courtyard",
-                    SceneKind::CourtyardStudio,
-                ));
-                state.scene_manager.select(idx);
-                state.sync_extensions_to_sequence();
-                state.pending_commands.push(StudioCommand::SwitchScene(idx));
+            WorldProjectAction::ImportMca(path) => {
+                state.push_event_log(format!("[world] Importing .mca save: {}", path.display()));
+                state.status_message = format!("Importing {}...", path.display());
+                state
+                    .pending_commands
+                    .push(StudioCommand::ImportMcaWorld(path));
             }
-            SceneAction::Delete(idx) => {
-                let prev_active = state.scene_manager.active;
-                if state.scene_manager.remove(idx).is_some() {
-                    state.sync_extensions_to_sequence();
-                    if idx == prev_active && !state.scene_manager.scenes.is_empty() {
-                        state
-                            .pending_commands
-                            .push(StudioCommand::SwitchScene(state.scene_manager.active));
-                    }
-                }
+            WorldProjectAction::RefreshProjects => {
+                state
+                    .pending_commands
+                    .push(StudioCommand::RefreshWorldProjects);
+                state.status_message = "Refreshing Horizon saves/ world projects...".to_string();
+            }
+            WorldProjectAction::CloseWorld => {
+                state.pending_commands.push(StudioCommand::CloseWorld);
+                state.push_event_log("[world] Closing active Horizon world");
+                state.status_message = "Closing active world...".to_string();
+            }
+            WorldProjectAction::LaunchShowcase(preset) => {
+                let kind = match preset {
+                    ShowcasePreset::AnimationSandbox => StudioShowcaseKind::AnimationSandbox,
+                    ShowcasePreset::NarrativeAdventure => StudioShowcaseKind::NarrativeAdventure,
+                    ShowcasePreset::MinecraftSurfer => StudioShowcaseKind::MinecraftSurfer,
+                    ShowcasePreset::DoomcraftFps => StudioShowcaseKind::DoomcraftFps,
+                };
+                state
+                    .pending_commands
+                    .push(StudioCommand::LaunchShowcase(kind));
+                state.push_event_log(format!("[showcase] Launching {}", preset.label()));
+                state.status_message = format!("Launching Showcase: {}...", preset.label());
             }
         }
     }
@@ -144,7 +114,7 @@ pub fn draw_node_graph(state: &mut StudioState, ui: &mut egui::Ui) {
     if resp.changed {
         state.logic_diagnostics = state.logic_graph.validate();
         state.sync_extensions_to_sequence();
-        if state.play_session.is_none() {
+        if !state.is_playing_experience() {
             state.logic_runtime.reload_graph(&state.logic_graph);
         }
     }
@@ -202,12 +172,52 @@ pub fn draw_node_graph(state: &mut StudioState, ui: &mut egui::Ui) {
 }
 
 pub fn draw_game_rules(state: &mut StudioState, ui: &mut egui::Ui) {
-    if rules_panel(ui, &mut state.game_rules) {
-        state.sync_extensions_to_sequence();
-        // Clamp live vitals if max_health/max_hunger changed
-        state.player_stats.health = state.player_stats.health.min(state.game_rules.max_health);
-        state.player_stats.hunger = state.player_stats.hunger.min(state.game_rules.max_hunger);
-    }
+    egui::ScrollArea::vertical()
+        .id_salt("game_rules_and_overrides_scroll")
+        .show(ui, |ui| {
+            // 1. Horizon Engine Overrides (1:1 Vanilla default + selective 15-layer HUD / Camera / Sim / FX / Logic)
+            theme::card_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if engine_overrides_panel(ui, &mut state.engine_overrides) {
+                    state.sync_extensions_to_sequence();
+                }
+            });
+
+            ui.add_space(8.0);
+
+            // 2. Apply GameRules straight to Horizon's live Minecraft 26.3 server
+            let apply_btn = egui::Button::new(
+                RichText::new("Apply Rules to Live World")
+                    .strong()
+                    .color(Color32::from_rgb(15, 24, 14)),
+            )
+            .fill(theme::ACCENT_GREEN)
+            .stroke(egui::Stroke::new(1.0, theme::ACCENT_GREEN_BRIGHT));
+            if ui
+                .add_sized([ui.available_width(), 28.0], apply_btn)
+                .on_hover_text(
+                    "Dispatch /gamemode, /difficulty, /gamerule & /attribute commands to Horizon's live server",
+                )
+                .clicked()
+            {
+                let cmds = state.game_rules.to_horizon_commands();
+                let count = cmds.len();
+                state
+                    .pending_commands
+                    .push(StudioCommand::ApplyGameRules(cmds));
+                state.push_event_log(format!(
+                    "[rules] Applied {count} Minecraft 26.3 rule commands to live Horizon world"
+                ));
+                state.status_message = format!("Applied {count} live game rules to Horizon world");
+            }
+
+            ui.add_space(8.0);
+
+            // 3. Schema-driven GameRules sliders & Survival/Creative/Adventure presets
+            if rules_panel(ui, &mut state.game_rules) {
+                state.sync_extensions_to_sequence();
+            }
+        });
 }
 
 pub fn draw_behaviors(state: &mut StudioState, ui: &mut egui::Ui) {
@@ -216,71 +226,148 @@ pub fn draw_behaviors(state: &mut StudioState, ui: &mut egui::Ui) {
     }
 }
 
-pub fn draw_live_variables(state: &StudioState, ui: &mut egui::Ui) {
-    ui.heading("Live Variables");
+pub fn draw_cinematics_fx(state: &mut StudioState, ui: &mut egui::Ui) {
+    let actor_names: Vec<String> = state
+        .sequence
+        .actors
+        .iter()
+        .map(|a| a.name.clone())
+        .collect();
+    let prev = state.cinematics.clone();
+    cinematics_panel(ui, &mut state.cinematics, &actor_names);
+    if state.cinematics != prev {
+        state.sync_extensions_to_sequence();
+    }
+}
+
+pub fn draw_story_script(state: &mut StudioState, ui: &mut egui::Ui) {
+    let prev_src = state.story_script_source.clone();
+    if let Some(new_graph) = story_script_panel(
+        ui,
+        &mut state.story_script_source,
+        &mut state.story_script_status,
+    ) {
+        let n_nodes = new_graph.nodes.len();
+        let n_links = new_graph.links.len();
+        state.logic_graph = new_graph;
+        state.logic_diagnostics = state.logic_graph.validate();
+        state.logic_runtime.reload_graph(&state.logic_graph);
+        state.logic_editor_state.request_frame_all();
+        if let Some(first) = state.logic_graph.nodes.first() {
+            state.logic_editor_state.select_only(first.id);
+        }
+        state.sync_extensions_to_sequence();
+        let msg = format!("Compiled Story Script -> {n_nodes} nodes, {n_links} links");
+        state.push_event_log(format!("[story] {msg}"));
+        state.status_message = msg;
+    } else if state.story_script_source != prev_src {
+        state.sync_extensions_to_sequence();
+    }
+}
+
+pub fn draw_ui_menu_editor(state: &mut StudioState, ui: &mut egui::Ui) {
+    if ui_menu_editor_panel(
+        ui,
+        &mut state.ui_config,
+        &mut state.npc_world,
+        &mut state.show_main_menu,
+    ) {
+        state.sync_extensions_to_sequence();
+    }
+}
+
+pub fn draw_live_variables(state: &mut StudioState, ui: &mut egui::Ui) {
+    ui.heading("Live Horizon Telemetry");
     ui.separator();
 
     egui::ScrollArea::vertical()
         .id_salt("live_vars_scroll")
         .show(ui, |ui| {
-            // 1. Live Playtest telemetry
+            // 1. Real Horizon Telemetry Card
             theme::card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.strong("Session Telemetry");
+                ui.horizontal(|ui| {
+                    ui.strong("Horizon Engine Telemetry");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (badge, col) = match state.runtime_mode {
+                            StudioRuntimeMode::PlayInHorizon => ("PLAYING", theme::ACCENT_GREEN_BRIGHT),
+                            StudioRuntimeMode::Editor if state.editor_world_paused => {
+                                ("EDITOR (PAUSED)", theme::AMBER)
+                            }
+                            StudioRuntimeMode::Editor => ("EDITOR (LIVE)", theme::CYAN),
+                        };
+                        ui.label(RichText::new(badge).small().strong().color(col));
+                    });
+                });
                 ui.add_space(4.0);
-                if let Some(session) = &state.play_session {
-                    let p = session.player_pos();
-                    let v = session.player_vel();
-                    ui.monospace(format!("pos = ({:.2}, {:.2}, {:.2})", p.x, p.y, p.z));
-                    ui.monospace(format!("vel = ({:.2}, {:.2}, {:.2})", v.x, v.y, v.z));
+                let tel = &state.telemetry;
+                if tel.in_world {
+                    let wname = if tel.world_name.trim().is_empty() {
+                        &tel.world_folder
+                    } else {
+                        &tel.world_name
+                    };
+                    ui.monospace(format!("world   = {wname} (saves/{})", tel.world_folder));
                     ui.monospace(format!(
-                        "yaw = {:.1}  pitch = {:.1}",
-                        session.yaw_deg, session.pitch_deg
+                        "player  = ({:.2}, {:.2}, {:.2})",
+                        tel.player_pos.x, tel.player_pos.y, tel.player_pos.z
                     ));
                     ui.monospace(format!(
-                        "ground = {}  fly = {}  fluid = {:?}",
-                        session.controller.on_ground,
-                        session.controller.flying,
-                        session.controller.in_fluid
+                        "angles  = yaw {:.1}°  pitch {:.1}°",
+                        tel.player_yaw, tel.player_pitch
                     ));
                     ui.monospace(format!(
-                        "cam = {}  rec = {} ({:.1}s)",
-                        if session.third_person { "3rd" } else { "1st" },
-                        session.recording,
-                        session.record_time
+                        "ticks   = {}   entities = {}",
+                        tel.world_time_ticks,
+                        tel.entities.len()
+                    ));
+                    ui.monospace(format!(
+                        "mcpr    = {}   flash = {} ({:.1}s)",
+                        if tel.mcpr_recording { "RECORDING" } else { "idle" },
+                        if state.flash_recording { "REC" } else { "idle" },
+                        state.flash_clip.duration()
                     ));
                 } else {
                     ui.small(
-                        RichText::new("Idle — press Play (F5) to stream live player state.")
-                            .color(theme::TEXT_MUTED),
+                        RichText::new(
+                            "No Horizon world currently loaded — create or open a World Project in Build.",
+                        )
+                        .color(theme::TEXT_MUTED),
                     );
                 }
             });
 
             ui.add_space(8.0);
 
-            // 2. Player Stats & Inventory summary
+            // 2. Quick Real Minecraft 26.3 `/command` Console
             theme::card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.strong("Player Stats");
+                ui.strong("Minecraft 26.3 Console");
                 ui.add_space(4.0);
-                let s = &state.player_stats;
-                let r = &state.game_rules;
-                ui.monospace(format!("HP:     {:.1} / {:.1}", s.health, r.max_health));
-                ui.monospace(format!(
-                    "Hunger: {:.1} / {:.1} (sat {:.1})",
-                    s.hunger, r.max_hunger, s.saturation
-                ));
-                ui.monospace(format!("Air:    {:.1} / 10.0", s.air));
-                let held = state
-                    .inventory
-                    .selected_item()
-                    .map(|st| format!("{} x{}", st.display_name(), st.count))
-                    .unwrap_or_else(|| "(empty)".to_string());
-                ui.monospace(format!("Held:   {held}"));
-                if !s.custom.is_empty() {
-                    for (k, val) in &s.custom {
-                        ui.monospace(format!("{k} = {val:.2}"));
+                let mut submit = false;
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 56.0).max(100.0);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut state.mc_command_input)
+                            .desired_width(w)
+                            .hint_text("/time set day, /weather clear, /summon ..."),
+                    );
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submit = true;
+                    }
+                    if ui.button("Run").clicked() {
+                        submit = true;
+                    }
+                });
+                if submit {
+                    let cmd = state.mc_command_input.trim().to_string();
+                    if !cmd.is_empty() {
+                        state
+                            .pending_commands
+                            .push(StudioCommand::RunMcCommand(cmd.clone()));
+                        state.push_event_log(format!("[cmd] {cmd}"));
+                        state.status_message = format!("Executed: {cmd}");
+                        state.mc_command_input.clear();
                     }
                 }
             });
@@ -327,7 +414,7 @@ pub fn draw_live_variables(state: &StudioState, ui: &mut egui::Ui) {
 
             ui.add_space(8.0);
 
-            // 5. Recent Gameplay & Logic Event Log
+            // 5. Recent Event Log
             theme::card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.strong("Recent Event Log");

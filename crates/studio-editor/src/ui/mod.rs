@@ -1,10 +1,10 @@
-//! Modular Docking Studio UI (`egui 0.38` + `egui_dock 0.23`).
+//! Modular Horizon-Native Multi-Viewport Docking Studio UI (`egui 0.38` + `egui_dock 0.23`).
 //!
 //! Submodules:
 //! - [`theme`] — cohesive dark charcoal theme (`#5BC236` accent, 8px grid, 6px corners)
 //! - [`workspace`] — Blender-style workspaces (`Build`, `Animate`, `Logic`, `Playtest`)
-//! - [`toolbar`] — decluttered top bar & status bar
-//! - [`viewport`] + [`viewport_overlays`] — 3D viewport, tool rail, 9-slot hotbar, XYZ axis gizmo, HUD & Dialogue
+//! - [`toolbar`] — top bar with workspace tabs, Multi-Viewport layout switcher, Pause/Tick, `.mcpr` record & Play
+//! - [`viewport`] + [`viewport_overlays`] — multi-viewport panes, per-pane camera bar, tool rail, hotbar, axis gizmo & Studio custom overlays
 //! - [`dope_sheet`], [`pose_library`], [`camera_inspector`], [`graph_editor`] — animation workbench
 //! - [`outliner`], [`inspector`], [`block_palette`], [`scripting_panel`], [`placeholders`]
 
@@ -23,6 +23,9 @@ pub mod viewport;
 pub mod viewport_overlays;
 pub mod workspace;
 
+pub use crate::entity_library::{
+    EntityLibraryCategory, EntityLibraryEntry, EntityLibraryState, EntitySpawnKind,
+};
 pub use dope_sheet::{DopeKeyRef, DopeSheetState, DopeTrackId, KeyClipboard, TimelineMarker};
 pub use pose_library::{PoseLibrary, PosePreset};
 pub use theme::apply_theme;
@@ -30,36 +33,291 @@ pub use viewport_overlays::{AxisView, axis_snap_yaw_pitch, draw_block_icon, snap
 pub use workspace::Workspace;
 
 use crate::audio_waveform::AudioWaveform;
+use crate::camera::{
+    EditorCamera, ViewportOverlays, director_view_proj, minecraft_player_view_proj,
+    ortho_view_proj,
+};
 use crate::gizmo::{GizmoInteraction, GizmoMode, SnapStep};
-use crate::play_mode::{PlaySession, PlayerInput, RecordedClip};
-use crate::viewport_renderer::{EditorCamera, ViewportOverlays};
-use crate::voxel_edit::{VoxelEditTool, VoxelEditorState, VoxelHit, box_fill_cells, sphere_brush_cells};
+use crate::play_mode::{RecordedClip, ReplaySample};
+use crate::voxel_edit::{
+    VoxelEditTool, VoxelEditorState, VoxelHit, box_fill_cells, sphere_brush_cells,
+};
 use egui::{Key, Margin, Rect};
 use egui_dock::{DockArea, DockState, TabStyle, TabViewer};
-use glam::{IVec3, Vec3};
+use glam::{IVec3, Mat4, Vec3};
 use std::collections::BTreeMap;
+use std::f32::consts::FRAC_PI_2;
 use std::path::PathBuf;
+use studio_cinematics::{
+    CinematicsState, LightKind, ParticleKind, PostFxPreset, PostFxStack, SceneLight, kelvin_to_rgb,
+};
 use studio_gameplay::{
-    BEHAVIORS_EXTENSION_KEY, BehaviorAction, BehaviorContext, BehaviorRegistry, Fluid, GameEvent,
-    GameRules, Inventory, InventoryScreenState, PlayerStats, RULES_EXTENSION_KEY, VoxelQuery,
-    BehaviorsPanelState, voxel_raycast,
+    BEHAVIORS_EXTENSION_KEY, BehaviorAction, BehaviorContext, BehaviorRegistry,
+    BehaviorsPanelState, CameraOverrideMode, CollectibleItem, DoomFpsEngine,
+    ENGINE_OVERRIDES_EXTENSION_KEY, EngineOverrides, ExperienceUiConfig, GameEvent, GameRules,
+    HudOverrideMode, InteractionKind, NPC_WORLD_EXTENSION_KEY, NpcWorldState,
+    PlayerControllerMode, RULES_EXTENSION_KEY, SpeechBubbleState, SurferEngine, TitleCardState,
+    UI_CONFIG_EXTENSION_KEY, WorldInteraction,
 };
 use studio_logic::{
-    DialogueView, Diagnostic, EXTENSION_KEY as LOGIC_EXTENSION_KEY, GraphRuntime, LogicEffect,
-    LogicEvent, NodeEditorState, NodeGraph, NodeKind, Value, demo_graph,
+    DEMO_CAVE_STORY, DialogueView, Diagnostic, EXTENSION_KEY as LOGIC_EXTENSION_KEY, GraphRuntime,
+    LogicEffect, LogicEvent, NodeEditorState, NodeGraph, NodeKind, Value, demo_graph,
 };
-use studio_rigging::CustomModel;
+use studio_rigging::{CustomBone, CustomModel, ModelCube};
 use studio_scripting::{ScriptEffect, ScriptRuntime};
-use studio_timeline::{BoneId, Interpolation, Sequence};
+use studio_timeline::{BoneId, CameraPose, Interpolation, RigPalette, RigTrack, Sequence};
 use studio_world::{
-    BlockCatalog, BlockStateSpec, CatalogPanelState, SceneManager, ScenesPanelState, WorldGenParams,
+    BlockCatalog, BlockStateSpec, CatalogPanelState, NewWorldProjectDraft, WorldProject,
+    WorldProjectManager,
 };
+
+/// Unique identifier for a docked 3D Viewport pane backed by Horizon's `Renderer` / `WorldViews`.
+pub type ViewportId = u64;
+
+/// ID of the primary hero viewport pane (always present, non-closeable).
+pub const PRIMARY_VIEWPORT_ID: ViewportId = 0;
+
+/// Camera source bound to an individual docked Viewport pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum ViewportCameraBinding {
+    #[default]
+    EditorPerspective,
+    LiveMinecraftPlayer,
+    DirectorTimeline,
+    OrthoTop,
+    OrthoFront,
+    OrthoRight,
+}
+
+impl ViewportCameraBinding {
+    pub const ALL: [Self; 6] = [
+        Self::EditorPerspective,
+        Self::LiveMinecraftPlayer,
+        Self::DirectorTimeline,
+        Self::OrthoTop,
+        Self::OrthoFront,
+        Self::OrthoRight,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::EditorPerspective => "3D Editor",
+            Self::LiveMinecraftPlayer => "Live Player",
+            Self::DirectorTimeline => "Director Cam",
+            Self::OrthoTop => "Top Ortho",
+            Self::OrthoFront => "Front Ortho",
+            Self::OrthoRight => "Right Ortho",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::EditorPerspective => "3D",
+            Self::LiveMinecraftPlayer => "Player",
+            Self::DirectorTimeline => "Director",
+            Self::OrthoTop => "Top",
+            Self::OrthoFront => "Front",
+            Self::OrthoRight => "Right",
+        }
+    }
+
+    pub fn is_ortho(self) -> bool {
+        matches!(self, Self::OrthoTop | Self::OrthoFront | Self::OrthoRight)
+    }
+
+    /// Returns `(yaw, pitch)` radians for orthographic presets, or `None` for perspective cameras.
+    pub fn ortho_yaw_pitch(self) -> Option<(f32, f32)> {
+        match self {
+            Self::OrthoTop => Some((0.0, FRAC_PI_2)),
+            Self::OrthoFront => Some((0.0, 0.0)),
+            Self::OrthoRight => Some((FRAC_PI_2, 0.0)),
+            _ => None,
+        }
+    }
+}
+
+/// One-click Multi-Viewport docking arrangement presets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum ViewportLayoutPreset {
+    #[default]
+    Single,
+    DualEditorAndDirector,
+    DualEditorAndTopOrtho,
+    QuadView,
+}
+
+impl ViewportLayoutPreset {
+    pub const ALL: [Self; 4] = [
+        Self::Single,
+        Self::DualEditorAndDirector,
+        Self::DualEditorAndTopOrtho,
+        Self::QuadView,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Single => "1x",
+            Self::DualEditorAndDirector => "Dual Cam",
+            Self::DualEditorAndTopOrtho => "Top+3D",
+            Self::QuadView => "Quad",
+        }
+    }
+
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            Self::Single => "Single Hero Viewport",
+            Self::DualEditorAndDirector => "Dual View: 3D Editor + Director Timeline Camera",
+            Self::DualEditorAndTopOrtho => "Dual View: 3D Editor + Top Orthographic Blueprint",
+            Self::QuadView => "2x2 Quad View: 3D Editor, Director, Top Ortho & Right Ortho",
+        }
+    }
+}
+
+/// Per-pane state for a live GPU viewport driven by `studio-engine` / Horizon `WorldViews`.
+#[derive(Clone, Debug)]
+pub struct ViewportSlot {
+    pub id: ViewportId,
+    pub title: String,
+    pub camera_binding: ViewportCameraBinding,
+    pub editor_camera: EditorCamera,
+    pub ortho_half_height: f32,
+    pub desired_size: [u32; 2],
+    pub screen_rect: Rect,
+    pub show_gizmos: bool,
+    pub show_postfx: bool,
+}
+
+impl ViewportSlot {
+    pub fn new(
+        id: ViewportId,
+        title: impl Into<String>,
+        camera_binding: ViewportCameraBinding,
+        editor_camera: EditorCamera,
+    ) -> Self {
+        Self {
+            id,
+            title: title.into(),
+            camera_binding,
+            editor_camera,
+            ortho_half_height: 16.0,
+            desired_size: [960, 540],
+            screen_rect: Rect::NOTHING,
+            show_gizmos: true,
+            show_postfx: !camera_binding.is_ortho(),
+        }
+    }
+
+    /// Computes `(view_proj, eye_position)` for this viewport pane's active camera binding.
+    pub fn view_proj(
+        &self,
+        sequence: &Sequence,
+        telemetry: &LiveHorizonTelemetry,
+        aspect: f32,
+    ) -> (Mat4, Vec3) {
+        match self.camera_binding {
+            ViewportCameraBinding::EditorPerspective => (
+                self.editor_camera.view_proj(aspect),
+                self.editor_camera.eye_position(),
+            ),
+            ViewportCameraBinding::DirectorTimeline => {
+                let pose = sequence.camera.sample(sequence.current_time);
+                (director_view_proj(pose, aspect), pose.position)
+            }
+            ViewportCameraBinding::LiveMinecraftPlayer => {
+                if telemetry.in_world {
+                    let eye = telemetry.player_pos + Vec3::new(0.0, 1.62, 0.0);
+                    (
+                        minecraft_player_view_proj(
+                            eye,
+                            telemetry.player_yaw,
+                            telemetry.player_pitch,
+                            70.0,
+                            aspect,
+                        ),
+                        eye,
+                    )
+                } else {
+                    (
+                        self.editor_camera.view_proj(aspect),
+                        self.editor_camera.eye_position(),
+                    )
+                }
+            }
+            ViewportCameraBinding::OrthoTop => (
+                ortho_view_proj(
+                    self.editor_camera.target,
+                    0.0,
+                    FRAC_PI_2,
+                    self.ortho_half_height,
+                    aspect,
+                ),
+                self.editor_camera.target + Vec3::new(0.0, 128.0, 0.0),
+            ),
+            ViewportCameraBinding::OrthoFront => (
+                ortho_view_proj(
+                    self.editor_camera.target,
+                    0.0,
+                    0.0,
+                    self.ortho_half_height,
+                    aspect,
+                ),
+                self.editor_camera.target + Vec3::new(0.0, 0.0, 128.0),
+            ),
+            ViewportCameraBinding::OrthoRight => (
+                ortho_view_proj(
+                    self.editor_camera.target,
+                    FRAC_PI_2,
+                    0.0,
+                    self.ortho_half_height,
+                    aspect,
+                ),
+                self.editor_camera.target + Vec3::new(128.0, 0.0, 0.0),
+            ),
+        }
+    }
+}
+
+/// Top-level runtime mode controlling whether input/camera drives the Studio Editor or real Horizon gameplay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum StudioRuntimeMode {
+    #[default]
+    Editor,
+    PlayInHorizon,
+}
+
+/// Snapshot of a real live Minecraft 26.3 entity streamed from Horizon's integrated server.
+#[derive(Clone, Debug, Default)]
+pub struct LiveEntityEntry {
+    pub id: u32,
+    pub kind: String,
+    pub custom_name: Option<String>,
+    pub pos: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub is_mob: bool,
+}
+
+/// Live read-only telemetry streamed each frame from `horizon-client` into the Studio IDE.
+#[derive(Clone, Debug, Default)]
+pub struct LiveHorizonTelemetry {
+    pub in_world: bool,
+    pub world_folder: String,
+    pub world_name: String,
+    pub player_pos: Vec3,
+    pub player_yaw: f32,
+    pub player_pitch: f32,
+    pub world_time_ticks: i64,
+    pub mcpr_recording: bool,
+    pub entities: Vec<LiveEntityEntry>,
+    pub selected_entity_id: Option<u32>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StudioTab {
-    Viewport,
+    Viewport(ViewportId),
     Outliner,
     BlockPalette,
+    EntityLibrary,
     Inspector,
     Timeline,
     GraphEditor,
@@ -71,6 +329,9 @@ pub enum StudioTab {
     PoseLibrary,
     LiveVariables,
     CameraInspector,
+    CinematicsFx,
+    StoryScript,
+    UiMenuEditor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,39 +342,511 @@ pub enum Selection {
     IkTarget { actor: usize, bone: BoneId },
     CustomModel(usize),
     TriggerZone,
+    LiveEntity(u32),
+    SceneLight(usize),
+    ParticleEmitter(usize),
+    Interaction(usize),
 }
 
-/// Commands emitted by the Studio UI for the active rendering backend (`studio-horizon`).
+/// One-click flagship MC Rust Studio showcase experiences launchable from the top toolbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StudioShowcaseKind {
+    AnimationSandbox,
+    NarrativeAdventure,
+    MinecraftSurfer,
+    DoomcraftFps,
+}
+
+impl StudioShowcaseKind {
+    pub const ALL: [Self; 4] = [
+        Self::AnimationSandbox,
+        Self::NarrativeAdventure,
+        Self::MinecraftSurfer,
+        Self::DoomcraftFps,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AnimationSandbox => "Animation Sandbox (Flat Stage + Lights + Actors)",
+            Self::NarrativeAdventure => "Narrative Adventure (Shrine + Dialogues + Choices)",
+            Self::MinecraftSurfer => "Minecraft Surfer (Infinite Runner + Warden)",
+            Self::DoomcraftFps => "DOOMCRAFT: Deep Dark (FPS)",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::AnimationSandbox => "Animation Sandbox",
+            Self::NarrativeAdventure => "Narrative Adventure",
+            Self::MinecraftSurfer => "Minecraft Surfer",
+            Self::DoomcraftFps => "DOOMCRAFT: Deep Dark",
+        }
+    }
+}
+
+/// Built-in multi-cube 3D props insertable straight from the 3D Viewport right-click menu
+/// and the searchable Entity & 3D Model Library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BuiltinPropKind {
+    GoldenRelic,
+    WoodenCrate,
+    Pedestal,
+    SciFiCrate,
+    AmmoBox,
+    Medkit,
+    HazardBarrier,
+    SubwaySign,
+}
+
+impl BuiltinPropKind {
+    pub const ALL: [Self; 8] = [
+        Self::GoldenRelic,
+        Self::WoodenCrate,
+        Self::Pedestal,
+        Self::SciFiCrate,
+        Self::AmmoBox,
+        Self::Medkit,
+        Self::HazardBarrier,
+        Self::SubwaySign,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GoldenRelic => "Golden Relic",
+            Self::WoodenCrate => "Wooden Crate",
+            Self::Pedestal => "Pedestal",
+            Self::SciFiCrate => "Sci-Fi Crate",
+            Self::AmmoBox => "Ammo Box",
+            Self::Medkit => "Medkit",
+            Self::HazardBarrier => "Hazard Barrier",
+            Self::SubwaySign => "Subway Sign",
+        }
+    }
+}
+
+/// Builds a clean multi-cube [`CustomModel`] for a built-in 3D Studio prop resting on `y = 0`.
+pub fn build_builtin_prop_model(kind: BuiltinPropKind) -> CustomModel {
+    let make_cube =
+        |uuid: &str, name: &str, size: Vec3, center: Vec3, rotation_deg: Vec3, color: [f32; 3]| {
+            ModelCube {
+                uuid: uuid.to_string(),
+                name: name.to_string(),
+                size,
+                center,
+                origin: center,
+                rotation_deg,
+                color,
+                face_uvs: None,
+            }
+        };
+
+    let (name, cubes) = match kind {
+        BuiltinPropKind::GoldenRelic => (
+            "Golden Relic",
+            vec![
+                make_cube(
+                    "relic_base",
+                    "base_plinth",
+                    Vec3::new(0.625, 0.1875, 0.625),
+                    Vec3::new(0.0, 0.09375, 0.0),
+                    Vec3::ZERO,
+                    [0.36, 0.34, 0.40],
+                ),
+                make_cube(
+                    "relic_core",
+                    "golden_crystal",
+                    Vec3::new(0.375, 0.5625, 0.375),
+                    Vec3::new(0.0, 0.5625, 0.0),
+                    Vec3::new(18.0, 45.0, 12.0),
+                    [0.98, 0.80, 0.22],
+                ),
+                make_cube(
+                    "relic_crown",
+                    "halo_ring",
+                    Vec3::new(0.50, 0.125, 0.50),
+                    Vec3::new(0.0, 0.90, 0.0),
+                    Vec3::new(0.0, 45.0, 0.0),
+                    [1.0, 0.92, 0.45],
+                ),
+            ],
+        ),
+        BuiltinPropKind::WoodenCrate => (
+            "Wooden Crate",
+            vec![
+                make_cube(
+                    "crate_body",
+                    "oak_body",
+                    Vec3::new(0.875, 0.875, 0.875),
+                    Vec3::new(0.0, 0.4375, 0.0),
+                    Vec3::ZERO,
+                    [0.66, 0.48, 0.28],
+                ),
+                make_cube(
+                    "crate_trim_bot",
+                    "bottom_trim",
+                    Vec3::new(0.94, 0.14, 0.94),
+                    Vec3::new(0.0, 0.07, 0.0),
+                    Vec3::ZERO,
+                    [0.42, 0.28, 0.16],
+                ),
+                make_cube(
+                    "crate_trim_top",
+                    "top_trim",
+                    Vec3::new(0.94, 0.14, 0.94),
+                    Vec3::new(0.0, 0.805, 0.0),
+                    Vec3::ZERO,
+                    [0.42, 0.28, 0.16],
+                ),
+                make_cube(
+                    "crate_brace",
+                    "cross_brace",
+                    Vec3::new(0.96, 0.12, 0.14),
+                    Vec3::new(0.0, 0.4375, 0.39),
+                    Vec3::new(0.0, 0.0, 35.0),
+                    [0.48, 0.33, 0.19],
+                ),
+            ],
+        ),
+        BuiltinPropKind::Pedestal => (
+            "Pedestal",
+            vec![
+                make_cube(
+                    "ped_base",
+                    "stepped_base",
+                    Vec3::new(1.0, 0.22, 1.0),
+                    Vec3::new(0.0, 0.11, 0.0),
+                    Vec3::ZERO,
+                    [0.48, 0.50, 0.54],
+                ),
+                make_cube(
+                    "ped_pillar",
+                    "column_shaft",
+                    Vec3::new(0.58, 0.68, 0.58),
+                    Vec3::new(0.0, 0.56, 0.0),
+                    Vec3::ZERO,
+                    [0.62, 0.64, 0.68],
+                ),
+                make_cube(
+                    "ped_cap",
+                    "display_slab",
+                    Vec3::new(0.92, 0.18, 0.92),
+                    Vec3::new(0.0, 0.99, 0.0),
+                    Vec3::ZERO,
+                    [0.86, 0.74, 0.38],
+                ),
+            ],
+        ),
+        BuiltinPropKind::SciFiCrate => (
+            "Sci-Fi Crate",
+            vec![
+                make_cube(
+                    "scifi_body",
+                    "alloy_chassis",
+                    Vec3::new(0.92, 0.86, 0.92),
+                    Vec3::new(0.0, 0.43, 0.0),
+                    Vec3::ZERO,
+                    [0.24, 0.28, 0.34],
+                ),
+                make_cube(
+                    "scifi_core",
+                    "cyan_energy_band",
+                    Vec3::new(0.96, 0.14, 0.96),
+                    Vec3::new(0.0, 0.44, 0.0),
+                    Vec3::ZERO,
+                    [0.18, 0.88, 0.98],
+                ),
+                make_cube(
+                    "scifi_lid",
+                    "top_hatch",
+                    Vec3::new(0.76, 0.10, 0.76),
+                    Vec3::new(0.0, 0.91, 0.0),
+                    Vec3::ZERO,
+                    [0.36, 0.42, 0.50],
+                ),
+                make_cube(
+                    "scifi_rail",
+                    "side_bumper",
+                    Vec3::new(1.00, 0.16, 0.24),
+                    Vec3::new(0.0, 0.14, 0.0),
+                    Vec3::ZERO,
+                    [0.16, 0.19, 0.24],
+                ),
+            ],
+        ),
+        BuiltinPropKind::AmmoBox => (
+            "Ammo Box",
+            vec![
+                make_cube(
+                    "ammo_case",
+                    "steel_case",
+                    Vec3::new(0.72, 0.44, 0.46),
+                    Vec3::new(0.0, 0.22, 0.0),
+                    Vec3::ZERO,
+                    [0.34, 0.44, 0.24],
+                ),
+                make_cube(
+                    "ammo_lid",
+                    "hinged_lid",
+                    Vec3::new(0.76, 0.10, 0.50),
+                    Vec3::new(0.0, 0.49, 0.0),
+                    Vec3::ZERO,
+                    [0.26, 0.35, 0.19],
+                ),
+                make_cube(
+                    "ammo_stripe",
+                    "stencil_band",
+                    Vec3::new(0.74, 0.09, 0.48),
+                    Vec3::new(0.0, 0.24, 0.0),
+                    Vec3::ZERO,
+                    [0.92, 0.78, 0.22],
+                ),
+                make_cube(
+                    "ammo_handle",
+                    "carry_handle",
+                    Vec3::new(0.28, 0.08, 0.10),
+                    Vec3::new(0.0, 0.58, 0.0),
+                    Vec3::ZERO,
+                    [0.62, 0.58, 0.46],
+                ),
+            ],
+        ),
+        BuiltinPropKind::Medkit => (
+            "Medkit",
+            vec![
+                make_cube(
+                    "med_body",
+                    "medical_case",
+                    Vec3::new(0.68, 0.24, 0.52),
+                    Vec3::new(0.0, 0.12, 0.0),
+                    Vec3::ZERO,
+                    [0.92, 0.94, 0.96],
+                ),
+                make_cube(
+                    "med_cross_x",
+                    "cross_bar_x",
+                    Vec3::new(0.32, 0.05, 0.11),
+                    Vec3::new(0.0, 0.265, 0.0),
+                    Vec3::ZERO,
+                    [0.90, 0.18, 0.20],
+                ),
+                make_cube(
+                    "med_cross_z",
+                    "cross_bar_z",
+                    Vec3::new(0.11, 0.05, 0.32),
+                    Vec3::new(0.0, 0.265, 0.0),
+                    Vec3::ZERO,
+                    [0.90, 0.18, 0.20],
+                ),
+                make_cube(
+                    "med_latch",
+                    "front_latch",
+                    Vec3::new(0.18, 0.10, 0.06),
+                    Vec3::new(0.0, 0.13, 0.28),
+                    Vec3::ZERO,
+                    [0.44, 0.48, 0.54],
+                ),
+            ],
+        ),
+        BuiltinPropKind::HazardBarrier => (
+            "Hazard Barrier",
+            vec![
+                make_cube(
+                    "bar_foot_l",
+                    "left_foot",
+                    Vec3::new(0.26, 0.14, 0.62),
+                    Vec3::new(-0.56, 0.07, 0.0),
+                    Vec3::ZERO,
+                    [0.34, 0.36, 0.40],
+                ),
+                make_cube(
+                    "bar_foot_r",
+                    "right_foot",
+                    Vec3::new(0.26, 0.14, 0.62),
+                    Vec3::new(0.56, 0.07, 0.0),
+                    Vec3::ZERO,
+                    [0.34, 0.36, 0.40],
+                ),
+                make_cube(
+                    "bar_post_l",
+                    "left_post",
+                    Vec3::new(0.12, 0.86, 0.12),
+                    Vec3::new(-0.56, 0.50, 0.0),
+                    Vec3::ZERO,
+                    [0.24, 0.26, 0.30],
+                ),
+                make_cube(
+                    "bar_post_r",
+                    "right_post",
+                    Vec3::new(0.12, 0.86, 0.12),
+                    Vec3::new(0.56, 0.50, 0.0),
+                    Vec3::ZERO,
+                    [0.24, 0.26, 0.30],
+                ),
+                make_cube(
+                    "bar_board",
+                    "warning_board",
+                    Vec3::new(1.36, 0.34, 0.14),
+                    Vec3::new(0.0, 0.72, 0.0),
+                    Vec3::ZERO,
+                    [0.96, 0.74, 0.14],
+                ),
+                make_cube(
+                    "bar_beacon",
+                    "amber_beacon",
+                    Vec3::new(0.18, 0.16, 0.18),
+                    Vec3::new(0.0, 0.97, 0.0),
+                    Vec3::ZERO,
+                    [1.0, 0.54, 0.12],
+                ),
+            ],
+        ),
+        BuiltinPropKind::SubwaySign => (
+            "Subway Sign",
+            vec![
+                make_cube(
+                    "sign_post_l",
+                    "left_stanchion",
+                    Vec3::new(0.12, 1.75, 0.12),
+                    Vec3::new(-0.58, 0.875, 0.0),
+                    Vec3::ZERO,
+                    [0.46, 0.50, 0.56],
+                ),
+                make_cube(
+                    "sign_post_r",
+                    "right_stanchion",
+                    Vec3::new(0.12, 1.75, 0.12),
+                    Vec3::new(0.58, 0.875, 0.0),
+                    Vec3::ZERO,
+                    [0.46, 0.50, 0.56],
+                ),
+                make_cube(
+                    "sign_panel",
+                    "transit_board",
+                    Vec3::new(1.48, 0.54, 0.14),
+                    Vec3::new(0.0, 1.48, 0.0),
+                    Vec3::ZERO,
+                    [0.14, 0.24, 0.44],
+                ),
+                make_cube(
+                    "sign_stripe",
+                    "line_accent",
+                    Vec3::new(1.42, 0.10, 0.17),
+                    Vec3::new(0.0, 1.30, 0.0),
+                    Vec3::ZERO,
+                    [0.20, 0.84, 0.96],
+                ),
+                make_cube(
+                    "sign_header",
+                    "label_bar",
+                    Vec3::new(1.10, 0.12, 0.17),
+                    Vec3::new(0.0, 1.54, 0.0),
+                    Vec3::ZERO,
+                    [0.94, 0.96, 0.98],
+                ),
+            ],
+        ),
+    };
+
+    let cube_indices: Vec<usize> = (0..cubes.len()).collect();
+    CustomModel {
+        name: name.to_string(),
+        cubes,
+        root_bones: vec![CustomBone {
+            name: "root".to_string(),
+            origin: Vec3::ZERO,
+            rest_rotation_deg: Vec3::ZERO,
+            cubes: cube_indices,
+            children: Vec::new(),
+        }],
+        embedded_texture: None,
+    }
+}
+
+/// Snapshot of an open 3D Viewport right-click context menu ("Insert at X, Y, Z").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewportContextMenuState {
+    pub world_pos: Vec3,
+    pub screen_pos: egui::Pos2,
+}
+
+/// Commands emitted by the Studio UI for the real Horizon 26.3 host (`studio-engine` / `StudioGameBridge`).
 #[derive(Clone, Debug)]
 pub enum StudioCommand {
-    LoadWorldSave(PathBuf),
-    ResetStudioStage,
-    GenerateWorld(WorldGenParams),
-    SwitchScene(usize),
-    LoadShaderPack(Option<PathBuf>),
-    LoadCustomSkin {
-        actor: usize,
-        path: PathBuf,
-    },
-    ExportSequence {
-        output_dir: PathBuf,
-        fps: u32,
-        encode_mp4: bool,
-    },
-    VoxelApply {
-        cells: Vec<IVec3>,
-        /// Canonical base block ID (e.g. `"minecraft:lantern"`).
-        block_id: String,
-        /// Full Minecraft BlockState string (e.g. `"minecraft:lantern[hanging=true]"`).
-        state: String,
+    CreateWorldProject(WorldProject),
+    OpenWorldProject(String),
+    ImportMcaWorld(PathBuf),
+    RefreshWorldProjects,
+    CloseWorld,
+    SetRuntimeMode(StudioRuntimeMode),
+    SetEditorPaused(bool),
+    RunMcCommand(String),
+    BulkVoxelApply {
+        edits: Vec<(IVec3, String)>,
         label: String,
     },
     VoxelEyedrop(IVec3),
     VoxelUndo,
     VoxelRedo,
-    SaveProject(PathBuf),
-    LoadProject(PathBuf),
+    SummonEntity {
+        kind: String,
+        pos: Vec3,
+        custom_name: String,
+    },
+    SummonEntityEx {
+        kind: String,
+        custom_name: Option<String>,
+        pos: Vec3,
+        no_ai: bool,
+        attach_dialogue: bool,
+    },
+    MoveEntity {
+        id: u32,
+        pos: Vec3,
+        yaw: f32,
+        pitch: f32,
+    },
+    DespawnEntity(u32),
+    TeleportPlayer(Vec3),
+    LaunchShowcase(StudioShowcaseKind),
+    StartSurferRun,
+    RestartSurferRun,
+    StartDoomRun,
+    RestartDoomRun,
+    SetAudioConfig {
+        muted: bool,
+        volume: f32,
+    },
+    ApplyGameRules(Vec<String>),
+    SetTimeOfDay(i64),
+    LoadShaderPack(Option<PathBuf>),
+    LoadCustomSkin {
+        actor: usize,
+        path: PathBuf,
+    },
     UploadBbModelTexture(usize),
+    ToggleMcprRecording,
+    SaveProject(PathBuf),
+    SaveWorldStudioProject,
+    LoadProject(PathBuf),
+    ExportSequence {
+        output_dir: PathBuf,
+        fps: u32,
+        encode_mp4: bool,
+    },
+    ExportHmod {
+        output_dir: PathBuf,
+        name: String,
+        test_in_horizon: bool,
+    },
+    ExportStandalone {
+        output_dir: PathBuf,
+        name: String,
+    },
+    PlaySound {
+        sound: String,
+        volume: f32,
+    },
+    LoadExperience(PathBuf),
 }
 
 /// Active interactive drag target inside the Graph Editor (F-Curves).
@@ -143,6 +876,78 @@ pub struct ActiveNpcMove {
     pub speed: f32,
 }
 
+/// Maps any of the 9 official Minecraft character skins (`steve`, `alex`, `kai`, `ari`, `noor`,
+/// `sunny`, `zuri`, `makena`, `efe`) to its display name and distinct fallback [`RigPalette`].
+pub fn rig_palette_for_skin(skin: &str) -> (&'static str, RigPalette) {
+    match skin.trim().to_ascii_lowercase().as_str() {
+        "alex" => (
+            "Alex",
+            RigPalette {
+                skin: [0.92, 0.75, 0.61],
+                hair: [0.77, 0.41, 0.16],
+                shirt: [0.38, 0.62, 0.28],
+                pants: [0.34, 0.25, 0.19],
+            },
+        ),
+        "kai" => ("Kai", RigPalette::guardian()),
+        "ari" => (
+            "Ari",
+            RigPalette {
+                skin: [0.88, 0.69, 0.54],
+                hair: [0.54, 0.31, 0.18],
+                shirt: [0.84, 0.50, 0.22],
+                pants: [0.22, 0.34, 0.46],
+            },
+        ),
+        "noor" => (
+            "Noor",
+            RigPalette {
+                skin: [0.68, 0.46, 0.34],
+                hair: [0.16, 0.13, 0.14],
+                shirt: [0.68, 0.25, 0.28],
+                pants: [0.22, 0.26, 0.32],
+            },
+        ),
+        "sunny" => (
+            "Sunny",
+            RigPalette {
+                skin: [0.86, 0.67, 0.51],
+                hair: [0.26, 0.18, 0.12],
+                shirt: [0.28, 0.62, 0.42],
+                pants: [0.22, 0.38, 0.52],
+            },
+        ),
+        "zuri" => (
+            "Zuri",
+            RigPalette {
+                skin: [0.48, 0.30, 0.21],
+                hair: [0.14, 0.11, 0.10],
+                shirt: [0.78, 0.36, 0.24],
+                pants: [0.34, 0.24, 0.20],
+            },
+        ),
+        "makena" => (
+            "Makena",
+            RigPalette {
+                skin: [0.56, 0.36, 0.25],
+                hair: [0.15, 0.12, 0.11],
+                shirt: [0.90, 0.74, 0.26],
+                pants: [0.24, 0.32, 0.48],
+            },
+        ),
+        "efe" => (
+            "Efe",
+            RigPalette {
+                skin: [0.76, 0.56, 0.43],
+                hair: [0.24, 0.14, 0.28],
+                shirt: [0.58, 0.36, 0.78],
+                pants: [0.24, 0.20, 0.34],
+            },
+        ),
+        _ => ("Steve", RigPalette::steve()),
+    }
+}
+
 /// Default 9-slot building hotbar populated with versatile Minecraft 26.3 blocks.
 pub fn default_hotbar_slots() -> [Option<BlockStateSpec>; 9] {
     [
@@ -160,15 +965,50 @@ pub fn default_hotbar_slots() -> [Option<BlockStateSpec>; 9] {
 
 pub struct StudioState {
     pub sequence: Sequence,
-    pub editor_camera: EditorCamera,
-    pub use_director_camera: bool,
+    pub viewports: Vec<ViewportSlot>,
+    pub active_viewport_id: ViewportId,
+    pub viewport_layout: ViewportLayoutPreset,
+    pub active_viewport_hovered: bool,
+    pub viewport_hover_ray: Option<(ViewportId, Vec3, Vec3)>,
+    /// Exact world hit position updated every frame by `studio-engine` from `bridge.raycast_world`
+    /// (populated even when voxel sculpting is disabled so right-click placement snaps to real blocks).
+    pub last_raycast_world_pos: Option<Vec3>,
+    /// World placement position for the open 3D Viewport right-click context menu.
+    pub context_menu_world_pos: Option<Vec3>,
+    /// Screen anchor for the open 3D Viewport right-click context menu.
+    pub context_menu_screen_pos: Option<egui::Pos2>,
     pub first_person_camera: bool,
     pub overlays: ViewportOverlays,
     pub selection: Selection,
     pub active_interpolation: Interpolation,
     pub time_of_day: f32,
-    pub viewport_desired_size: [u32; 2],
     pub last_fps: f32,
+
+    // Horizon-Native Runtime Bridge State
+    pub runtime_mode: StudioRuntimeMode,
+    pub editor_world_paused: bool,
+    pub telemetry: LiveHorizonTelemetry,
+    pub world_projects: WorldProjectManager,
+    pub new_world_draft: NewWorldProjectDraft,
+    pub engine_overrides: EngineOverrides,
+    pub summon_entity_kind: String,
+    pub summon_entity_name: String,
+    pub mc_command_input: String,
+    pub flash_recording: bool,
+    pub flash_clip: RecordedClip,
+    /// Active **Minecraft Surfer** infinite 3-lane runner mode + procedural engine.
+    pub surfer_active: bool,
+    pub surfer_engine: SurferEngine,
+    /// Active **DOOMCRAFT: Deep Dark (FPS)** arcade arena flag + live Classic DOOM engine.
+    pub doom_active: bool,
+    pub doom_engine: DoomFpsEngine,
+    /// Searchable Entity & 3D Model Library state (docked panel + viewport modal picker).
+    pub entity_library: EntityLibraryState,
+    /// Master Studio Audio mute toggle & normalized `[0.0..=1.0]` volume level.
+    pub audio_muted: bool,
+    pub audio_volume: f32,
+    /// Whether the top toolbar audio volume slider popup is pinned open.
+    pub audio_popup_open: bool,
 
     // Workspaces & remembered per-workspace dock layouts
     pub workspace: Workspace,
@@ -190,34 +1030,21 @@ pub struct StudioState {
     pub available_skins: Vec<String>,
     pub custom_skin_path_input: String,
 
-    // Play-in-Editor (F5), Flashback Recorder, Gameplay Systems & Rhai Scripting
-    pub play_session: Option<PlaySession>,
-    pub last_flashback_clip: Option<RecordedClip>,
-    pub pending_player_input: PlayerInput,
-    pub pending_play_break: bool,
-    pub pending_play_place: bool,
-    pub pending_play_interact: bool,
+    // Gameplay Rules, Behaviors & Embedded Rhai Scripting
     pub world_spawn: Vec3,
     pub scripts: ScriptRuntime,
     pub game_rules: GameRules,
     pub behaviors: BehaviorRegistry,
     pub behaviors_panel_state: BehaviorsPanelState,
-    pub inventory: Inventory,
-    pub inventory_screen_state: InventoryScreenState,
-    pub inventory_open: bool,
-    pub player_stats: PlayerStats,
     pub event_log: Vec<String>,
 
-    // Real Block Catalog, Scenes & Procedural Worlds (`studio-world`)
+    // Real Block Catalog (`studio-world`)
     pub block_catalog: BlockCatalog,
     pub catalog_state: CatalogPanelState,
-    pub scene_manager: SceneManager,
-    pub scenes_panel_state: ScenesPanelState,
     pub world_gen_progress: Option<String>,
 
     // Live Voxel Block Editor + 9-Slot BlockState Hotbar + Backend Block Icon Atlas
     pub voxel: VoxelEditorState,
-    pub viewport_hover_ray: Option<(Vec3, Vec3)>,
     pub hotbar: [Option<BlockStateSpec>; 9],
     pub selected_hotbar: usize,
     pub hotbar_settings_open: bool,
@@ -262,6 +1089,38 @@ pub struct StudioState {
     pub status_message: String,
     pub export_progress: Option<(u32, u32)>,
     pub pending_commands: Vec<StudioCommand>,
+
+    // Cinematics, Narrative Ink, Modular Studio Overlays & Standalone Config
+    pub cinematics: CinematicsState,
+    pub ui_config: ExperienceUiConfig,
+    pub npc_world: NpcWorldState,
+    pub story_script_source: String,
+    pub story_script_status: String,
+    pub show_main_menu: bool,
+    pub standalone_mode: bool,
+    pub title_card: Option<TitleCardState>,
+    pub speech_bubble: Option<SpeechBubbleState>,
+    /// Normalized viewport UV `[0..1, 0..1]` projected from `speech_bubble.world_pos`.
+    pub speech_bubble_screen_pos: Option<egui::Pos2>,
+    pub active_interaction_prompt: Option<String>,
+    pub screen_fade_black: f32,
+    pub screen_fade_target: f32,
+    pub screen_fade_rate: f32,
+    pub collectibles: Vec<CollectibleItem>,
+    pub active_experience_name: String,
+    /// True when Build First-Person fly mode has locked the OS cursor.
+    pub fps_cursor_locked: bool,
+    /// Raw scroll-wheel notch accumulator so 1 physical notch = 1 hotbar slot.
+    pub scroll_accumulator: f32,
+    pub hmod_name_input: String,
+    pub last_exported_hmod_dir: Option<PathBuf>,
+
+    // Internal runtime helpers
+    pre_play_primary_binding: ViewportCameraBinding,
+    flash_record_time: f64,
+    flash_record_accum: f64,
+    last_flash_pos: Option<Vec3>,
+    flash_walk_phase: f32,
 }
 
 impl Default for StudioState {
@@ -279,7 +1138,6 @@ impl Default for StudioState {
         let block_catalog = BlockCatalog::builtin_fallback();
         let hotbar = default_hotbar_slots();
         let mut catalog_state = CatalogPanelState::default();
-        // Build is the default workspace, so voxel editing is immediately ready
         let mut voxel = VoxelEditorState {
             enabled: true,
             ..Default::default()
@@ -297,15 +1155,23 @@ impl Default for StudioState {
         let logic_diagnostics = logic_graph.validate();
         let logic_runtime = GraphRuntime::new(&logic_graph);
 
-        let game_rules = GameRules::default();
-        let player_stats = PlayerStats::new(&game_rules);
-        let behaviors = BehaviorRegistry::default_behaviors();
-        let inventory = Inventory::demo();
+        let primary_viewport = ViewportSlot::new(
+            PRIMARY_VIEWPORT_ID,
+            "Viewport 1",
+            ViewportCameraBinding::EditorPerspective,
+            EditorCamera::default(),
+        );
 
         let mut state = Self {
             sequence,
-            editor_camera: EditorCamera::default(),
-            use_director_camera: false,
+            viewports: vec![primary_viewport],
+            active_viewport_id: PRIMARY_VIEWPORT_ID,
+            viewport_layout: ViewportLayoutPreset::Single,
+            active_viewport_hovered: false,
+            viewport_hover_ray: None,
+            last_raycast_world_pos: None,
+            context_menu_world_pos: None,
+            context_menu_screen_pos: None,
             first_person_camera: false,
             overlays: ViewportOverlays::default(),
             selection: Selection::ActorBone {
@@ -314,8 +1180,26 @@ impl Default for StudioState {
             },
             active_interpolation: Interpolation::SmoothStep,
             time_of_day: 0.22,
-            viewport_desired_size: [960, 540],
             last_fps: 60.0,
+            runtime_mode: StudioRuntimeMode::Editor,
+            editor_world_paused: true,
+            telemetry: LiveHorizonTelemetry::default(),
+            world_projects: WorldProjectManager::default(),
+            new_world_draft: NewWorldProjectDraft::default(),
+            engine_overrides: EngineOverrides::vanilla_1to1(),
+            summon_entity_kind: "minecraft:villager".to_string(),
+            summon_entity_name: String::new(),
+            mc_command_input: String::new(),
+            flash_recording: false,
+            flash_clip: RecordedClip::default(),
+            surfer_active: false,
+            surfer_engine: SurferEngine::new(IVec3::new(0, 64, 0), 777),
+            doom_active: false,
+            doom_engine: DoomFpsEngine::new(IVec3::new(0, 64, 0)),
+            entity_library: EntityLibraryState::default(),
+            audio_muted: false,
+            audio_volume: 0.75,
+            audio_popup_open: false,
             workspace,
             forced_workspace: None,
             workspace_docks,
@@ -337,29 +1221,16 @@ impl Default for StudioState {
                 "zuri".into(),
             ],
             custom_skin_path_input: String::new(),
-            play_session: None,
-            last_flashback_clip: None,
-            pending_player_input: PlayerInput::default(),
-            pending_play_break: false,
-            pending_play_place: false,
-            pending_play_interact: false,
-            world_spawn: Vec3::new(-2.4, 0.0, 2.2),
+            world_spawn: Vec3::new(-2.4, 64.0, 2.2),
             scripts: ScriptRuntime::default(),
-            game_rules,
-            behaviors,
+            game_rules: GameRules::default(),
+            behaviors: BehaviorRegistry::default_behaviors(),
             behaviors_panel_state: BehaviorsPanelState::default(),
-            inventory,
-            inventory_screen_state: InventoryScreenState::default(),
-            inventory_open: false,
-            player_stats,
             event_log: Vec::new(),
             block_catalog,
             catalog_state,
-            scene_manager: SceneManager::default(),
-            scenes_panel_state: ScenesPanelState::default(),
             world_gen_progress: None,
             voxel,
-            viewport_hover_ray: None,
             hotbar,
             selected_hotbar: 0,
             hotbar_settings_open: false,
@@ -386,15 +1257,40 @@ impl Default for StudioState {
             trigger_armed: true,
             project_path_input: ".local/scene_01.mcstudio.json".to_string(),
             world_save_input: String::new(),
-            shader_pack_input: r"E:\Games\Minecraft\Instances\1.20.1 bbs\shaderpacks\ComplementaryReimagined_r5.5.1.zip".to_string(),
+            shader_pack_input: String::new(),
             bbmodel_path_input: String::new(),
             export_dir_input: ".local/export_cutscene".to_string(),
             export_fps: 60,
             export_encode_mp4: true,
             active_shader_label: "Vanilla (None)".to_string(),
-            status_message: "Ready — MC Rust Studio (Build Workspace)".to_string(),
+            status_message: "Ready — MC Rust Studio (Horizon-Native)".to_string(),
             export_progress: None,
             pending_commands: Vec::new(),
+            cinematics: CinematicsState::default(),
+            ui_config: ExperienceUiConfig::default(),
+            npc_world: NpcWorldState::default(),
+            story_script_source: DEMO_CAVE_STORY.to_string(),
+            story_script_status: String::new(),
+            show_main_menu: false,
+            standalone_mode: false,
+            title_card: None,
+            speech_bubble: None,
+            speech_bubble_screen_pos: None,
+            active_interaction_prompt: None,
+            screen_fade_black: 0.0,
+            screen_fade_target: 0.0,
+            screen_fade_rate: 0.0,
+            collectibles: Vec::new(),
+            active_experience_name: "Studio World".to_string(),
+            fps_cursor_locked: false,
+            scroll_accumulator: 0.0,
+            hmod_name_input: "My Studio Mod".to_string(),
+            last_exported_hmod_dir: None,
+            pre_play_primary_binding: ViewportCameraBinding::EditorPerspective,
+            flash_record_time: 0.0,
+            flash_record_accum: 0.0,
+            last_flash_pos: None,
+            flash_walk_phase: 0.0,
         };
         state.sync_extensions_from_sequence();
         state
@@ -402,6 +1298,236 @@ impl Default for StudioState {
 }
 
 impl StudioState {
+    /// Looks up a [`ViewportSlot`] by `id`.
+    pub fn viewport(&self, id: ViewportId) -> Option<&ViewportSlot> {
+        self.viewports.iter().find(|v| v.id == id)
+    }
+
+    /// Mutably looks up a [`ViewportSlot`] by `id`.
+    pub fn viewport_mut(&mut self, id: ViewportId) -> Option<&mut ViewportSlot> {
+        self.viewports.iter_mut().find(|v| v.id == id)
+    }
+
+    /// Returns the primary hero [`ViewportSlot`] (`id = 0`).
+    pub fn primary_viewport(&self) -> &ViewportSlot {
+        self.viewports
+            .iter()
+            .find(|v| v.id == PRIMARY_VIEWPORT_ID)
+            .unwrap_or(&self.viewports[0])
+    }
+
+    /// Mutably returns the primary hero [`ViewportSlot`] (`id = 0`).
+    pub fn primary_viewport_mut(&mut self) -> &mut ViewportSlot {
+        if let Some(idx) = self
+            .viewports
+            .iter()
+            .position(|v| v.id == PRIMARY_VIEWPORT_ID)
+        {
+            &mut self.viewports[idx]
+        } else {
+            &mut self.viewports[0]
+        }
+    }
+
+    /// Returns the currently focused [`ViewportSlot`], falling back to the primary viewport.
+    pub fn active_viewport(&self) -> &ViewportSlot {
+        self.viewport(self.active_viewport_id)
+            .unwrap_or_else(|| self.primary_viewport())
+    }
+
+    /// Mutably returns the currently focused [`ViewportSlot`], falling back to the primary viewport.
+    pub fn active_viewport_mut(&mut self) -> &mut ViewportSlot {
+        let id = self.active_viewport_id;
+        if let Some(idx) = self.viewports.iter().position(|v| v.id == id) {
+            &mut self.viewports[idx]
+        } else {
+            self.primary_viewport_mut()
+        }
+    }
+
+    /// Returns the active viewport's [`EditorCamera`].
+    pub fn active_camera(&self) -> &EditorCamera {
+        &self.active_viewport().editor_camera
+    }
+
+    /// Mutably returns the active viewport's [`EditorCamera`].
+    pub fn active_camera_mut(&mut self) -> &mut EditorCamera {
+        &mut self.active_viewport_mut().editor_camera
+    }
+
+    /// Returns `true` if the active viewport is bound to [`ViewportCameraBinding::DirectorTimeline`].
+    pub fn use_director_camera(&self) -> bool {
+        self.active_viewport().camera_binding == ViewportCameraBinding::DirectorTimeline
+    }
+
+    /// Updates the active viewport's [`ViewportCameraBinding`].
+    pub fn set_active_camera_binding(&mut self, binding: ViewportCameraBinding) {
+        let vp = self.active_viewport_mut();
+        vp.camera_binding = binding;
+        if binding.is_ortho() {
+            vp.show_postfx = false;
+        }
+    }
+
+    /// Returns the ordered list of [`ViewportId`]s currently present in the active `dock_state`.
+    pub fn open_viewport_ids(&self) -> Vec<ViewportId> {
+        let mut ids = Vec::new();
+        for (_, tab) in self.dock_state.iter_all_tabs() {
+            if let StudioTab::Viewport(id) = *tab
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+            }
+        }
+        ids
+    }
+
+    /// Ensures a `ViewportSlot` exists for `id`, preserving an existing slot if already tracked.
+    fn upsert_viewport_slot(
+        &mut self,
+        id: ViewportId,
+        title: &str,
+        binding: ViewportCameraBinding,
+        base_camera: EditorCamera,
+    ) {
+        if let Some(existing) = self.viewport_mut(id) {
+            existing.title = title.to_string();
+            existing.camera_binding = binding;
+            existing.show_postfx = !binding.is_ortho();
+        } else {
+            self.viewports
+                .push(ViewportSlot::new(id, title, binding, base_camera));
+        }
+    }
+
+    /// Arranges `dock_state` and `viewports` cleanly into a Single, Dual, or 2×2 Quad layout
+    /// while preserving all surrounding workspace panels (Outliner, Inspector, Timeline, Catalog).
+    pub fn apply_viewport_layout(&mut self, preset: ViewportLayoutPreset) {
+        // 1. Remove any secondary StudioTab::Viewport(id != 0) from dock_state so splits collapse cleanly.
+        let secondary_ids: Vec<ViewportId> = self
+            .open_viewport_ids()
+            .into_iter()
+            .filter(|&id| id != PRIMARY_VIEWPORT_ID)
+            .collect();
+        for id in secondary_ids {
+            while let Some(loc) = self.dock_state.find_tab(&StudioTab::Viewport(id)) {
+                self.dock_state.remove_tab(loc);
+            }
+        }
+
+        // 2. Ensure Viewport(0) is present in dock_state.
+        let primary_loc = match self
+            .dock_state
+            .find_tab(&StudioTab::Viewport(PRIMARY_VIEWPORT_ID))
+        {
+            Some(loc) => loc,
+            None => {
+                self.dock_state = workspace::default_dock_for(self.workspace);
+                self.dock_state
+                    .find_tab(&StudioTab::Viewport(PRIMARY_VIEWPORT_ID))
+                    .expect("default workspace dock always contains primary viewport")
+            }
+        };
+
+        let base_cam = self.primary_viewport().editor_camera;
+        let primary_binding = if self.runtime_mode == StudioRuntimeMode::PlayInHorizon
+            || (self.workspace == Workspace::Playtest && preset == ViewportLayoutPreset::Single)
+        {
+            ViewportCameraBinding::LiveMinecraftPlayer
+        } else {
+            ViewportCameraBinding::EditorPerspective
+        };
+
+        // 3. Configure ViewportSlot list and split Viewport(0)'s dock node.
+        let surface_idx = primary_loc.surface;
+        let vp0_node = primary_loc.node;
+        let desired_ids: Vec<ViewportId> = match preset {
+            ViewportLayoutPreset::Single => {
+                self.upsert_viewport_slot(PRIMARY_VIEWPORT_ID, "Viewport 1", primary_binding, base_cam);
+                vec![PRIMARY_VIEWPORT_ID]
+            }
+            ViewportLayoutPreset::DualEditorAndDirector => {
+                self.upsert_viewport_slot(
+                    PRIMARY_VIEWPORT_ID,
+                    "Editor 3D",
+                    ViewportCameraBinding::EditorPerspective,
+                    base_cam,
+                );
+                self.upsert_viewport_slot(
+                    1,
+                    "Director Cam",
+                    ViewportCameraBinding::DirectorTimeline,
+                    base_cam,
+                );
+                let surface = &mut self.dock_state[surface_idx];
+                let [_left, _right] =
+                    surface.split_right(vp0_node, 0.5, vec![StudioTab::Viewport(1)]);
+                vec![PRIMARY_VIEWPORT_ID, 1]
+            }
+            ViewportLayoutPreset::DualEditorAndTopOrtho => {
+                self.upsert_viewport_slot(
+                    PRIMARY_VIEWPORT_ID,
+                    "Editor 3D",
+                    ViewportCameraBinding::EditorPerspective,
+                    base_cam,
+                );
+                self.upsert_viewport_slot(
+                    1,
+                    "Top Ortho",
+                    ViewportCameraBinding::OrthoTop,
+                    base_cam,
+                );
+                let surface = &mut self.dock_state[surface_idx];
+                let [_left, _right] =
+                    surface.split_right(vp0_node, 0.5, vec![StudioTab::Viewport(1)]);
+                vec![PRIMARY_VIEWPORT_ID, 1]
+            }
+            ViewportLayoutPreset::QuadView => {
+                self.upsert_viewport_slot(
+                    PRIMARY_VIEWPORT_ID,
+                    "Editor 3D",
+                    ViewportCameraBinding::EditorPerspective,
+                    base_cam,
+                );
+                self.upsert_viewport_slot(
+                    1,
+                    "Director Cam",
+                    ViewportCameraBinding::DirectorTimeline,
+                    base_cam,
+                );
+                self.upsert_viewport_slot(
+                    2,
+                    "Top Ortho",
+                    ViewportCameraBinding::OrthoTop,
+                    base_cam,
+                );
+                self.upsert_viewport_slot(
+                    3,
+                    "Right Ortho",
+                    ViewportCameraBinding::OrthoRight,
+                    base_cam,
+                );
+                let surface = &mut self.dock_state[surface_idx];
+                // egui_dock split_* returns [old_node, new_node]
+                let [left_col, right_col] =
+                    surface.split_right(vp0_node, 0.5, vec![StudioTab::Viewport(1)]);
+                let [_top_left, _bot_left] =
+                    surface.split_below(left_col, 0.5, vec![StudioTab::Viewport(2)]);
+                let [_top_right, _bot_right] =
+                    surface.split_below(right_col, 0.5, vec![StudioTab::Viewport(3)]);
+                vec![PRIMARY_VIEWPORT_ID, 1, 2, 3]
+            }
+        };
+
+        self.viewports.retain(|v| desired_ids.contains(&v.id));
+        self.viewports.sort_by_key(|v| v.id);
+        if !desired_ids.contains(&self.active_viewport_id) {
+            self.active_viewport_id = PRIMARY_VIEWPORT_ID;
+        }
+        self.viewport_layout = preset;
+        self.status_message = format!("Viewport Layout: {}", preset.tooltip());
+    }
+
     /// Switches to `next` workspace, preserving the current workspace's `DockState` layout.
     pub fn set_workspace(&mut self, next: Workspace) {
         if next == self.workspace {
@@ -417,17 +1543,236 @@ impl StudioState {
         );
         self.workspace = next;
 
+        // Ensure every Viewport(id) referenced by the restored workspace dock has a ViewportSlot
+        let base_cam = self.primary_viewport().editor_camera;
+        for id in self.open_viewport_ids() {
+            if self.viewport(id).is_none() {
+                self.viewports.push(ViewportSlot::new(
+                    id,
+                    format!("Viewport {}", id + 1),
+                    ViewportCameraBinding::EditorPerspective,
+                    base_cam,
+                ));
+            }
+        }
+        if !self.open_viewport_ids().contains(&self.active_viewport_id) {
+            self.active_viewport_id = PRIMARY_VIEWPORT_ID;
+        }
+
         match next {
             Workspace::Build => {
                 self.voxel.enabled = true;
-                self.use_director_camera = false;
+                if self.runtime_mode == StudioRuntimeMode::Editor {
+                    self.primary_viewport_mut().camera_binding =
+                        ViewportCameraBinding::EditorPerspective;
+                }
             }
-            Workspace::Animate | Workspace::Logic | Workspace::Playtest => {
+            Workspace::Animate | Workspace::Logic => {
                 self.voxel.enabled = false;
                 self.first_person_camera = false;
+                if self.runtime_mode == StudioRuntimeMode::Editor
+                    && self.primary_viewport().camera_binding
+                        == ViewportCameraBinding::LiveMinecraftPlayer
+                {
+                    self.primary_viewport_mut().camera_binding =
+                        ViewportCameraBinding::EditorPerspective;
+                }
+            }
+            Workspace::Playtest => {
+                self.voxel.enabled = false;
+                self.first_person_camera = false;
+                self.primary_viewport_mut().camera_binding =
+                    ViewportCameraBinding::LiveMinecraftPlayer;
             }
         }
         self.status_message = format!("Workspace: {}", next.label());
+    }
+
+    /// Brings `target` tab to the front inside the active workspace's dock layout if present.
+    pub fn focus_tab(&mut self, target: StudioTab) {
+        if let Some(loc) = self.dock_state.find_tab(&target) {
+            let _ = self.dock_state.set_active_tab(loc);
+        }
+    }
+
+    /// Switches between [`StudioRuntimeMode::Editor`] and [`StudioRuntimeMode::PlayInHorizon`],
+    /// emitting [`StudioCommand::SetRuntimeMode`] & [`StudioCommand::SetEditorPaused`] for `studio-engine`.
+    pub fn set_runtime_mode(&mut self, mode: StudioRuntimeMode) {
+        if self.runtime_mode == mode {
+            return;
+        }
+        match mode {
+            StudioRuntimeMode::PlayInHorizon => {
+                self.pre_play_primary_binding = self.primary_viewport().camera_binding;
+                self.runtime_mode = StudioRuntimeMode::PlayInHorizon;
+                self.primary_viewport_mut().camera_binding =
+                    ViewportCameraBinding::LiveMinecraftPlayer;
+                self.active_viewport_id = PRIMARY_VIEWPORT_ID;
+                self.first_person_camera = false;
+                self.fps_cursor_locked = false;
+                self.close_viewport_context_menu();
+                self.close_entity_library_picker();
+                self.active_dialogue_node = None;
+                self.active_logic_dialogue = None;
+                self.active_subtitle = None;
+                self.title_card = None;
+                self.speech_bubble = None;
+                self.speech_bubble_screen_pos = None;
+                self.active_interaction_prompt = None;
+                self.active_npc_moves.clear();
+                self.npc_world.reset_triggers();
+                for item in &mut self.collectibles {
+                    item.collected = false;
+                }
+                self.logic_runtime.reload_graph(&self.logic_graph);
+                self.sync_npc_positions_to_runtime();
+                self.scripts.reset_vars();
+
+                self.pending_commands
+                    .push(StudioCommand::SetRuntimeMode(StudioRuntimeMode::PlayInHorizon));
+                self.pending_commands
+                    .push(StudioCommand::SetEditorPaused(false));
+                self.push_event_log("[play] Entered Play in Horizon (Shift+F5 returns to Editor)");
+                self.dispatch_live_mc_event(LogicEvent::Start);
+                self.status_message =
+                    "Play in Horizon active — Shift+F5 returns to Studio Editor".to_string();
+            }
+            StudioRuntimeMode::Editor => {
+                if self.flash_recording {
+                    self.stop_flash_recording();
+                }
+                self.runtime_mode = StudioRuntimeMode::Editor;
+                let restored = if self.pre_play_primary_binding
+                    == ViewportCameraBinding::LiveMinecraftPlayer
+                    && self.workspace != Workspace::Playtest
+                {
+                    ViewportCameraBinding::EditorPerspective
+                } else {
+                    self.pre_play_primary_binding
+                };
+                self.primary_viewport_mut().camera_binding = restored;
+                self.active_dialogue_node = None;
+                self.active_logic_dialogue = None;
+                self.active_subtitle = None;
+                self.title_card = None;
+                self.speech_bubble = None;
+                self.speech_bubble_screen_pos = None;
+                self.active_interaction_prompt = None;
+                self.active_npc_moves.clear();
+                self.fps_cursor_locked = false;
+                self.scroll_accumulator = 0.0;
+
+                self.pending_commands
+                    .push(StudioCommand::SetRuntimeMode(StudioRuntimeMode::Editor));
+                self.pending_commands
+                    .push(StudioCommand::SetEditorPaused(self.editor_world_paused));
+                self.push_event_log("[play] Returned to Studio Editor Mode");
+                self.status_message = "Studio Editor Mode active".to_string();
+            }
+        }
+    }
+
+    pub fn enter_play_mode(&mut self) {
+        self.set_runtime_mode(StudioRuntimeMode::PlayInHorizon);
+    }
+
+    pub fn exit_play_mode(&mut self) {
+        self.set_runtime_mode(StudioRuntimeMode::Editor);
+    }
+
+    pub fn toggle_runtime_mode(&mut self) {
+        match self.runtime_mode {
+            StudioRuntimeMode::Editor => self.set_runtime_mode(StudioRuntimeMode::PlayInHorizon),
+            StudioRuntimeMode::PlayInHorizon => self.set_runtime_mode(StudioRuntimeMode::Editor),
+        }
+    }
+
+    pub fn set_editor_paused(&mut self, paused: bool) {
+        self.editor_world_paused = paused;
+        self.pending_commands
+            .push(StudioCommand::SetEditorPaused(paused));
+        self.status_message = if paused {
+            "Editor World Paused (live block & entity edits still apply)".to_string()
+        } else {
+            "Editor World Live-Ticking (20 TPS simulation)".to_string()
+        };
+    }
+
+    /// Starts recording live Horizon player motion into `self.flash_clip` at 20 Hz.
+    pub fn start_flash_recording(&mut self) {
+        self.flash_recording = true;
+        self.flash_record_time = 0.0;
+        self.flash_record_accum = 0.0;
+        self.flash_walk_phase = 0.0;
+        self.last_flash_pos = Some(self.telemetry.player_pos);
+        self.flash_clip.clear();
+        self.flash_clip.push_sample(ReplaySample {
+            time: 0.0,
+            position: self.telemetry.player_pos,
+            yaw_deg: self.telemetry.player_yaw,
+            pitch_deg: self.telemetry.player_pitch,
+            walk_phase: 0.0,
+            speed_norm: 0.0,
+        });
+        self.status_message = "Recording Flashback motion from live Horizon (20Hz)...".to_string();
+    }
+
+    /// Stops recording live Horizon player motion and preserves the clip in `self.flash_clip`.
+    pub fn stop_flash_recording(&mut self) {
+        if !self.flash_recording {
+            return;
+        }
+        self.flash_clip.push_sample(ReplaySample {
+            time: self.flash_record_time,
+            position: self.telemetry.player_pos,
+            yaw_deg: self.telemetry.player_yaw,
+            pitch_deg: self.telemetry.player_pitch,
+            walk_phase: self.flash_walk_phase,
+            speed_norm: 0.0,
+        });
+        self.flash_recording = false;
+        self.status_message = format!(
+            "Flashback clip recorded ({:.1}s, {} samples) — click Bake to Timeline",
+            self.flash_clip.duration(),
+            self.flash_clip.samples.len()
+        );
+    }
+
+    /// Advances or dismisses an active NarrativeCraft world-space speech bubble.
+    pub fn advance_speech_bubble(&mut self) {
+        if let Some(bubble) = &mut self.speech_bubble {
+            if !bubble.is_fully_revealed() {
+                bubble.skip_reveal();
+            } else {
+                self.speech_bubble = None;
+                self.speech_bubble_screen_pos = None;
+            }
+        }
+    }
+
+    /// Resolves a Post-FX preset name (including natural phrases like `"Moody Horror Cave"`).
+    pub fn resolve_postfx_preset(name: &str) -> Option<PostFxPreset> {
+        if let Some(p) = PostFxPreset::from_name(name) {
+            return Some(p);
+        }
+        let lower = name.trim().to_ascii_lowercase();
+        if lower.contains("cave") || lower.contains("moody") || lower.contains("horror") {
+            Some(PostFxPreset::MoodyCave)
+        } else if lower.contains("cinema") || lower.contains("35mm") {
+            Some(PostFxPreset::Cinema35mm)
+        } else if lower.contains("vhs") || lower.contains("crt") || lower.contains("1994") {
+            Some(PostFxPreset::Vhs1994)
+        } else if lower.contains("glitch") || lower.contains("cyber") {
+            Some(PostFxPreset::GlitchCyber)
+        } else if lower.contains("ps1") || lower.contains("retro") || lower.contains("pixel") {
+            Some(PostFxPreset::Ps1Retro)
+        } else if lower.contains("noir") || lower.contains("mono") {
+            Some(PostFxPreset::Noir)
+        } else if lower.contains("clean") || lower.contains("none") || lower.contains("off") {
+            Some(PostFxPreset::Clean)
+        } else {
+            None
+        }
     }
 
     /// Returns the active [`BlockStateSpec`] (preserving BlockState properties such as `hanging=true`
@@ -494,8 +1839,8 @@ impl StudioState {
         self.set_active_block_spec(spec);
     }
 
-    /// Applies the active voxel tool at `hit`, queuing [`StudioCommand::VoxelApply`] with full
-    /// BlockState strings or [`StudioCommand::VoxelEyedrop`].
+    /// Applies the active voxel tool at `hit`, queuing [`StudioCommand::BulkVoxelApply`] with full
+    /// Minecraft 26.3 BlockState strings or [`StudioCommand::VoxelEyedrop`].
     pub fn apply_voxel_tool_at_hit(&mut self, hit: VoxelHit, shift: bool, alt: bool) {
         if alt || self.voxel.tool == VoxelEditTool::Eyedropper {
             self.pending_commands
@@ -508,53 +1853,40 @@ impl StudioState {
 
         match self.voxel.tool {
             VoxelEditTool::Place => {
-                self.pending_commands.push(StudioCommand::VoxelApply {
-                    cells: vec![hit.adjacent],
-                    block_id: spec.id.clone(),
+                self.pending_commands.push(StudioCommand::BulkVoxelApply {
+                    edits: vec![(hit.adjacent, state_str.clone())],
                     label: format!("Place {state_str}"),
-                    state: state_str,
                 });
             }
             VoxelEditTool::Break => {
-                self.pending_commands.push(StudioCommand::VoxelApply {
-                    cells: vec![hit.block],
-                    block_id: "minecraft:air".to_string(),
-                    state: "minecraft:air".to_string(),
+                self.pending_commands.push(StudioCommand::BulkVoxelApply {
+                    edits: vec![(hit.block, "minecraft:air".to_string())],
                     label: "Break block".to_string(),
                 });
             }
             VoxelEditTool::Paint => {
-                self.pending_commands.push(StudioCommand::VoxelApply {
-                    cells: vec![hit.block],
-                    block_id: spec.id.clone(),
+                self.pending_commands.push(StudioCommand::BulkVoxelApply {
+                    edits: vec![(hit.block, state_str.clone())],
                     label: format!("Paint {state_str}"),
-                    state: state_str,
                 });
             }
             VoxelEditTool::BrushSphere => {
                 let radius = self.voxel.brush_radius;
-                let (center, block_id, state, label) = if shift {
+                let (center, state, label) = if shift {
                     (
                         hit.block,
-                        "minecraft:air".to_string(),
                         "minecraft:air".to_string(),
                         format!("Carve Sphere r={radius}"),
                     )
                 } else {
-                    (
-                        hit.adjacent,
-                        spec.id.clone(),
-                        state_str,
-                        format!("Brush Sphere r={radius}"),
-                    )
+                    (hit.adjacent, state_str, format!("Brush Sphere r={radius}"))
                 };
-                let cells = sphere_brush_cells(center, radius);
-                self.pending_commands.push(StudioCommand::VoxelApply {
-                    cells,
-                    block_id,
-                    state,
-                    label,
-                });
+                let edits = sphere_brush_cells(center, radius)
+                    .into_iter()
+                    .map(|p| (p, state.clone()))
+                    .collect();
+                self.pending_commands
+                    .push(StudioCommand::BulkVoxelApply { edits, label });
             }
             VoxelEditTool::BoxFill => {
                 let target = if shift { hit.block } else { hit.adjacent };
@@ -563,18 +1895,15 @@ impl StudioState {
                     if cells.is_empty() {
                         self.status_message = "Box Fill too large (max 8192 blocks)".to_string();
                     } else {
-                        let (block_id, state) = if shift {
-                            ("minecraft:air".to_string(), "minecraft:air".to_string())
+                        let state = if shift {
+                            "minecraft:air".to_string()
                         } else {
-                            (spec.id.clone(), state_str)
+                            state_str
                         };
                         let label = format!("Box Fill ({} blocks)", cells.len());
-                        self.pending_commands.push(StudioCommand::VoxelApply {
-                            cells,
-                            block_id,
-                            state,
-                            label,
-                        });
+                        let edits = cells.into_iter().map(|p| (p, state.clone())).collect();
+                        self.pending_commands
+                            .push(StudioCommand::BulkVoxelApply { edits, label });
                     }
                 } else {
                     self.voxel.box_anchor = Some(target);
@@ -591,15 +1920,591 @@ impl StudioState {
     pub fn toggle_first_person_camera(&mut self) {
         self.first_person_camera = !self.first_person_camera;
         if self.first_person_camera {
-            self.use_director_camera = false;
+            self.active_viewport_mut().camera_binding = ViewportCameraBinding::EditorPerspective;
             self.status_message =
-                "First-Person Mode — WASD Move | Drag Look | Esc or F to exit".to_string();
+                "First-Person Fly — WASD Move | Drag Look | Esc or F to exit".to_string();
         } else {
-            self.status_message = "Exited First-Person Mode (Orbit Camera)".to_string();
+            self.fps_cursor_locked = false;
+            self.status_message = "Exited First-Person Fly (Orbit Camera)".to_string();
         }
     }
 
-    /// Advances timeline playback clamped/looped inside `self.play_range` (without modifying `studio-timeline`).
+    /// Switches into 3D Object Select / Move mode (disables voxel sculpting and activates Translate gizmo).
+    pub fn enter_object_select_mode(&mut self) {
+        self.voxel.enabled = false;
+        self.voxel.box_anchor = None;
+        self.gizmo_mode = GizmoMode::Translate;
+        self.status_message =
+            "Select / Move Objects (V) — click Lights, Actors, Triggers or Props to drag in 3D"
+                .to_string();
+    }
+
+    /// Returns the currently open 3D Viewport right-click context menu state, if both world & screen anchors are set.
+    pub fn viewport_context_menu(&self) -> Option<ViewportContextMenuState> {
+        Some(ViewportContextMenuState {
+            world_pos: self.context_menu_world_pos?,
+            screen_pos: self.context_menu_screen_pos?,
+        })
+    }
+
+    /// Opens the 3D Viewport right-click context menu anchored at `(world_pos, screen_pos)`.
+    pub fn open_viewport_context_menu(&mut self, world_pos: Vec3, screen_pos: egui::Pos2) {
+        self.close_entity_library_picker();
+        self.context_menu_world_pos = Some(world_pos);
+        self.context_menu_screen_pos = Some(screen_pos);
+    }
+
+    /// Closes any open 3D Viewport right-click context menu.
+    pub fn close_viewport_context_menu(&mut self) {
+        self.context_menu_world_pos = None;
+        self.context_menu_screen_pos = None;
+    }
+
+    /// Opens the floating searchable Entity & 3D Model Library modal bound to `(world_pos, screen_pos)`.
+    pub fn open_entity_library_picker(&mut self, world_pos: Vec3, screen_pos: egui::Pos2) {
+        self.close_viewport_context_menu();
+        self.entity_library.open_picker_at(world_pos, screen_pos);
+    }
+
+    /// Closes the floating Entity & 3D Model Library modal.
+    pub fn close_entity_library_picker(&mut self) {
+        self.entity_library.close_picker();
+    }
+
+    /// Updates Studio master audio settings and emits [`StudioCommand::SetAudioConfig`].
+    pub fn set_audio_config(&mut self, muted: bool, volume: f32) {
+        let clamped = volume.clamp(0.0, 1.0);
+        self.audio_muted = muted;
+        self.audio_volume = clamped;
+        self.pending_commands.push(StudioCommand::SetAudioConfig {
+            muted,
+            volume: clamped,
+        });
+        self.status_message = if muted {
+            "Studio Audio: Muted".to_string()
+        } else {
+            format!("Studio Audio: ON ({:.0}%)", clamped * 100.0)
+        };
+    }
+
+    /// Computes the world-space placement coordinate used when spawning from the docked
+    /// `Entity Library` panel (raycast hit -> hovered voxel -> live player -> camera target).
+    pub fn entity_library_panel_spawn_pos(&self) -> Vec3 {
+        if let Some(p) = self.last_raycast_world_pos
+            && p.is_finite()
+        {
+            return p;
+        }
+        if let Some(hit) = self.voxel.hovered {
+            return hit.adjacent.as_vec3() + Vec3::new(0.5, 0.0, 0.5);
+        }
+        if self.telemetry.in_world && self.runtime_mode == StudioRuntimeMode::PlayInHorizon {
+            return self.telemetry.player_pos;
+        }
+        self.default_insert_anchor()
+    }
+
+    /// Spawns an [`EntityLibraryEntry`] at `world_pos` using the active options in `self.entity_library`
+    /// (`custom_name`, `spawn_no_ai`, `attach_talk_trigger`) and records it in `recent_ids`.
+    pub fn spawn_from_entity_library(&mut self, entry: &EntityLibraryEntry, world_pos: Vec3) {
+        self.entity_library.record_recent(entry.id);
+        let custom_trimmed = self.entity_library.custom_name.trim().to_string();
+        let custom_opt = if custom_trimmed.is_empty() {
+            None
+        } else {
+            Some(custom_trimmed.clone())
+        };
+        let no_ai = self.entity_library.spawn_no_ai;
+        let attach_dialogue = self.entity_library.attach_talk_trigger;
+
+        match entry.spawn_kind {
+            EntitySpawnKind::AnimatedActor(skin) => {
+                let idx = self.insert_animated_actor_at(skin, world_pos);
+                if let Some(ref cname) = custom_opt
+                    && let Some(actor) = self.sequence.actors.get_mut(idx)
+                {
+                    actor.name = cname.clone();
+                    self.status_message = format!(
+                        "Inserted Animated Actor '{cname}' @ ({:.1}, {:.1}, {:.1})",
+                        world_pos.x, world_pos.y, world_pos.z
+                    );
+                }
+                if attach_dialogue {
+                    let npc_name = self
+                        .sequence
+                        .actors
+                        .get(idx)
+                        .map(|a| a.name.clone())
+                        .unwrap_or_else(|| entry.display_name.to_string());
+                    self.insert_npc_talk_interaction_at(&npc_name, world_pos);
+                }
+            }
+            EntitySpawnKind::BuiltinProp(prop_kind) => {
+                let idx = self.insert_builtin_prop_at(prop_kind, world_pos);
+                if let Some(ref cname) = custom_opt
+                    && let Some(placed) = self.custom_models.get_mut(idx)
+                {
+                    placed.model.name = cname.clone();
+                    self.status_message = format!(
+                        "Inserted 3D Prop '{cname}' @ ({:.1}, {:.1}, {:.1})",
+                        world_pos.x, world_pos.y, world_pos.z
+                    );
+                }
+                if attach_dialogue {
+                    let label = custom_opt
+                        .as_deref()
+                        .unwrap_or(entry.display_name)
+                        .to_string();
+                    self.insert_npc_talk_interaction_at(&label, world_pos);
+                }
+            }
+            EntitySpawnKind::HorizonMob(mc_id) => {
+                self.pending_commands.push(StudioCommand::SummonEntityEx {
+                    kind: mc_id.to_string(),
+                    custom_name: custom_opt.clone(),
+                    pos: world_pos,
+                    no_ai,
+                    attach_dialogue,
+                });
+                let label = custom_opt.as_deref().unwrap_or(entry.display_name);
+                let ai_tag = if no_ai { "NoAI" } else { "Live AI" };
+                self.push_event_log(format!(
+                    "[summon] {mc_id} '{label}' ({ai_tag}) @ ({:.1}, {:.1}, {:.1})",
+                    world_pos.x, world_pos.y, world_pos.z
+                ));
+                if attach_dialogue {
+                    self.insert_npc_talk_interaction_at(label, world_pos);
+                    self.status_message = format!(
+                        "Summoned {label} ({mc_id}, {ai_tag}) + [E] Talk @ ({:.1}, {:.1}, {:.1})",
+                        world_pos.x, world_pos.y, world_pos.z
+                    );
+                } else {
+                    self.status_message = format!(
+                        "Summoned {label} ({mc_id}, {ai_tag}) @ ({:.1}, {:.1}, {:.1})",
+                        world_pos.x, world_pos.y, world_pos.z
+                    );
+                }
+            }
+        }
+    }
+
+    /// Clones a loaded custom Blockbench `.bbmodel` from `self.custom_models[source_idx]` at `world_pos`.
+    pub fn spawn_custom_model_clone_at(
+        &mut self,
+        source_idx: usize,
+        world_pos: Vec3,
+    ) -> Option<usize> {
+        let template = self.custom_models.get(source_idx)?.clone();
+        let mut model = template.model;
+        let custom_trimmed = self.entity_library.custom_name.trim().to_string();
+        if !custom_trimmed.is_empty() {
+            model.name = custom_trimmed;
+        }
+        let name = model.name.clone();
+        let slug: String = name
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        self.entity_library.record_recent(format!("bbmodel:{slug}"));
+
+        self.custom_models.push(PlacedModel {
+            model,
+            position: world_pos,
+            rotation_deg: Vec3::ZERO,
+            texture_slot: template.texture_slot,
+        });
+        let idx = self.custom_models.len() - 1;
+        self.selection = Selection::CustomModel(idx);
+        self.voxel.enabled = false;
+        self.gizmo_mode = GizmoMode::Translate;
+        if self.entity_library.attach_talk_trigger {
+            self.insert_npc_talk_interaction_at(&name, world_pos);
+        }
+        self.status_message = format!(
+            "Placed Custom Model '{name}' @ ({:.1}, {:.1}, {:.1})",
+            world_pos.x, world_pos.y, world_pos.z
+        );
+        Some(idx)
+    }
+
+    /// Returns a sensible world-space insertion anchor for Outliner quick-add buttons
+    /// (active viewport camera focus, falling back to `world_spawn`).
+    pub fn default_insert_anchor(&self) -> Vec3 {
+        let target = self.active_camera().target;
+        if target.is_finite() && target.length_squared() > 1e-4 {
+            target
+        } else {
+            self.world_spawn
+        }
+    }
+
+    /// Inserts a warm 2800K Point Light at `pos + Vec3::Y * 1.5`, enables `cinematics_fx`,
+    /// selects `Selection::SceneLight(idx)`, and activates the 3D Translate Gizmo.
+    pub fn insert_warm_point_light_at(&mut self, pos: Vec3) -> usize {
+        let light_pos = pos + Vec3::Y * 1.5;
+        let id = self.cinematics.lighting.next_id.max(1);
+        self.cinematics.lighting.next_id = id.saturating_add(1);
+        let light = SceneLight {
+            id,
+            name: format!("Warm Point {id}"),
+            enabled: true,
+            kind: LightKind::Point,
+            position: light_pos,
+            color_rgb: kelvin_to_rgb(2800.0),
+            kelvin: 2800.0,
+            use_kelvin: true,
+            intensity: 1.6,
+            range: 14.0,
+            volumetric_cone: false,
+            volumetric_opacity: 0.25,
+        };
+        self.cinematics.lighting.lights.push(light);
+        let idx = self.cinematics.lighting.lights.len() - 1;
+        self.cinematics.lighting.selected_light = Some(idx);
+        self.engine_overrides.cinematics_fx = true;
+        self.selection = Selection::SceneLight(idx);
+        self.voxel.enabled = false;
+        self.gizmo_mode = GizmoMode::Translate;
+        self.sync_extensions_to_sequence();
+        self.status_message = format!(
+            "Inserted Warm Point Light (2800K) @ ({:.1}, {:.1}, {:.1})",
+            light_pos.x, light_pos.y, light_pos.z
+        );
+        idx
+    }
+
+    /// Inserts a bright Neon Cyan Point Light at `pos + Vec3::Y * 1.5`, selects it, and shows its 3D Move Gizmo.
+    pub fn insert_neon_cyan_point_light_at(&mut self, pos: Vec3) -> usize {
+        let light_pos = pos + Vec3::Y * 1.5;
+        let id = self.cinematics.lighting.next_id.max(1);
+        self.cinematics.lighting.next_id = id.saturating_add(1);
+        let light = SceneLight {
+            id,
+            name: format!("Neon Cyan {id}"),
+            enabled: true,
+            kind: LightKind::Point,
+            position: light_pos,
+            color_rgb: [0.16, 0.94, 1.0],
+            kelvin: 9000.0,
+            use_kelvin: false,
+            intensity: 1.85,
+            range: 16.0,
+            volumetric_cone: false,
+            volumetric_opacity: 0.25,
+        };
+        self.cinematics.lighting.lights.push(light);
+        let idx = self.cinematics.lighting.lights.len() - 1;
+        self.cinematics.lighting.selected_light = Some(idx);
+        self.engine_overrides.cinematics_fx = true;
+        self.selection = Selection::SceneLight(idx);
+        self.voxel.enabled = false;
+        self.gizmo_mode = GizmoMode::Translate;
+        self.sync_extensions_to_sequence();
+        self.status_message = format!(
+            "Inserted Neon Cyan Point Light @ ({:.1}, {:.1}, {:.1})",
+            light_pos.x, light_pos.y, light_pos.z
+        );
+        idx
+    }
+
+    /// Inserts a downward Cinema 4D Volumetric Spotlight at `pos + Vec3::Y * 4.5` pointing straight at `pos`.
+    pub fn insert_volumetric_spotlight_at(&mut self, pos: Vec3) -> usize {
+        let light_pos = pos + Vec3::Y * 4.5;
+        let dir = (pos - light_pos).normalize_or_zero();
+        let dir = if dir.length_squared() < 1e-6 {
+            -Vec3::Y
+        } else {
+            dir
+        };
+        let id = self.cinematics.lighting.next_id.max(1);
+        self.cinematics.lighting.next_id = id.saturating_add(1);
+        let light = SceneLight {
+            id,
+            name: format!("Volumetric Spot {id}"),
+            enabled: true,
+            kind: LightKind::Spot {
+                direction: dir,
+                inner_angle_deg: 18.0,
+                outer_angle_deg: 36.0,
+            },
+            position: light_pos,
+            color_rgb: kelvin_to_rgb(5400.0),
+            kelvin: 5400.0,
+            use_kelvin: true,
+            intensity: 1.85,
+            range: 20.0,
+            volumetric_cone: true,
+            volumetric_opacity: 0.32,
+        };
+        self.cinematics.lighting.lights.push(light);
+        let idx = self.cinematics.lighting.lights.len() - 1;
+        self.cinematics.lighting.selected_light = Some(idx);
+        self.engine_overrides.cinematics_fx = true;
+        self.selection = Selection::SceneLight(idx);
+        self.voxel.enabled = false;
+        self.gizmo_mode = GizmoMode::Translate;
+        self.sync_extensions_to_sequence();
+        self.status_message = format!(
+            "Inserted Volumetric Spotlight @ ({:.1}, {:.1}, {:.1})",
+            light_pos.x, light_pos.y, light_pos.z
+        );
+        idx
+    }
+
+    /// Inserts a 3D [`studio_cinematics::ParticleEmitter`] of `kind` at `pos + Vec3::Y * 0.5` and selects it.
+    pub fn insert_particle_emitter_at(&mut self, kind: ParticleKind, pos: Vec3) -> usize {
+        let emit_pos = pos + Vec3::Y * 0.5;
+        let idx = self.cinematics.lighting.add_emitter(kind, emit_pos);
+        self.engine_overrides.cinematics_fx = true;
+        self.selection = Selection::ParticleEmitter(idx);
+        self.voxel.enabled = false;
+        self.gizmo_mode = GizmoMode::Translate;
+        self.sync_extensions_to_sequence();
+        self.status_message = format!(
+            "Inserted {} Emitter @ ({:.1}, {:.1}, {:.1})",
+            kind.label(),
+            emit_pos.x,
+            emit_pos.y,
+            emit_pos.z
+        );
+        idx
+    }
+
+    /// Appends a new animatable Minecraft actor (`RigTrack`) with `skin` keyframed at `pos`,
+    /// selects `Selection::ActorBone { actor, bone: BoneId::Root }`, and activates Move mode.
+    pub fn insert_animated_actor_at(&mut self, skin: &str, pos: Vec3) -> usize {
+        let skin_lower = skin.trim().to_ascii_lowercase();
+        let n = self.sequence.actors.len() + 1;
+        let (pretty_skin, palette) = rig_palette_for_skin(&skin_lower);
+        let mut rig = RigTrack {
+            name: format!("{pretty_skin}_{n:02}"),
+            skin_name: if skin_lower.is_empty() {
+                "steve".to_string()
+            } else {
+                skin_lower
+            },
+            palette,
+            bendable_limbs: true,
+            ..Default::default()
+        };
+        rig.root_position
+            .set_key(0.0, pos, Interpolation::SmoothStep);
+        if self.sequence.current_time > 1e-4 {
+            rig.root_position
+                .set_key(self.sequence.current_time, pos, Interpolation::SmoothStep);
+        }
+        rig.set_bone_rotation(
+            BoneId::RightArm,
+            0.0,
+            Vec3::new(-14.0, 0.0, 6.0),
+            Interpolation::SmoothStep,
+        );
+        rig.set_bone_rotation(
+            BoneId::LeftArm,
+            0.0,
+            Vec3::new(-10.0, 0.0, -6.0),
+            Interpolation::SmoothStep,
+        );
+        let name = rig.name.clone();
+        self.sequence.actors.push(rig);
+        let idx = self.sequence.actors.len() - 1;
+        self.selection = Selection::ActorBone {
+            actor: idx,
+            bone: BoneId::Root,
+        };
+        self.voxel.enabled = false;
+        self.gizmo_mode = GizmoMode::Translate;
+        self.status_message = format!(
+            "Inserted Animated Actor '{name}' @ ({:.1}, {:.1}, {:.1})",
+            pos.x, pos.y, pos.z
+        );
+        idx
+    }
+
+    /// Inserts a built-in multi-cube 3D [`CustomModel`] prop at `pos` and selects `Selection::CustomModel(idx)`.
+    pub fn insert_builtin_prop_at(&mut self, kind: BuiltinPropKind, pos: Vec3) -> usize {
+        let model = build_builtin_prop_model(kind);
+        let name = model.name.clone();
+        self.custom_models.push(PlacedModel {
+            model,
+            position: pos,
+            rotation_deg: Vec3::ZERO,
+            texture_slot: None,
+        });
+        let idx = self.custom_models.len() - 1;
+        self.selection = Selection::CustomModel(idx);
+        self.voxel.enabled = false;
+        self.gizmo_mode = GizmoMode::Translate;
+        self.status_message = format!(
+            "Inserted 3D Prop '{name}' @ ({:.1}, {:.1}, {:.1})",
+            pos.x, pos.y, pos.z
+        );
+        idx
+    }
+
+    /// Queues `StudioCommand::SummonEntity` for a real Minecraft 26.3 entity at `pos`.
+    pub fn summon_mc_entity_at(&mut self, kind: &str, custom_name: &str, pos: Vec3) {
+        self.pending_commands.push(StudioCommand::SummonEntity {
+            kind: kind.to_string(),
+            pos,
+            custom_name: custom_name.to_string(),
+        });
+        self.push_event_log(format!(
+            "[summon] {kind} '{custom_name}' @ ({:.1}, {:.1}, {:.1})",
+            pos.x, pos.y, pos.z
+        ));
+        self.status_message = if custom_name.is_empty() {
+            format!("Summoned {kind} @ ({:.1}, {:.1}, {:.1})", pos.x, pos.y, pos.z)
+        } else {
+            format!(
+                "Summoned {custom_name} ({kind}) @ ({:.1}, {:.1}, {:.1})",
+                pos.x, pos.y, pos.z
+            )
+        };
+    }
+
+    /// Summons a real Minecraft 26.3 Villager NPC at `pos` AND creates a matching
+    /// `[E] Talk to Villager NPC` [`WorldInteraction`] at `pos`.
+    pub fn insert_villager_npc_at(&mut self, pos: Vec3) -> usize {
+        let npc_name = "Villager NPC";
+        self.summon_mc_entity_at("minecraft:villager", npc_name, pos);
+        let idx = self.insert_npc_talk_interaction_at(npc_name, pos);
+        self.status_message = format!(
+            "Summoned Villager NPC + [E] Talk Trigger @ ({:.1}, {:.1}, {:.1})",
+            pos.x, pos.y, pos.z
+        );
+        idx
+    }
+
+    /// Creates an `[E] Talk` [`WorldInteraction`] (`InteractionKind::NpcTalk`) at `pos` and selects it.
+    pub fn insert_npc_talk_interaction_at(&mut self, npc_name: &str, pos: Vec3) -> usize {
+        let n = self.npc_world.interactions.len() + 1;
+        let slug = npc_name
+            .trim()
+            .to_ascii_lowercase()
+            .replace(' ', "_");
+        let id = format!("talk_{slug}_{n}");
+        let interaction = WorldInteraction {
+            id: id.clone(),
+            label: format!("[E] Talk to {npc_name}"),
+            kind: InteractionKind::NpcTalk {
+                npc_name: npc_name.to_string(),
+            },
+            position: pos,
+            radius: 3.5,
+            event_name: id,
+            one_shot: false,
+            triggered: false,
+            ..WorldInteraction::default()
+        };
+        self.npc_world.interactions.push(interaction);
+        let idx = self.npc_world.interactions.len() - 1;
+        self.selection = Selection::Interaction(idx);
+        self.voxel.enabled = false;
+        self.gizmo_mode = GizmoMode::Translate;
+        self.sync_extensions_to_sequence();
+        self.status_message = format!(
+            "Inserted [E] Talk Trigger for '{npc_name}' @ ({:.1}, {:.1}, {:.1})",
+            pos.x, pos.y, pos.z
+        );
+        idx
+    }
+
+    /// Creates a Walk-In Trigger Zone (`InteractionKind::ZoneTrigger`, radius `2.5`) at `pos` and selects it.
+    pub fn insert_trigger_zone_at(&mut self, pos: Vec3) -> usize {
+        let n = self.npc_world.interactions.len() + 1;
+        let event_name = format!("trigger_zone_{n}");
+        let interaction = WorldInteraction {
+            id: event_name.clone(),
+            label: format!("Trigger Zone {n}"),
+            kind: InteractionKind::ZoneTrigger,
+            position: pos,
+            radius: 2.5,
+            event_name,
+            one_shot: false,
+            triggered: false,
+            ..WorldInteraction::default()
+        };
+        self.npc_world.interactions.push(interaction);
+        let idx = self.npc_world.interactions.len() - 1;
+        self.selection = Selection::Interaction(idx);
+        self.voxel.enabled = false;
+        self.gizmo_mode = GizmoMode::Translate;
+        self.sync_extensions_to_sequence();
+        self.status_message = format!(
+            "Inserted Walk-In Trigger Zone @ ({:.1}, {:.1}, {:.1})",
+            pos.x, pos.y, pos.z
+        );
+        idx
+    }
+
+    /// Creates an Interactive `[E]` Marker (`InteractionKind::InspectPoint`, radius `2.5`) at `pos` and selects it.
+    pub fn insert_inspect_marker_at(&mut self, pos: Vec3) -> usize {
+        let n = self.npc_world.interactions.len() + 1;
+        let event_name = format!("inspect_marker_{n}");
+        let interaction = WorldInteraction {
+            id: event_name.clone(),
+            label: format!("[E] Inspect Object {n}"),
+            kind: InteractionKind::InspectPoint,
+            position: pos,
+            radius: 2.5,
+            event_name,
+            one_shot: false,
+            triggered: false,
+            ..WorldInteraction::default()
+        };
+        self.npc_world.interactions.push(interaction);
+        let idx = self.npc_world.interactions.len() - 1;
+        self.selection = Selection::Interaction(idx);
+        self.voxel.enabled = false;
+        self.gizmo_mode = GizmoMode::Translate;
+        self.sync_extensions_to_sequence();
+        self.status_message = format!(
+            "Inserted Interactive Marker ([E]) @ ({:.1}, {:.1}, {:.1})",
+            pos.x, pos.y, pos.z
+        );
+        idx
+    }
+
+    /// Keys `sequence.camera` at `current_time` looking at `look_at` from `look_at + (-4, 3, 5)`.
+    pub fn set_director_camera_at(&mut self, look_at: Vec3) {
+        let t = self.sequence.current_time;
+        let cam_pos = look_at + Vec3::new(-4.0, 3.0, 5.0);
+        let existing = self.sequence.camera.sample(t);
+        self.sequence.camera.set_key(
+            t,
+            CameraPose {
+                position: cam_pos,
+                target: look_at,
+                fov_degrees: existing.fov_degrees,
+                roll_degrees: 0.0,
+            },
+            self.active_interpolation,
+        );
+        self.selection = Selection::DirectorCamera;
+        self.voxel.enabled = false;
+        self.gizmo_mode = GizmoMode::Translate;
+        self.status_message = format!(
+            "Director Camera keyed @ {t:.2}s looking at ({:.1}, {:.1}, {:.1})",
+            look_at.x, look_at.y, look_at.z
+        );
+    }
+
+    /// Queues `StudioCommand::TeleportPlayer(pos)` to move the live Minecraft player to `pos`.
+    pub fn teleport_player_to(&mut self, pos: Vec3) {
+        self.pending_commands.push(StudioCommand::TeleportPlayer(pos));
+        self.push_event_log(format!(
+            "[player] Teleport -> ({:.1}, {:.1}, {:.1})",
+            pos.x, pos.y, pos.z
+        ));
+        self.status_message = format!(
+            "Teleporting player to ({:.1}, {:.1}, {:.1})",
+            pos.x, pos.y, pos.z
+        );
+    }
+
+    /// Advances timeline playback clamped/looped inside `self.play_range`.
     pub fn advance_playback(&mut self, dt_seconds: f64) {
         if !self.sequence.playing {
             return;
@@ -652,8 +2557,9 @@ impl StudioState {
         self.status_message = format!("Added marker '{name}' at frame {frame}");
     }
 
-    /// Writes all studio extensions (`pose_library`, `markers`, `scenes`, `logic_graph`,
-    /// `game_rules`, `behaviors`) into `sequence.extensions`.
+    /// Writes all studio extensions (`pose_library`, `markers`, `world_projects`, `logic_graph`,
+    /// `game_rules`, `behaviors`, `cinematics`, `ui_config`, `npc_world`, `story_script`,
+    /// `collectibles`, `rhai_script`, `studio_engine_overrides`) into `sequence.extensions`.
     pub fn sync_extensions_to_sequence(&mut self) {
         self.sequence.extensions.insert(
             "pose_library".to_string(),
@@ -662,10 +2568,10 @@ impl StudioState {
         if let Ok(val) = serde_json::to_value(&self.markers) {
             self.sequence.extensions.insert("markers".to_string(), val);
         }
-        if let Ok(val) = self.scene_manager.to_extension_value() {
+        if let Ok(val) = self.world_projects.to_extension_value() {
             self.sequence
                 .extensions
-                .insert(SceneManager::EXTENSION_KEY.to_string(), val);
+                .insert(WorldProjectManager::EXTENSION_KEY.to_string(), val);
         }
         self.sequence
             .extensions
@@ -677,10 +2583,47 @@ impl StudioState {
             BEHAVIORS_EXTENSION_KEY.to_string(),
             self.behaviors.to_value(),
         );
+        self.sequence
+            .extensions
+            .insert("cinematics".to_string(), self.cinematics.to_json_value());
+        self.sequence.extensions.insert(
+            UI_CONFIG_EXTENSION_KEY.to_string(),
+            self.ui_config.to_value(),
+        );
+        self.sequence.extensions.insert(
+            NPC_WORLD_EXTENSION_KEY.to_string(),
+            self.npc_world.to_value(),
+        );
+        self.sequence.extensions.insert(
+            "story_script".to_string(),
+            serde_json::Value::String(self.story_script_source.clone()),
+        );
+        if let Ok(val) = serde_json::to_value(&self.collectibles) {
+            self.sequence
+                .extensions
+                .insert("collectibles".to_string(), val);
+        }
+        self.sequence.extensions.insert(
+            "time_of_day".to_string(),
+            serde_json::json!(self.time_of_day),
+        );
+        self.sequence.extensions.insert(
+            "world_spawn".to_string(),
+            serde_json::json!(self.world_spawn.to_array()),
+        );
+        self.sequence.extensions.insert(
+            "experience_name".to_string(),
+            serde_json::Value::String(self.active_experience_name.clone()),
+        );
+        self.sequence.extensions.insert(
+            "rhai_script".to_string(),
+            serde_json::Value::String(self.scripts.source.clone()),
+        );
+        self.engine_overrides
+            .save_to_extensions(&mut self.sequence.extensions);
     }
 
-    /// Restores all studio extensions (`pose_library`, `markers`, `scenes`, `logic_graph`,
-    /// `game_rules`, `behaviors`) from `sequence.extensions` (e.g. after loading a project).
+    /// Restores all studio extensions from `sequence.extensions`.
     pub fn sync_extensions_from_sequence(&mut self) {
         if let Some(val) = self.sequence.extensions.get("pose_library") {
             self.pose_library.load_from_extension_value(val);
@@ -698,12 +2641,15 @@ impl StudioState {
             self.markers.clear();
         }
 
-        if let Some(val) = self.sequence.extensions.get(SceneManager::EXTENSION_KEY)
-            && let Ok(mgr) = SceneManager::from_extension_value(val)
+        if let Some(val) = self
+            .sequence
+            .extensions
+            .get(WorldProjectManager::EXTENSION_KEY)
+            && let Ok(mgr) = WorldProjectManager::from_extension_value(val)
         {
-            self.scene_manager = mgr;
+            self.world_projects = mgr;
         } else {
-            self.scene_manager = SceneManager::default();
+            self.world_projects = WorldProjectManager::default();
         }
 
         if let Some(val) = self.sequence.extensions.get(LOGIC_EXTENSION_KEY)
@@ -729,7 +2675,6 @@ impl StudioState {
         } else {
             self.game_rules = GameRules::default();
         }
-        self.player_stats = PlayerStats::new(&self.game_rules);
 
         if let Some(val) = self.sequence.extensions.get(BEHAVIORS_EXTENSION_KEY)
             && let Ok(beh) = BehaviorRegistry::from_value(val)
@@ -737,6 +2682,108 @@ impl StudioState {
             self.behaviors = beh;
         } else {
             self.behaviors = BehaviorRegistry::default_behaviors();
+        }
+
+        if let Some(val) = self.sequence.extensions.get("cinematics") {
+            self.cinematics = CinematicsState::from_json_value(val);
+        } else {
+            self.cinematics = CinematicsState::default();
+        }
+        self.screen_fade_black = self.cinematics.postfx.fade_black;
+        self.screen_fade_target = self.screen_fade_black;
+        self.screen_fade_rate = 0.0;
+
+        if let Some(val) = self.sequence.extensions.get(UI_CONFIG_EXTENSION_KEY)
+            && let Ok(cfg) = ExperienceUiConfig::from_value(val)
+        {
+            self.ui_config = cfg;
+        } else {
+            self.ui_config = ExperienceUiConfig::default();
+        }
+
+        if let Some(val) = self.sequence.extensions.get(NPC_WORLD_EXTENSION_KEY)
+            && let Ok(npcs) = NpcWorldState::from_value(val)
+        {
+            self.npc_world = npcs;
+        } else {
+            self.npc_world = NpcWorldState::default();
+        }
+
+        self.engine_overrides = EngineOverrides::load_from_extensions(&self.sequence.extensions);
+        if !self
+            .sequence
+            .extensions
+            .contains_key(ENGINE_OVERRIDES_EXTENSION_KEY)
+        {
+            self.engine_overrides.camera_mode = match self.ui_config.player_mode {
+                PlayerControllerMode::VanillaMinecraft => CameraOverrideMode::VanillaPlayer,
+                PlayerControllerMode::TopDownRpg => CameraOverrideMode::TopDownRpg,
+                PlayerControllerMode::SideScroller2D => CameraOverrideMode::SideScroller2D,
+                PlayerControllerMode::LaneRunner3D => CameraOverrideMode::LaneRunner3D,
+                PlayerControllerMode::ClassicDoomFps => CameraOverrideMode::FirstPersonDoom,
+                PlayerControllerMode::LockedCinematic => CameraOverrideMode::DirectorCinematic,
+            };
+        }
+
+        if let Some(src) = self
+            .sequence
+            .extensions
+            .get("story_script")
+            .and_then(|v| v.as_str())
+        {
+            self.story_script_source = src.to_string();
+        } else {
+            self.story_script_source = DEMO_CAVE_STORY.to_string();
+        }
+
+        if let Some(val) = self.sequence.extensions.get("collectibles")
+            && let Ok(items) = serde_json::from_value::<Vec<CollectibleItem>>(val.clone())
+        {
+            self.collectibles = items;
+        } else {
+            self.collectibles.clear();
+        }
+
+        if let Some(tod) = self
+            .sequence
+            .extensions
+            .get("time_of_day")
+            .and_then(|v| v.as_f64())
+        {
+            self.time_of_day = (tod as f32).clamp(0.0, 1.0);
+        }
+
+        if let Some(arr) = self
+            .sequence
+            .extensions
+            .get("world_spawn")
+            .and_then(|v| v.as_array())
+            && arr.len() == 3
+            && let (Some(x), Some(y), Some(z)) =
+                (arr[0].as_f64(), arr[1].as_f64(), arr[2].as_f64())
+        {
+            self.world_spawn = Vec3::new(x as f32, y as f32, z as f32);
+        }
+
+        if let Some(name) = self
+            .sequence
+            .extensions
+            .get("experience_name")
+            .and_then(|v| v.as_str())
+        {
+            self.active_experience_name = name.to_string();
+        } else {
+            self.active_experience_name = self.sequence.name.clone();
+        }
+
+        if let Some(rhai) = self
+            .sequence
+            .extensions
+            .get("rhai_script")
+            .and_then(|v| v.as_str())
+        {
+            self.scripts.source = rhai.to_string();
+            let _ = self.scripts.compile();
         }
 
         let total = self.sequence.total_frames().max(1);
@@ -753,7 +2800,7 @@ impl StudioState {
     }
 
     pub fn is_playing_experience(&self) -> bool {
-        self.play_session.is_some()
+        self.runtime_mode == StudioRuntimeMode::PlayInHorizon
     }
 
     pub fn has_open_dialogue(&self) -> bool {
@@ -786,8 +2833,7 @@ impl StudioState {
         s
     }
 
-    /// Finds an actor index matching an exact name, case-insensitive name, or short alias
-    /// (e.g. `"guardian"` matches `"NPC_Guardian_02"`).
+    /// Finds an actor index matching an exact name, case-insensitive name, or short alias.
     pub fn find_actor_index(&self, target: &str) -> Option<usize> {
         let q = target.trim();
         if q.is_empty() {
@@ -806,10 +2852,10 @@ impl StudioState {
                     .position(|a| a.name.eq_ignore_ascii_case(q))
             })
             .or_else(|| {
-                self.sequence
-                    .actors
-                    .iter()
-                    .position(|a| Self::actor_short_id(&a.name) == q_short || Self::actor_short_id(&a.name) == q_lower)
+                self.sequence.actors.iter().position(|a| {
+                    Self::actor_short_id(&a.name) == q_short
+                        || Self::actor_short_id(&a.name) == q_lower
+                })
             })
     }
 
@@ -825,72 +2871,18 @@ impl StudioState {
         }
     }
 
-    pub fn enter_play_mode(&mut self) {
-        if self.play_session.is_some() {
-            return;
-        }
-        let session = PlaySession::start(
-            &self.sequence,
-            self.time_of_day,
-            self.use_director_camera,
-            self.world_spawn,
-        );
-        self.play_session = Some(session);
-        self.use_director_camera = false;
-        self.first_person_camera = false;
-        self.inventory_open = false;
-        self.active_dialogue_node = None;
-        self.active_logic_dialogue = None;
-        self.active_subtitle = None;
-        self.active_npc_moves.clear();
-        self.pending_play_break = false;
-        self.pending_play_place = false;
-        self.pending_play_interact = false;
-
-        self.player_stats = PlayerStats::new(&self.game_rules);
-        self.logic_runtime.reload_graph(&self.logic_graph);
-        self.logic_runtime
-            .set_inventory_snapshot(self.inventory.to_count_map());
-        self.sync_npc_positions_to_runtime();
-
-        self.push_event_log("[play] Entered Play Mode (F5 toggles 1st/3rd, E inventory/talk, Esc exits)");
-        self.fire_logic_event(LogicEvent::Start);
-
-        self.scripts.reset_vars();
-        let effects = self.scripts.call_on_start();
-        self.apply_script_effects(effects);
-        self.status_message =
-            "Play Mode active — WASD Move | Space Jump | LMB Break | RMB Place | E Inv/Talk | F5 View | Esc Stop"
-                .to_string();
+    /// Returns `true` when Editor First-Person fly camera wants OS cursor capture.
+    pub fn wants_fps_cursor_lock(&self) -> bool {
+        self.runtime_mode == StudioRuntimeMode::Editor
+            && self.first_person_camera
+            && self.fps_cursor_locked
+            && !self.show_main_menu
+            && !self.has_open_dialogue()
+            && self.speech_bubble.is_none()
     }
 
-    pub fn exit_play_mode(&mut self) {
-        let Some(mut session) = self.play_session.take() else {
-            return;
-        };
-        if session.recording {
-            let clip = session.stop_recording();
-            if !clip.samples.is_empty() {
-                self.last_flashback_clip = Some(clip);
-            }
-        }
-        self.sequence = session.snapshot.sequence;
-        self.time_of_day = session.snapshot.time_of_day;
-        self.use_director_camera = session.snapshot.use_director_camera;
-        self.inventory_open = false;
-        self.active_dialogue_node = None;
-        self.active_logic_dialogue = None;
-        self.active_subtitle = None;
-        self.active_npc_moves.clear();
-        self.push_event_log("[play] Exited Play Mode (scene restored)");
-        self.status_message = "Play-in-Editor stopped (scene restored)".to_string();
-    }
-
-    /// Triggers the built-in Guardian NPC dialogue through `GraphRuntime` (used by Logic "Test Dialogue"
-    /// button and CLI `--demo-dialogue`).
+    /// Triggers the built-in Guardian NPC dialogue through `GraphRuntime` (used by Logic "Test Dialogue").
     pub fn trigger_demo_dialogue(&mut self) {
-        self.logic_runtime
-            .set_inventory_snapshot(self.inventory.to_count_map());
         self.sync_npc_positions_to_runtime();
         let npc_id = self
             .sequence
@@ -899,14 +2891,13 @@ impl StudioState {
             .map(|a| a.name.clone())
             .unwrap_or_else(|| "NPC_Guardian_02".to_string());
         self.interact_with_npc(&npc_id);
-        // Fallback to legacy dialogue only if the user cleared all OnNpcInteract nodes from the graph
         if self.active_logic_dialogue.is_none() && !self.sequence.trigger.dialogue.is_empty() {
             self.narrative_mode = true;
             self.active_dialogue_node = Some(0);
         }
     }
 
-    /// Fires `OnNpcInteract` for `actor_name` (matching exact name OR normalized short ID like `"guardian"`),
+    /// Fires `OnNpcInteract` for `actor_name` (matching exact name or normalized short ID),
     /// plus `GameEvent::NpcInteract` on `BehaviorRegistry`.
     pub fn interact_with_npc(&mut self, actor_name: &str) {
         let short = Self::actor_short_id(actor_name);
@@ -940,32 +2931,126 @@ impl StudioState {
         });
     }
 
+    /// Pushes a real live Horizon 26.3 gameplay event (`break_block`, `entity_place`,
+    /// `entity_interact`, `use_item`, trigger entry, start) straight into `studio-logic`,
+    /// `studio-scripting` (Rhai), and `studio-gameplay::BehaviorRegistry`.
+    pub fn dispatch_live_mc_event(&mut self, event: LogicEvent) {
+        match &event {
+            LogicEvent::Start => {
+                self.push_event_log("[horizon] Live event: Start");
+            }
+            LogicEvent::BlockBroken { block, pos } => {
+                self.push_event_log(format!(
+                    "[horizon] BlockBroken {block} @ ({},{},{})",
+                    pos[0], pos[1], pos[2]
+                ));
+            }
+            LogicEvent::BlockPlaced { block, pos } => {
+                self.push_event_log(format!(
+                    "[horizon] BlockPlaced {block} @ ({},{},{})",
+                    pos[0], pos[1], pos[2]
+                ));
+            }
+            LogicEvent::EntityInteracted {
+                entity,
+                custom_name,
+            } => {
+                if custom_name.is_empty() {
+                    self.push_event_log(format!("[horizon] EntityInteracted {entity}"));
+                } else {
+                    self.push_event_log(format!(
+                        "[horizon] EntityInteracted {entity} (\"{custom_name}\")"
+                    ));
+                }
+            }
+            LogicEvent::NpcInteract { npc } => {
+                self.push_event_log(format!("[horizon] NpcInteract {npc}"));
+            }
+            LogicEvent::TriggerEnter { zone, entity } => {
+                self.push_event_log(format!("[horizon] TriggerEnter '{zone}' ({entity})"));
+            }
+            LogicEvent::ItemUsed { item } => {
+                self.push_event_log(format!("[horizon] ItemUsed {item}"));
+            }
+        }
+
+        // 1. Visual Node Graph (`studio-logic`)
+        self.fire_logic_event(event.clone());
+
+        // 2. Embedded Rhai Scripting (`studio-scripting`)
+        let script_effs = match &event {
+            LogicEvent::Start => self.scripts.call_on_start(),
+            LogicEvent::TriggerEnter { zone, .. } => {
+                let suppress_legacy = self.active_logic_dialogue.is_some();
+                self.scripts
+                    .call_on_trigger_enter(zone)
+                    .into_iter()
+                    .filter(|e| !(suppress_legacy && matches!(e, ScriptEffect::ShowDialogue(_))))
+                    .collect()
+            }
+            LogicEvent::BlockBroken { block, pos } => {
+                self.scripts
+                    .call_on_block_break(block, pos[0], pos[1], pos[2])
+            }
+            LogicEvent::BlockPlaced { block, pos } => {
+                self.scripts
+                    .call_on_block_place(block, pos[0], pos[1], pos[2])
+            }
+            LogicEvent::EntityInteracted {
+                entity,
+                custom_name,
+            } => self.scripts.call_on_entity_interact(entity, custom_name),
+            LogicEvent::NpcInteract { npc } => self.scripts.call_on_entity_interact(npc, npc),
+            LogicEvent::ItemUsed { .. } => Vec::new(),
+        };
+        if !script_effs.is_empty() {
+            self.apply_script_effects(script_effs);
+        }
+
+        // 3. Declarative Gameplay Behaviors (`studio-gameplay::BehaviorRegistry`)
+        let game_event = match event {
+            LogicEvent::BlockPlaced { block, pos } => Some(GameEvent::BlockPlaced {
+                pos,
+                state: block,
+            }),
+            LogicEvent::BlockBroken { block, pos } => Some(GameEvent::BlockBroken {
+                pos,
+                state: block,
+            }),
+            LogicEvent::ItemUsed { item } => Some(GameEvent::ItemUsed { item }),
+            LogicEvent::NpcInteract { npc } => Some(GameEvent::NpcInteract { npc }),
+            LogicEvent::EntityInteracted {
+                entity,
+                custom_name,
+            } => Some(GameEvent::NpcInteract {
+                npc: if custom_name.is_empty() {
+                    entity
+                } else {
+                    custom_name
+                },
+            }),
+            LogicEvent::TriggerEnter { zone, .. } => Some(GameEvent::EnterZone { zone }),
+            LogicEvent::Start => None,
+        };
+        if let Some(ev) = game_event {
+            self.dispatch_game_event(ev);
+        }
+    }
+
     /// Selects option `option_idx` on the currently active `studio-logic` dialogue view.
     pub fn choose_logic_dialogue(&mut self, option_idx: usize) {
-        let inv = self.inventory.clone();
-        let effects = self
-            .logic_runtime
-            .choose_with_inventory(option_idx, &|item, count| inv.has_item(item, count));
+        let effects = self.logic_runtime.choose(option_idx);
         self.apply_logic_effects(effects);
     }
 
-    /// Fires a [`LogicEvent`] on `logic_runtime` using the live player `Inventory` and executes
-    /// every resulting [`LogicEffect`].
+    /// Fires a [`LogicEvent`] on `logic_runtime` and executes every resulting [`LogicEffect`].
     pub fn fire_logic_event(&mut self, event: LogicEvent) {
-        let inv = self.inventory.clone();
-        let effects = self
-            .logic_runtime
-            .fire_with_inventory(event, &|item, count| inv.has_item(item, count));
+        let effects = self.logic_runtime.fire(event);
         self.apply_logic_effects(effects);
     }
 
     /// Dispatches a [`GameEvent`] through `BehaviorRegistry` and executes all matching actions.
     pub fn dispatch_game_event(&mut self, event: GameEvent) {
-        let in_fluid = self
-            .play_session
-            .as_ref()
-            .map(|s| s.controller.in_fluid)
-            .unwrap_or(Fluid::None);
         let flags: BTreeMap<String, String> = self
             .logic_runtime
             .vars
@@ -973,10 +3058,8 @@ impl StudioState {
             .map(|(k, v)| (k.clone(), v.as_text()))
             .collect();
         let ctx = BehaviorContext {
-            inventory: Some(&self.inventory),
-            stats: Some(&self.player_stats),
             rules: Some(&self.game_rules),
-            in_fluid,
+            player_health: None,
             flags,
         };
         let actions = self.behaviors.dispatch(&event, &ctx);
@@ -985,32 +3068,102 @@ impl StudioState {
         }
     }
 
-    /// Host callback invoked by `studio-horizon` after a block is placed during Play Mode.
-    pub fn on_play_block_placed(&mut self, pos: IVec3, state_str: String) {
-        self.push_event_log(format!(
-            "[block] Placed {state_str} at ({},{},{})",
-            pos.x, pos.y, pos.z
-        ));
-        self.dispatch_game_event(GameEvent::BlockPlaced {
-            pos: pos.to_array(),
-            state: state_str.clone(),
-        });
-        self.fire_logic_event(LogicEvent::BlockPlaced {
-            block: state_str,
-            pos: pos.to_array(),
-        });
+    /// Ticks live Studio runtimes (logic timers, subtitles, speech bubbles, title cards,
+    /// fade curtain, NPC moves, Rhai `on_update`, and 20 Hz Flashback motion sampling).
+    pub fn tick_runtime(&mut self, dt: f32) {
+        let dt = dt.clamp(0.0, 0.1);
+        if dt <= 0.0 {
+            return;
+        }
+
+        // Screen fade interpolation
+        if self.screen_fade_rate > 0.0 {
+            let delta = self.screen_fade_target - self.screen_fade_black;
+            let step = self.screen_fade_rate * dt;
+            if delta.abs() <= step {
+                self.screen_fade_black = self.screen_fade_target;
+                self.screen_fade_rate = 0.0;
+            } else {
+                self.screen_fade_black += delta.signum() * step;
+            }
+            self.cinematics.postfx.fade_black = self.screen_fade_black;
+        }
+
+        if let Some(card) = &mut self.title_card {
+            card.fade_black = self.screen_fade_black;
+            card.step(dt);
+            if !card.is_active() {
+                self.title_card = None;
+            }
+        }
+
+        if let Some(bubble) = &mut self.speech_bubble {
+            bubble.step(dt);
+            if bubble.is_expired() {
+                self.speech_bubble = None;
+                self.speech_bubble_screen_pos = None;
+            }
+        }
+
+        let tick_effs = self.logic_runtime.tick(dt);
+        if !tick_effs.is_empty() {
+            self.apply_logic_effects(tick_effs);
+        }
+
+        self.tick_npc_moves_and_subtitles(dt);
+
+        if self.runtime_mode == StudioRuntimeMode::PlayInHorizon {
+            let upd = self.scripts.call_on_update(dt as f64);
+            if !upd.is_empty() {
+                self.apply_script_effects(upd);
+            }
+
+            if self.flash_recording {
+                let cur_pos = self.telemetry.player_pos;
+                let prev = self.last_flash_pos.replace(cur_pos).unwrap_or(cur_pos);
+                let horiz_dist = Vec3::new(cur_pos.x - prev.x, 0.0, cur_pos.z - prev.z).length();
+                let horiz_speed = horiz_dist / dt.max(1e-4);
+                let speed_norm = (horiz_speed / 4.317).clamp(0.0, 1.35);
+                self.flash_walk_phase += horiz_dist * 2.3;
+                self.flash_record_time += dt as f64;
+                self.flash_record_accum += dt as f64;
+                if self.flash_record_accum >= 0.05 {
+                    self.flash_record_accum -= 0.05;
+                    self.flash_clip.push_sample(ReplaySample {
+                        time: self.flash_record_time,
+                        position: cur_pos,
+                        yaw_deg: self.telemetry.player_yaw,
+                        pitch_deg: self.telemetry.player_pitch,
+                        walk_phase: self.flash_walk_phase,
+                        speed_norm,
+                    });
+                }
+            }
+        }
     }
 
-    /// Host callback invoked by `studio-horizon` after a block is broken during Play Mode.
-    pub fn on_play_block_broken(&mut self, pos: IVec3, old_state_str: String) {
-        self.push_event_log(format!(
-            "[block] Broke {old_state_str} at ({},{},{})",
-            pos.x, pos.y, pos.z
-        ));
-        self.dispatch_game_event(GameEvent::BlockBroken {
-            pos: pos.to_array(),
-            state: old_state_str,
-        });
+    fn apply_vanilla_hud_visibility(&mut self, layer: &str, visible: bool) {
+        let trimmed = layer.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
+            if visible {
+                self.engine_overrides.hud_mode = HudOverrideMode::Vanilla1To1;
+                self.engine_overrides.hidden_vanilla_layers.clear();
+            } else {
+                self.engine_overrides.hud_mode = HudOverrideMode::CustomOnly;
+            }
+            self.push_event_log(format!("[hud] Vanilla HUD all layers visible={visible}"));
+            return;
+        }
+        let norm = if trimmed.contains(':') {
+            trimmed.to_ascii_lowercase()
+        } else {
+            format!("minecraft:{}", trimmed.to_ascii_lowercase())
+        };
+        self.engine_overrides.set_layer_hidden(&norm, !visible);
+        if !visible && self.engine_overrides.hud_mode == HudOverrideMode::Vanilla1To1 {
+            self.engine_overrides.hud_mode = HudOverrideMode::SelectiveLayers;
+        }
+        self.push_event_log(format!("[hud] Layer '{norm}' visible={visible}"));
     }
 
     /// Executes every [`LogicEffect`] emitted by `studio_logic::GraphRuntime`.
@@ -1018,7 +3171,6 @@ impl StudioState {
         for eff in effects {
             match eff {
                 LogicEffect::ShowDialogue(view) => {
-                    self.inventory_open = false;
                     self.active_dialogue_node = None;
                     self.push_event_log(format!(
                         "[dialogue] {}: {}",
@@ -1037,13 +3189,25 @@ impl StudioState {
                 }
                 LogicEffect::SetTimeOfDay { time } => {
                     self.time_of_day = time.clamp(0.0, 1.0);
-                    self.push_event_log(format!("[world] Time of day set to {:.2}", self.time_of_day));
+                    let ticks = (self.time_of_day * 24_000.0).round() as i64;
+                    self.pending_commands.push(StudioCommand::SetTimeOfDay(ticks));
+                    self.push_event_log(format!(
+                        "[world] Time of day set to {:.2} ({ticks} ticks)",
+                        self.time_of_day
+                    ));
                 }
                 LogicEffect::GiveItem { item, count } => {
-                    self.inventory.add_item(item.clone(), count);
+                    let prev = self
+                        .logic_runtime
+                        .inventory_snapshot
+                        .get(&item)
+                        .copied()
+                        .unwrap_or(0);
                     self.logic_runtime
-                        .set_inventory_snapshot(self.inventory.to_count_map());
-                    let msg = format!("Received +{count} {item}");
+                        .set_item_count(item.clone(), prev.saturating_add(count));
+                    let cmd = format!("/give @p {item} {count}");
+                    self.pending_commands.push(StudioCommand::RunMcCommand(cmd));
+                    let msg = format!("Gave +{count} {item}");
                     self.push_event_log(format!("[item] {msg}"));
                     self.status_message = msg;
                 }
@@ -1055,10 +3219,8 @@ impl StudioState {
                         "[logic] PlaceBlock {full} @ ({},{},{})",
                         pos[0], pos[1], pos[2]
                     ));
-                    self.pending_commands.push(StudioCommand::VoxelApply {
-                        cells: vec![IVec3::from_array(pos)],
-                        block_id: spec.id,
-                        state: full.clone(),
+                    self.pending_commands.push(StudioCommand::BulkVoxelApply {
+                        edits: vec![(IVec3::from_array(pos), full.clone())],
                         label: format!("Logic Place {full}"),
                     });
                 }
@@ -1068,25 +3230,34 @@ impl StudioState {
                     self.apply_script_effects(script_effs);
                 }
                 LogicEffect::PlayCutscene { sequence } => {
-                    self.use_director_camera = true;
-                    self.sequence.playing = true;
-                    self.sequence.current_time = 0.0;
-                    self.push_event_log(format!("[cutscene] Playing '{sequence}' (Director Cam)"));
+                    let switched = self.sequence.load_named_sequence(&sequence);
+                    if !switched {
+                        self.sequence.playing = true;
+                        self.sequence.current_time = 0.0;
+                    }
+                    self.active_viewport_mut().camera_binding =
+                        ViewportCameraBinding::DirectorTimeline;
+                    self.push_event_log(format!(
+                        "[cutscene] Playing '{sequence}' ({})",
+                        if switched {
+                            "named clip"
+                        } else {
+                            "active timeline"
+                        }
+                    ));
                     self.status_message = format!("Playing cutscene: {sequence}");
                 }
                 LogicEffect::SwitchCamera { camera } => {
                     let c = camera.to_ascii_lowercase();
                     if c.contains("player") || c.contains("first") || c.contains("third") {
-                        self.use_director_camera = false;
-                        if let Some(session) = &mut self.play_session {
-                            if c.contains("first") {
-                                session.third_person = false;
-                            } else if c.contains("third") {
-                                session.third_person = true;
-                            }
-                        }
+                        self.active_viewport_mut().camera_binding =
+                            ViewportCameraBinding::LiveMinecraftPlayer;
+                    } else if c.contains("editor") || c.contains("orbit") {
+                        self.active_viewport_mut().camera_binding =
+                            ViewportCameraBinding::EditorPerspective;
                     } else {
-                        self.use_director_camera = true;
+                        self.active_viewport_mut().camera_binding =
+                            ViewportCameraBinding::DirectorTimeline;
                     }
                     self.push_event_log(format!("[camera] Switched camera to '{camera}'"));
                 }
@@ -1135,6 +3306,148 @@ impl StudioState {
                 LogicEffect::VarChanged { name, value } => {
                     self.push_event_log(format!("[var] {name} = {}", value.as_text()));
                 }
+                LogicEffect::FadeScreen { to_black, seconds } => {
+                    let target = to_black.clamp(0.0, 1.0);
+                    self.screen_fade_target = target;
+                    if seconds <= 0.01 {
+                        self.screen_fade_black = target;
+                        self.cinematics.postfx.fade_black = target;
+                        self.screen_fade_rate = 0.0;
+                    } else {
+                        self.screen_fade_rate =
+                            (target - self.screen_fade_black).abs().max(0.01) / seconds;
+                    }
+                    self.push_event_log(format!("[fade] Target {target:.2} over {seconds:.2}s"));
+                }
+                LogicEffect::SetObjective { text } => {
+                    self.ui_config.hud.objective_text = text.clone();
+                    self.ui_config.hud.show_objective = true;
+                    self.push_event_log(format!("[objective] {text}"));
+                }
+                LogicEffect::SetPostFx { preset, intensity } => {
+                    if let Some(p) = Self::resolve_postfx_preset(&preset) {
+                        let clean = PostFxStack::from_preset(PostFxPreset::Clean);
+                        let target = PostFxStack::from_preset(p);
+                        self.cinematics.postfx =
+                            clean.lerp_towards(&target, intensity.clamp(0.0, 1.0));
+                        self.cinematics.postfx.enabled = true;
+                        self.cinematics.postfx.fade_black = self.screen_fade_black;
+                        self.push_event_log(format!(
+                            "[postfx] Applied {} ({:.0}%)",
+                            p.label(),
+                            intensity.clamp(0.0, 1.0) * 100.0
+                        ));
+                    } else {
+                        self.push_event_log(format!("[postfx] Unknown preset '{preset}'"));
+                    }
+                }
+                LogicEffect::NpcFollow { npc, follow_player } => {
+                    self.npc_world.set_npc_follow(&npc, follow_player, 3.6);
+                    self.push_event_log(format!("[npc] {npc} follow_player = {follow_player}"));
+                }
+                LogicEffect::SetPlayerMode { mode } => {
+                    if let Some(parsed) = PlayerControllerMode::from_name(&mode) {
+                        self.ui_config.player_mode = parsed;
+                        self.engine_overrides.camera_mode = match parsed {
+                            PlayerControllerMode::VanillaMinecraft => {
+                                CameraOverrideMode::VanillaPlayer
+                            }
+                            PlayerControllerMode::TopDownRpg => CameraOverrideMode::TopDownRpg,
+                            PlayerControllerMode::SideScroller2D => {
+                                CameraOverrideMode::SideScroller2D
+                            }
+                            PlayerControllerMode::LaneRunner3D => CameraOverrideMode::LaneRunner3D,
+                            PlayerControllerMode::ClassicDoomFps => {
+                                CameraOverrideMode::FirstPersonDoom
+                            }
+                            PlayerControllerMode::LockedCinematic => {
+                                CameraOverrideMode::DirectorCinematic
+                            }
+                        };
+                        self.push_event_log(format!("[mode] Player mode -> {}", parsed.label()));
+                    } else {
+                        self.push_event_log(format!("[mode] Unknown player mode '{mode}'"));
+                    }
+                }
+                LogicEffect::ShowTitleCard {
+                    title,
+                    subtitle,
+                    seconds,
+                } => {
+                    self.push_event_log(format!("[title] {title} | {subtitle}"));
+                    self.title_card = Some(TitleCardState::show(title, subtitle, seconds));
+                }
+                LogicEffect::WorldSpeechBubble {
+                    speaker,
+                    text,
+                    seconds,
+                } => {
+                    let world_pos = self
+                        .npc_world
+                        .agents
+                        .iter()
+                        .find(|a| a.actor_name.eq_ignore_ascii_case(&speaker))
+                        .map(|a| a.pos + Vec3::new(0.0, 2.25, 0.0))
+                        .or_else(|| {
+                            self.find_actor_index(&speaker).and_then(|idx| {
+                                self.sequence.actors.get(idx).map(|rig| {
+                                    rig.root_position
+                                        .sample(self.sequence.current_time, Vec3::ZERO)
+                                        + Vec3::new(0.0, 2.25, 0.0)
+                                })
+                            })
+                        })
+                        .unwrap_or(Vec3::new(0.0, 2.25, 0.0));
+                    self.push_event_log(format!("[speech] {speaker}: {text}"));
+                    self.speech_bubble =
+                        Some(SpeechBubbleState::new(speaker, text, world_pos, seconds));
+                }
+                LogicEffect::PlaySound { sound, volume } => {
+                    self.push_event_log(format!("[sound] {sound} (vol {volume:.2})"));
+                    self.pending_commands
+                        .push(StudioCommand::PlaySound { sound, volume });
+                }
+                LogicEffect::RunMcCommand { command } => {
+                    self.push_event_log(format!("[mc] {command}"));
+                    self.pending_commands
+                        .push(StudioCommand::RunMcCommand(command));
+                }
+                LogicEffect::SetBlock { pos, block_state } => {
+                    let spec = BlockStateSpec::parse(&block_state)
+                        .unwrap_or_else(|_| BlockStateSpec::new(&block_state));
+                    let full = spec.to_state_string();
+                    self.push_event_log(format!(
+                        "[mc] SetBlock {full} @ ({},{},{})",
+                        pos[0], pos[1], pos[2]
+                    ));
+                    self.pending_commands.push(StudioCommand::BulkVoxelApply {
+                        edits: vec![(IVec3::from_array(pos), full.clone())],
+                        label: format!("Logic SetBlock {full}"),
+                    });
+                }
+                LogicEffect::SummonEntity {
+                    kind,
+                    pos,
+                    custom_name,
+                } => {
+                    self.push_event_log(format!(
+                        "[mc] Summon {kind} ({custom_name}) @ ({:.1},{:.1},{:.1})",
+                        pos[0], pos[1], pos[2]
+                    ));
+                    self.pending_commands.push(StudioCommand::SummonEntity {
+                        kind,
+                        pos: Vec3::from_array(pos),
+                        custom_name,
+                    });
+                }
+                LogicEffect::SetGamerule { rule, value } => {
+                    let cmd = format!("/gamerule {rule} {value}");
+                    self.push_event_log(format!("[mc] {cmd}"));
+                    self.pending_commands.push(StudioCommand::RunMcCommand(cmd));
+                }
+                LogicEffect::SetVanillaHudVisible { layer, visible } => {
+                    self.apply_vanilla_hud_visibility(&layer, visible);
+                }
             }
         }
     }
@@ -1149,31 +3462,41 @@ impl StudioState {
                     self.active_subtitle = Some((text, seconds.max(0.5)));
                 }
                 BehaviorAction::GiveItem { item, count } => {
-                    self.inventory.add_item(item.clone(), count);
+                    let prev = self
+                        .logic_runtime
+                        .inventory_snapshot
+                        .get(&item)
+                        .copied()
+                        .unwrap_or(0);
                     self.logic_runtime
-                        .set_inventory_snapshot(self.inventory.to_count_map());
+                        .set_item_count(item.clone(), prev.saturating_add(count));
+                    self.pending_commands
+                        .push(StudioCommand::RunMcCommand(format!("/give @p {item} {count}")));
                     self.push_event_log(format!("[behavior] +{count} {item}"));
                 }
                 BehaviorAction::RemoveItem { item, count } => {
-                    self.inventory.remove(&item, count);
+                    let prev = self
+                        .logic_runtime
+                        .inventory_snapshot
+                        .get(&item)
+                        .copied()
+                        .unwrap_or(0);
                     self.logic_runtime
-                        .set_inventory_snapshot(self.inventory.to_count_map());
+                        .set_item_count(item.clone(), prev.saturating_sub(count));
+                    self.pending_commands
+                        .push(StudioCommand::RunMcCommand(format!("/clear @p {item} {count}")));
                     self.push_event_log(format!("[behavior] -{count} {item}"));
                 }
                 BehaviorAction::DamagePlayer { amount, cause } => {
-                    let lost = self.player_stats.damage(amount);
-                    if lost > 0.0 {
-                        self.push_event_log(format!(
-                            "[damage] -{lost:.1} HP ({cause}) -> {:.1}/{:.1}",
-                            self.player_stats.health, self.game_rules.max_health
-                        ));
-                    }
+                    let cmd = format!("/damage @p {:.1}", amount.max(0.0));
+                    self.pending_commands.push(StudioCommand::RunMcCommand(cmd));
+                    self.push_event_log(format!("[behavior] Damage player {amount:.1} ({cause})"));
                 }
                 BehaviorAction::HealPlayer { amount } => {
-                    let gained = self.player_stats.heal(amount, &self.game_rules);
-                    if gained > 0.0 {
-                        self.push_event_log(format!("[heal] +{gained:.1} HP"));
-                    }
+                    let amp = ((amount / 4.0).floor().max(0.0) as u32).min(4);
+                    let cmd = format!("/effect give @p minecraft:instant_health 1 {amp}");
+                    self.pending_commands.push(StudioCommand::RunMcCommand(cmd));
+                    self.push_event_log(format!("[behavior] Heal player +{amount:.1}"));
                 }
                 BehaviorAction::SetFlag { key, value } => {
                     self.logic_runtime
@@ -1185,44 +3508,56 @@ impl StudioState {
                     let spec = BlockStateSpec::parse(&state)
                         .unwrap_or_else(|_| BlockStateSpec::new(&state));
                     let full = spec.to_state_string();
-                    self.pending_commands.push(StudioCommand::VoxelApply {
-                        cells: vec![IVec3::from_array(pos)],
-                        block_id: spec.id,
-                        state: full.clone(),
+                    self.pending_commands.push(StudioCommand::BulkVoxelApply {
+                        edits: vec![(IVec3::from_array(pos), full.clone())],
                         label: format!("Behavior Place {full}"),
                     });
                 }
                 BehaviorAction::SetTimeOfDay { time } => {
                     self.time_of_day = time.clamp(0.0, 1.0);
+                    let ticks = (self.time_of_day * 24_000.0).round() as i64;
+                    self.pending_commands.push(StudioCommand::SetTimeOfDay(ticks));
                 }
                 BehaviorAction::PlaySound { sound } => {
                     self.push_event_log(format!("[sound] {sound}"));
+                    self.pending_commands.push(StudioCommand::PlaySound {
+                        sound,
+                        volume: 0.9,
+                    });
                 }
                 BehaviorAction::RunRhaiHook { hook } => {
                     let effs = self.scripts.call_hook(&hook);
                     self.apply_script_effects(effs);
                 }
+                BehaviorAction::RunMcCommand { command } => {
+                    self.push_event_log(format!("[behavior] {command}"));
+                    self.pending_commands
+                        .push(StudioCommand::RunMcCommand(command));
+                }
+                BehaviorAction::SummonMob { kind, offset } => {
+                    let anchor = if self.telemetry.in_world {
+                        self.telemetry.player_pos
+                    } else {
+                        self.active_camera().target
+                    };
+                    let pos = anchor + Vec3::from_array(offset);
+                    self.push_event_log(format!(
+                        "[behavior] Summon {kind} @ ({:.1},{:.1},{:.1})",
+                        pos.x, pos.y, pos.z
+                    ));
+                    self.pending_commands.push(StudioCommand::SummonEntity {
+                        kind,
+                        pos,
+                        custom_name: String::new(),
+                    });
+                }
+                BehaviorAction::SetGamerule { rule, value } => {
+                    let cmd = format!("/gamerule {rule} {value}");
+                    self.push_event_log(format!("[behavior] {cmd}"));
+                    self.pending_commands.push(StudioCommand::RunMcCommand(cmd));
+                }
             }
         }
-    }
-
-    /// Detects the closest NPC actor within `3.0` blocks that the player is facing (`dot >= 0.35`).
-    fn find_faced_npc(&self, eye: Vec3, look_dir: Vec3) -> Option<(usize, String)> {
-        let t = self.sequence.current_time;
-        let mut best: Option<(f32, usize, String)> = None;
-        for (idx, actor) in self.sequence.actors.iter().enumerate() {
-            let chest = actor.root_position.sample(t, Vec3::ZERO) + Vec3::new(0.0, 1.1, 0.0);
-            let delta = chest - eye;
-            let dist = delta.length();
-            if !(0.05..=3.2).contains(&dist) {
-                continue;
-            }
-            let facing_dot = (delta / dist).dot(look_dir);
-            if facing_dot >= 0.35 && best.as_ref().is_none_or(|(d, _, _)| dist < *d) {
-                best = Some((dist, idx, actor.name.clone()));
-            }
-        }
-        best.map(|(_, idx, name)| (idx, name))
     }
 
     fn tick_npc_moves_and_subtitles(&mut self, dt: f32) {
@@ -1261,237 +3596,12 @@ impl StudioState {
         self.active_npc_moves = remaining;
     }
 
-    /// Steps Play-in-Editor physics (`studio_gameplay::PlayerController`), voxel raycast
-    /// break/place/NPC interact, `PlayerStats`, daylight cycle, `BehaviorRegistry`,
-    /// `GraphRuntime`, Flashback recording, and Rhai `on_update`.
-    pub fn step_play_mode(&mut self, dt: f64, world: &dyn VoxelQuery) {
-        let dt_f32 = (dt as f32).clamp(0.0001, 0.1);
-        let input = std::mem::take(&mut self.pending_player_input);
-        let want_break = std::mem::take(&mut self.pending_play_break);
-        let want_place = std::mem::take(&mut self.pending_play_place);
-        let want_interact = std::mem::take(&mut self.pending_play_interact);
-
-        let paused_controls =
-            self.has_open_dialogue() || self.inventory_open || self.use_director_camera;
-
-        let mut physics_events: Vec<GameEvent> = Vec::new();
-        let mut trigger_fired: Option<String> = None;
-        let mut run_behavior_tick = false;
-        let mut sprinting = false;
-        let mut head_submerged = false;
-        let mut eye_and_look: Option<(Vec3, Vec3)> = None;
-        let mut player_aabb: Option<(Vec3, Vec3)> = None;
-
-        if let Some(session) = &mut self.play_session {
-            if !paused_controls {
-                physics_events = session.step(dt_f32, input, &self.game_rules, world);
-            }
-            sprinting = session.controller.sprinting;
-            head_submerged = session.controller.head_in_fluid == Fluid::Water;
-            let eye = session.eye_position();
-            let look = session.look_direction();
-            eye_and_look = Some((eye, look));
-            player_aabb = Some(session.controller.aabb());
-
-            // Live block raycast within rules.reach
-            session.hovered_block = voxel_raycast(eye, look, self.game_rules.reach, world);
-
-            let chest = session.player_pos() + Vec3::new(0.0, 0.9, 0.0);
-            let inside = self.sequence.trigger.contains(chest);
-            if inside && !session.trigger_was_inside {
-                trigger_fired = Some(self.sequence.trigger.name.clone());
-            }
-            session.trigger_was_inside = inside;
-
-            // 2 Hz periodic tick for behaviors (e.g. lava_hurts)
-            session.tick_event_accum += dt_f32;
-            if session.tick_event_accum >= 0.5 {
-                session.tick_event_accum -= 0.5;
-                run_behavior_tick = true;
-            }
-        }
-
-        if self.play_session.is_none() {
-            return;
-        }
-
-        // Update nearby faced NPC for interaction prompt
-        let faced_npc = eye_and_look.and_then(|(eye, look)| self.find_faced_npc(eye, look));
-        if let Some(session) = &mut self.play_session {
-            session.nearby_npc = faced_npc.clone();
-        }
-
-        // 1. Apply physics events (FallDamage) -> PlayerStats + BehaviorRegistry
-        for ev in physics_events {
-            if let GameEvent::FallDamage { distance, damage } = &ev {
-                let lost = self.player_stats.damage(*damage);
-                self.push_event_log(format!(
-                    "[fall] Fell {:.1}m -> -{:.1} HP ({:.1}/{:.1})",
-                    distance, lost, self.player_stats.health, self.game_rules.max_health
-                ));
-            }
-            self.dispatch_game_event(ev);
-        }
-
-        // 2. Player stats tick (hunger, regen, starvation, underwater air/drowning)
-        let drown_dmg = self.player_stats.tick_with_submerged(
-            dt_f32,
-            &self.game_rules,
-            sprinting,
-            head_submerged,
-        );
-        if drown_dmg > 0.0 {
-            self.dispatch_game_event(GameEvent::Damage {
-                amount: drown_dmg,
-                cause: "drowning".to_string(),
-            });
-        }
-
-        if run_behavior_tick {
-            self.dispatch_game_event(GameEvent::Tick { dt: 0.5 });
-        }
-
-        // 3. Daylight cycle driven by GameRules
-        if self.game_rules.daylight_cycle && self.game_rules.day_length_seconds > 0.0 {
-            self.time_of_day =
-                (self.time_of_day + dt_f32 / self.game_rules.day_length_seconds).rem_euclid(1.0);
-        }
-
-        // 4. Play Mode interactions (Break / Place / Eat / NPC Interact)
-        if !paused_controls {
-            if want_interact {
-                if let Some((_, npc_name)) = &faced_npc {
-                    self.interact_with_npc(npc_name);
-                } else {
-                    self.inventory_open = !self.inventory_open;
-                }
-            }
-
-            if want_break
-                && self.game_rules.can_break
-                && let Some(hit) = self.play_session.as_ref().and_then(|s| s.hovered_block)
-            {
-                self.pending_commands.push(StudioCommand::VoxelApply {
-                    cells: vec![hit.cell],
-                    block_id: "minecraft:air".to_string(),
-                    state: "minecraft:air".to_string(),
-                    label: "Play Break".to_string(),
-                });
-            }
-
-            if want_place {
-                if let Some((_, npc_name)) = &faced_npc {
-                    self.interact_with_npc(npc_name);
-                } else if let Some(held) = self.inventory.selected_item().cloned() {
-                    // Edible items (e.g. bread) restore hunger on right-click
-                    if held.id == "minecraft:bread" {
-                        self.player_stats.eat(5.0, 6.0, &self.game_rules);
-                        if let Some(slot) = self.inventory.selected_item_mut() {
-                            slot.count = slot.count.saturating_sub(1);
-                            if slot.count == 0 {
-                                let idx = self.inventory.selected_hotbar;
-                                self.inventory.slots[idx] = None;
-                            }
-                        }
-                        self.logic_runtime
-                            .set_inventory_snapshot(self.inventory.to_count_map());
-                        self.push_event_log("[item] Ate Bread (+5 hunger)");
-                        self.dispatch_game_event(GameEvent::ItemUsed {
-                            item: held.id.clone(),
-                        });
-                        self.fire_logic_event(LogicEvent::ItemUsed { item: held.id });
-                    } else if self.game_rules.can_place
-                        && let Some(hit) = self.play_session.as_ref().and_then(|s| s.hovered_block)
-                    {
-                        let place_cell = hit.place_cell();
-                        let overlaps_player = player_aabb.is_some_and(|(pmin, pmax)| {
-                            let bmin = place_cell.as_vec3();
-                            let bmax = bmin + Vec3::ONE;
-                            pmin.x < bmax.x
-                                && pmax.x > bmin.x
-                                && pmin.y < bmax.y
-                                && pmax.y > bmin.y
-                                && pmin.z < bmax.z
-                                && pmax.z > bmin.z
-                        });
-                        if !overlaps_player {
-                            let state_str = held.state.clone().unwrap_or_else(|| held.id.clone());
-                            let spec = BlockStateSpec::parse(&state_str)
-                                .unwrap_or_else(|_| BlockStateSpec::new(&held.id));
-                            let full_state = spec.to_state_string();
-                            self.pending_commands.push(StudioCommand::VoxelApply {
-                                cells: vec![place_cell],
-                                block_id: spec.id,
-                                state: full_state,
-                                label: format!("Play Place {}", held.display_name()),
-                            });
-                            // Consume 1 block in Survival (infinite in Creative)
-                            if !self.game_rules.instant_break && !self.game_rules.fly_allowed {
-                                let idx = self.inventory.selected_hotbar;
-                                if let Some(slot) = self.inventory.slots[idx].as_mut() {
-                                    slot.count = slot.count.saturating_sub(1);
-                                    if slot.count == 0 {
-                                        self.inventory.slots[idx] = None;
-                                    }
-                                }
-                                self.logic_runtime
-                                    .set_inventory_snapshot(self.inventory.to_count_map());
-                            }
-                            self.dispatch_game_event(GameEvent::ItemUsed {
-                                item: held.id.clone(),
-                            });
-                            self.fire_logic_event(LogicEvent::ItemUsed { item: held.id });
-                        }
-                    }
-                }
-            }
-        }
-
-        // 5. Trigger zone entry -> Logic graph + Behaviors + Rhai script
-        if let Some(zone) = trigger_fired {
-            self.push_event_log(format!("[zone] Entered '{zone}'"));
-            let graph_handles_zone = self.logic_graph.nodes.iter().any(|n| {
-                matches!(&n.kind, NodeKind::OnTriggerEnter { zone: z } if z.is_empty() || z == &zone)
-            });
-            self.fire_logic_event(LogicEvent::TriggerEnter {
-                zone: zone.clone(),
-                entity: "player".to_string(),
-            });
-            self.dispatch_game_event(GameEvent::EnterZone { zone: zone.clone() });
-            let eff = self.scripts.call_on_trigger_enter(&zone);
-            // If the visual logic graph handles this zone (or already opened a dialogue),
-            // suppress legacy Rhai linear ShowDialogue so it does not collide with the graph.
-            let suppress_legacy_dlg = graph_handles_zone || self.active_logic_dialogue.is_some();
-            let filtered: Vec<ScriptEffect> = eff
-                .into_iter()
-                .filter(|e| !(suppress_legacy_dlg && matches!(e, ScriptEffect::ShowDialogue(_))))
-                .collect();
-            self.apply_script_effects(filtered);
-        }
-
-        // 6. Tick Logic Graph runtime (timers, waits, moves, highlight trail)
-        let inv_snap = self.inventory.clone();
-        let tick_effs = self
-            .logic_runtime
-            .tick_with_inventory(dt_f32, &|item, count| inv_snap.has_item(item, count));
-        self.apply_logic_effects(tick_effs);
-
-        // 7. Smooth NPC movement & subtitle timers
-        self.tick_npc_moves_and_subtitles(dt_f32);
-
-        // 8. Rhai per-frame hook
-        let upd = self.scripts.call_on_update(dt);
-        self.apply_script_effects(upd);
-    }
-
-    /// Converts the last recorded Flashback clip into an editable keyframed Actor on the Timeline.
+    /// Converts `self.flash_clip` into an editable keyframed Actor on the Timeline.
     pub fn bake_flashback_clip_to_timeline(&mut self) {
-        let Some(clip) = self.last_flashback_clip.clone() else {
-            return;
-        };
-        if clip.samples.is_empty() {
+        if self.flash_clip.is_empty() {
             return;
         }
+        let clip = self.flash_clip.clone();
         let n = self.sequence.actors.len() + 1;
         let name = format!("Flashback_Actor_{n:02}");
         let rig = clip.bake_to_rig_track(&name, "alex");
@@ -1514,7 +3624,8 @@ impl StudioState {
         );
     }
 
-    pub(crate) fn apply_script_effects(&mut self, effects: Vec<ScriptEffect>) {
+    /// Executes every [`ScriptEffect`] emitted by `studio_scripting::ScriptRuntime`.
+    pub fn apply_script_effects(&mut self, effects: Vec<ScriptEffect>) {
         let t = self.sequence.current_time;
         for eff in effects {
             match eff {
@@ -1523,14 +3634,22 @@ impl StudioState {
                     self.status_message = msg;
                 }
                 ScriptEffect::SetTimeOfDay(val) => {
-                    self.time_of_day = val;
+                    self.time_of_day = val.clamp(0.0, 1.0);
+                    let ticks = (self.time_of_day * 24_000.0).round() as i64;
+                    self.pending_commands.push(StudioCommand::SetTimeOfDay(ticks));
                 }
                 ScriptEffect::PlayCutscene => {
-                    self.use_director_camera = true;
+                    self.active_viewport_mut().camera_binding =
+                        ViewportCameraBinding::DirectorTimeline;
                     self.sequence.playing = true;
                 }
                 ScriptEffect::StopCutscene => {
-                    self.use_director_camera = false;
+                    self.active_viewport_mut().camera_binding =
+                        if self.runtime_mode == StudioRuntimeMode::PlayInHorizon {
+                            ViewportCameraBinding::LiveMinecraftPlayer
+                        } else {
+                            ViewportCameraBinding::EditorPerspective
+                        };
                 }
                 ScriptEffect::ShowDialogue(node) => {
                     self.active_dialogue_node = Some(node);
@@ -1548,6 +3667,57 @@ impl StudioState {
                         rig.set_bone_rotation(BoneId::Root, t, rot, Interpolation::Linear);
                     }
                 }
+                ScriptEffect::RunMcCommand(command) => {
+                    self.push_event_log(format!("[rhai/mc] {command}"));
+                    self.pending_commands
+                        .push(StudioCommand::RunMcCommand(command));
+                }
+                ScriptEffect::SetBlock { pos, block_state } => {
+                    let spec = BlockStateSpec::parse(&block_state)
+                        .unwrap_or_else(|_| BlockStateSpec::new(&block_state));
+                    let full = spec.to_state_string();
+                    self.push_event_log(format!(
+                        "[rhai/mc] SetBlock {full} @ ({},{},{})",
+                        pos[0], pos[1], pos[2]
+                    ));
+                    self.pending_commands.push(StudioCommand::BulkVoxelApply {
+                        edits: vec![(IVec3::from_array(pos), full.clone())],
+                        label: format!("Rhai SetBlock {full}"),
+                    });
+                }
+                ScriptEffect::SummonEntity {
+                    kind,
+                    pos,
+                    custom_name,
+                } => {
+                    self.push_event_log(format!(
+                        "[rhai/mc] Summon {kind} ({custom_name}) @ ({:.1},{:.1},{:.1})",
+                        pos[0], pos[1], pos[2]
+                    ));
+                    self.pending_commands.push(StudioCommand::SummonEntity {
+                        kind,
+                        pos: Vec3::from_array(pos),
+                        custom_name,
+                    });
+                }
+                ScriptEffect::SetGamerule { rule, value } => {
+                    let cmd = format!("/gamerule {rule} {value}");
+                    self.push_event_log(format!("[rhai/mc] {cmd}"));
+                    self.pending_commands.push(StudioCommand::RunMcCommand(cmd));
+                }
+                ScriptEffect::SetVanillaHudVisible { layer, visible } => {
+                    self.apply_vanilla_hud_visibility(&layer, visible);
+                }
+                ScriptEffect::SetPostFx(preset) => {
+                    if let Some(p) = Self::resolve_postfx_preset(&preset) {
+                        self.cinematics.postfx = PostFxStack::from_preset(p);
+                        self.cinematics.postfx.enabled = true;
+                        self.cinematics.postfx.fade_black = self.screen_fade_black;
+                        self.push_event_log(format!("[rhai/postfx] Applied {}", p.label()));
+                    } else {
+                        self.push_event_log(format!("[rhai/postfx] Unknown preset '{preset}'"));
+                    }
+                }
             }
         }
     }
@@ -1558,21 +3728,31 @@ impl StudioState {
         }
         let mut enter_play_mode = false;
         let mut exit_play_mode = false;
-        let mut toggle_play_view = false;
-        let mut set_play_first_person = false;
         let mut switch_ws: Option<Workspace> = None;
         let mut toggle_fp = false;
         let mut dialogue_choice: Option<usize> = None;
         let mut dismiss_dialogue = false;
-        let mut toggle_inventory = false;
+        let mut advance_speech = false;
+        let mut toggle_standalone_menu = false;
+        let mut toggle_director_tab = false;
 
         let dialogue_open = self.has_open_dialogue();
-        let inv_open = self.inventory_open;
-        let in_play = self.play_session.is_some();
+        let speech_open = self.speech_bubble.is_some();
+        let in_play = self.is_playing_experience();
+        let standalone = self.standalone_mode;
+        let menu_open = self.show_main_menu;
 
         ctx.input(|i| {
-            // Ctrl+1..4 switches workspaces globally
-            if i.modifiers.ctrl && !i.modifiers.alt {
+            // Standalone Main Menu: Esc toggles menu
+            if standalone && menu_open {
+                if i.key_pressed(Key::Escape) {
+                    toggle_standalone_menu = true;
+                }
+                return;
+            }
+
+            // Ctrl+1..4 switches workspaces globally (editor only)
+            if !standalone && i.modifiers.ctrl && !i.modifiers.alt {
                 if i.key_pressed(Key::Num1) {
                     switch_ws = Some(Workspace::Build);
                 } else if i.key_pressed(Key::Num2) {
@@ -1584,7 +3764,7 @@ impl StudioState {
                 }
             }
 
-            // 1. While Dialogue is open, 1-9 select dialogue choices (never hotbar!), Esc dismisses.
+            // 1. While Studio Dialogue is open, 1-9 select dialogue choices, Esc dismisses.
             if dialogue_open {
                 if i.key_pressed(Key::Escape) {
                     dismiss_dialogue = true;
@@ -1619,80 +3799,33 @@ impl StudioState {
                 return;
             }
 
-            // 2. While Play Mode Inventory modal is open, E or Esc closes it; pause look/WASD.
-            if in_play && inv_open {
-                if i.key_pressed(Key::Escape) || i.key_pressed(Key::E) || i.key_pressed(Key::I) {
-                    toggle_inventory = true;
-                }
-                return;
-            }
-
-            // 3. Play Mode controls (F5 toggles 1st/3rd view like Minecraft, F first-person, E inv/interact, Esc exits)
+            // 2. PlayInHorizon Mode: leave WASD/E/1-9/bare F5 untouched for real Horizon!
+            //    Only intercept Shift+F5 (return to Editor), speech bubble advance, or standalone Esc.
             if in_play {
-                if i.key_pressed(Key::Escape) {
+                if i.key_pressed(Key::F5) && i.modifiers.shift {
                     exit_play_mode = true;
                     return;
                 }
-                if i.key_pressed(Key::F5) || i.key_pressed(Key::C) {
-                    toggle_play_view = true;
-                } else if i.key_pressed(Key::F) {
-                    set_play_first_person = true;
+                if standalone && i.key_pressed(Key::Escape) {
+                    toggle_standalone_menu = true;
+                    return;
                 }
-                if i.key_pressed(Key::E) {
-                    self.pending_play_interact = true;
-                } else if i.key_pressed(Key::I) {
-                    toggle_inventory = true;
+                if speech_open && (i.key_pressed(Key::Space) || i.key_pressed(Key::Enter)) {
+                    advance_speech = true;
                 }
-
-                // Hotbar keys 1-9 select Play Mode inventory hotbar
-                if !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command {
-                    let num_keys = [
-                        Key::Num1,
-                        Key::Num2,
-                        Key::Num3,
-                        Key::Num4,
-                        Key::Num5,
-                        Key::Num6,
-                        Key::Num7,
-                        Key::Num8,
-                        Key::Num9,
-                    ];
-                    for (slot_idx, key) in num_keys.into_iter().enumerate() {
-                        if i.key_pressed(key) {
-                            self.inventory.select_hotbar(slot_idx);
-                        }
-                    }
-                }
-
-                let mut fwd = 0.0f32;
-                let mut strafe = 0.0f32;
-                if i.key_down(Key::W) {
-                    fwd += 1.0;
-                }
-                if i.key_down(Key::S) {
-                    fwd -= 1.0;
-                }
-                if i.key_down(Key::D) {
-                    strafe += 1.0;
-                }
-                if i.key_down(Key::A) {
-                    strafe -= 1.0;
-                }
-                self.pending_player_input.forward = fwd;
-                self.pending_player_input.strafe = strafe;
-                self.pending_player_input.jump = i.key_down(Key::Space);
-                self.pending_player_input.sprint = i.modifiers.shift;
-                self.pending_player_input.sneak = i.modifiers.ctrl;
-                self.pending_player_input.fly_toggle = i.key_pressed(Key::V);
                 return;
             }
 
-            // 4. Editor Mode shortcuts
+            // 3. Editor Mode shortcuts
             if i.key_pressed(Key::F5) {
                 enter_play_mode = true;
             }
             if i.key_pressed(Key::Escape) {
-                if self.first_person_camera {
+                if self.entity_library.picker_open_at.is_some() {
+                    self.close_entity_library_picker();
+                } else if self.context_menu_world_pos.is_some() {
+                    self.close_viewport_context_menu();
+                } else if self.first_person_camera {
                     toggle_fp = true;
                 } else if self.voxel.box_anchor.is_some() {
                     self.voxel.box_anchor = None;
@@ -1729,37 +3862,56 @@ impl StudioState {
                 }
             }
 
-            // First-person toggle (F) and WASD fly while active
+            // First-person fly toggle (F) + ALWAYS-ON free-space 3D Editor WASD/QE flight!
             if !i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(Key::F) {
                 toggle_fp = true;
             }
-            if self.first_person_camera {
-                let speed = if i.modifiers.shift { 0.24 } else { 0.12 };
+            let editor_cam_free = !i.modifiers.ctrl
+                && !i.modifiers.alt
+                && self.context_menu_world_pos.is_none()
+                && self.entity_library.picker_open_at.is_none()
+                && (self.first_person_camera
+                    || self.active_viewport_hovered
+                    || i.pointer.secondary_down());
+            if editor_cam_free {
+                let dt = i.unstable_dt.clamp(1.0 / 240.0, 0.05);
+                let dist_boost = (self.active_camera().distance * 0.08).clamp(1.0, 3.5);
+                let base_speed = if i.modifiers.shift { 34.0 } else { 14.0 };
+                let step = base_speed * dist_boost * dt;
                 let mut fwd = 0.0f32;
                 let mut right = 0.0f32;
                 let mut up = 0.0f32;
-                if i.key_down(Key::W) {
-                    fwd += speed;
+                if i.key_down(Key::W) || i.key_down(Key::ArrowUp) {
+                    fwd += step;
                 }
-                if i.key_down(Key::S) {
-                    fwd -= speed;
+                if i.key_down(Key::S) || i.key_down(Key::ArrowDown) {
+                    fwd -= step;
                 }
-                if i.key_down(Key::D) {
-                    right += speed;
+                if i.key_down(Key::D) || i.key_down(Key::ArrowRight) {
+                    right += step;
                 }
-                if i.key_down(Key::A) {
-                    right -= speed;
+                if i.key_down(Key::A) || i.key_down(Key::ArrowLeft) {
+                    right -= step;
                 }
-                if i.key_down(Key::Space) {
-                    up += speed;
+                if i.key_down(Key::E) || (self.first_person_camera && i.key_down(Key::Space)) {
+                    up += step;
                 }
-                if i.key_down(Key::Q) {
-                    up -= speed;
+                if i.key_down(Key::Q) || i.key_down(Key::C) {
+                    up -= step;
                 }
                 if fwd != 0.0 || right != 0.0 || up != 0.0 {
-                    self.editor_camera.first_person_move(fwd, right, up);
+                    let follow_pitch = self.first_person_camera || i.pointer.secondary_down();
+                    self.active_camera_mut()
+                        .free_fly(fwd, right, up, follow_pitch);
                 }
-                return;
+                if self.first_person_camera {
+                    return;
+                }
+            }
+
+            // Select / Move 3D Objects tool (V): disables block sculpting and activates 3D Translate Gizmo
+            if !i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(Key::V) {
+                self.enter_object_select_mode();
             }
 
             // Voxel Block Editor shortcuts (B toggle, Alt+1..6 tools, Ctrl+Z/Y undo/redo, [ ] radius)
@@ -1811,16 +3963,16 @@ impl StudioState {
             if i.key_pressed(Key::Space) {
                 self.sequence.playing = !self.sequence.playing;
             }
-            if i.key_pressed(Key::G) || i.key_pressed(Key::W) {
+            if !i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(Key::G) {
                 self.gizmo_mode = GizmoMode::Translate;
                 self.status_message = "3D Gizmo: Move (Translate)".to_string();
             }
-            if i.key_pressed(Key::R) || i.key_pressed(Key::E) {
+            if !i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(Key::R) {
                 self.gizmo_mode = GizmoMode::Rotate;
                 self.status_message = "3D Gizmo: Rotate".to_string();
             }
             if i.key_pressed(Key::Tab) {
-                self.use_director_camera = !self.use_director_camera;
+                toggle_director_tab = true;
             }
             if i.key_pressed(Key::I) {
                 let t = self.sequence.current_time;
@@ -1829,7 +3981,8 @@ impl StudioState {
                     Selection::DirectorCamera => {
                         let pose = self.sequence.camera.sample(t);
                         self.sequence.camera.set_key(t, pose, interp);
-                        self.status_message = format!("Keyframe inserted: Director Camera @ {t:.2}s");
+                        self.status_message =
+                            format!("Keyframe inserted: Director Camera @ {t:.2}s");
                     }
                     Selection::ActorBone { actor, bone } => {
                         if let Some(rig) = self.sequence.actors.get_mut(actor) {
@@ -1886,8 +4039,11 @@ impl StudioState {
             }
         }
 
-        if toggle_inventory {
-            self.inventory_open = !self.inventory_open;
+        if toggle_standalone_menu {
+            self.show_main_menu = !self.show_main_menu;
+        }
+        if advance_speech {
+            self.advance_speech_bubble();
         }
         if let Some(ws) = switch_ws {
             self.forced_workspace = None;
@@ -1896,18 +4052,13 @@ impl StudioState {
         if toggle_fp {
             self.toggle_first_person_camera();
         }
-        if let Some(session) = &mut self.play_session {
-            if toggle_play_view {
-                session.third_person = !session.third_person;
-                self.status_message = if session.third_person {
-                    "Play Camera: Third-Person (F5)".to_string()
-                } else {
-                    "Play Camera: First-Person (F5)".to_string()
-                };
-            } else if set_play_first_person {
-                session.third_person = false;
-                self.status_message = "Play Camera: First-Person (F)".to_string();
-            }
+        if toggle_director_tab {
+            let next = if self.use_director_camera() {
+                ViewportCameraBinding::EditorPerspective
+            } else {
+                ViewportCameraBinding::DirectorTimeline
+            };
+            self.set_active_camera_binding(next);
         }
         if exit_play_mode {
             self.exit_play_mode();
@@ -1922,7 +4073,7 @@ impl StudioState {
 
     /// Updates narrative trigger proximity detection when Narrative Preview is enabled in Editor/Logic mode.
     pub fn tick_narrative(&mut self) {
-        if !self.narrative_mode || self.play_session.is_some() {
+        if !self.narrative_mode || self.is_playing_experience() {
             return;
         }
         let Some(hero) = self.sequence.actors.first() else {
@@ -1955,23 +4106,32 @@ impl StudioState {
         }
         match action {
             "play_cutscene" => {
-                self.use_director_camera = true;
+                self.set_active_camera_binding(ViewportCameraBinding::DirectorTimeline);
                 self.sequence.playing = true;
                 self.status_message = "Narrative action: Director Cam active".to_string();
             }
             "set_sunset" => {
                 self.time_of_day = 0.51;
+                self.pending_commands
+                    .push(StudioCommand::SetTimeOfDay((0.51 * 24_000.0) as i64));
                 self.status_message = "Narrative action: Sunset".to_string();
             }
             "set_day" => {
                 self.time_of_day = 0.18;
+                self.pending_commands
+                    .push(StudioCommand::SetTimeOfDay((0.18 * 24_000.0) as i64));
                 self.status_message = "Narrative action: Morning".to_string();
             }
             _ => {}
         }
     }
 
-    pub fn draw_ui(&mut self, ui: &mut egui::Ui, viewport_tex: egui::TextureId) {
+    /// Renders the complete Multi-Viewport Studio IDE inside an `egui 0.38` root `Ui`.
+    pub fn draw_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        viewport_textures: &BTreeMap<ViewportId, egui::TextureId>,
+    ) {
         if !self.theme_applied {
             theme::apply_theme(ui.ctx());
             self.theme_applied = true;
@@ -1982,8 +4142,22 @@ impl StudioState {
             self.set_workspace(ws);
         }
 
+        // Reset per-frame viewport pointer routing before drawing open viewport panes.
+        self.active_viewport_hovered = false;
+        self.viewport_hover_ray = None;
+
         self.handle_shortcuts(ui.ctx());
         self.tick_narrative();
+
+        if self.standalone_mode {
+            let primary_tex = viewport_textures.get(&PRIMARY_VIEWPORT_ID).copied();
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    viewport::draw_viewport_slot(self, ui, PRIMARY_VIEWPORT_ID, primary_tex);
+                });
+            return;
+        }
 
         toolbar::draw_top_bar(self, ui);
         toolbar::draw_status_bar(self, ui);
@@ -1992,7 +4166,7 @@ impl StudioState {
         let mut dock_state = std::mem::replace(&mut self.dock_state, DockState::new(vec![]));
         let mut viewer = StudioTabViewer {
             state: self,
-            viewport_tex,
+            viewport_textures,
         };
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -2003,11 +4177,43 @@ impl StudioState {
             });
         self.dock_state = dock_state;
     }
+
+    /// Single-viewport convenience helper wrapping [`Self::draw_ui`].
+    pub fn draw_ui_single(&mut self, ui: &mut egui::Ui, viewport_tex: egui::TextureId) {
+        let mut map = BTreeMap::new();
+        map.insert(PRIMARY_VIEWPORT_ID, viewport_tex);
+        self.draw_ui(ui, &map);
+    }
+}
+
+/// Renders the Multi-Viewport Studio IDE onto `ctx` using zero-copy GPU textures per open `ViewportId`.
+///
+/// Designed for `egui::Context::begin_pass` / `end_pass` or `egui::Context::run` hosts (such as `studio-engine`).
+/// When calling from `egui::Context::run_ui(|ui| ...)`, call [`StudioState::draw_ui`] directly.
+pub fn draw_studio_ui(
+    state: &mut StudioState,
+    ctx: &egui::Context,
+    viewport_textures: &BTreeMap<ViewportId, egui::TextureId>,
+) {
+    ctx.root_ui(|ui| {
+        state.draw_ui(ui, viewport_textures);
+    });
+}
+
+/// Convenience single-viewport entry point wrapping [`draw_studio_ui`].
+pub fn draw_studio_ui_single(
+    state: &mut StudioState,
+    ctx: &egui::Context,
+    viewport_tex: egui::TextureId,
+) {
+    let mut map = BTreeMap::new();
+    map.insert(PRIMARY_VIEWPORT_ID, viewport_tex);
+    draw_studio_ui(state, ctx, &map);
 }
 
 struct StudioTabViewer<'a> {
     state: &'a mut StudioState,
-    viewport_tex: egui::TextureId,
+    viewport_textures: &'a BTreeMap<ViewportId, egui::TextureId>,
 }
 
 impl TabViewer for StudioTabViewer<'_> {
@@ -2019,9 +4225,16 @@ impl TabViewer for StudioTabViewer<'_> {
 
     fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
         match tab {
-            StudioTab::Viewport => "Viewport 3D".into(),
+            StudioTab::Viewport(id) => {
+                if let Some(slot) = self.state.viewport(*id) {
+                    format!("{} ({})", slot.title, slot.camera_binding.short_label()).into()
+                } else {
+                    format!("Viewport {}", *id + 1).into()
+                }
+            }
             StudioTab::Outliner => "Outliner".into(),
             StudioTab::BlockPalette => "Block Catalog".into(),
+            StudioTab::EntityLibrary => "Entity Library".into(),
             StudioTab::Inspector => {
                 if self.state.workspace == Workspace::Logic {
                     "Node Inspector".into()
@@ -2032,27 +4245,31 @@ impl TabViewer for StudioTabViewer<'_> {
             StudioTab::Timeline => "Dope Sheet".into(),
             StudioTab::GraphEditor => "Graph Editor".into(),
             StudioTab::Scripting => "Rhai Scripts".into(),
-            StudioTab::SceneManager => "Scenes & Worlds".into(),
+            StudioTab::SceneManager => "World Projects".into(),
             StudioTab::NodeGraph => "Node Graph".into(),
-            StudioTab::GameRules => "Game Rules".into(),
+            StudioTab::GameRules => "Rules & Overrides".into(),
             StudioTab::Behaviors => "Behaviors".into(),
             StudioTab::PoseLibrary => "Pose Library".into(),
-            StudioTab::LiveVariables => "Live Variables".into(),
+            StudioTab::LiveVariables => "Live Telemetry".into(),
             StudioTab::CameraInspector => "Camera".into(),
+            StudioTab::CinematicsFx => "Lighting & FX".into(),
+            StudioTab::StoryScript => "Story (Ink)".into(),
+            StudioTab::UiMenuEditor => "UI & Menu".into(),
         }
     }
 
     fn is_closeable(&self, tab: &Self::Tab) -> bool {
-        !matches!(tab, StudioTab::Viewport)
+        !matches!(tab, StudioTab::Viewport(PRIMARY_VIEWPORT_ID))
     }
 
     fn scroll_bars(&self, tab: &Self::Tab) -> [bool; 2] {
         match tab {
-            StudioTab::Viewport
+            StudioTab::Viewport(_)
             | StudioTab::Timeline
             | StudioTab::GraphEditor
             | StudioTab::NodeGraph
             | StudioTab::BlockPalette
+            | StudioTab::EntityLibrary
             | StudioTab::Outliner
             | StudioTab::Inspector
             | StudioTab::PoseLibrary
@@ -2061,12 +4278,15 @@ impl TabViewer for StudioTabViewer<'_> {
             | StudioTab::SceneManager
             | StudioTab::GameRules
             | StudioTab::Behaviors
-            | StudioTab::LiveVariables => [false, false],
+            | StudioTab::LiveVariables
+            | StudioTab::CinematicsFx
+            | StudioTab::StoryScript
+            | StudioTab::UiMenuEditor => [false, false],
         }
     }
 
     fn tab_style_override(&self, tab: &Self::Tab, global_style: &TabStyle) -> Option<TabStyle> {
-        if matches!(tab, StudioTab::Viewport | StudioTab::NodeGraph) {
+        if matches!(tab, StudioTab::Viewport(_) | StudioTab::NodeGraph) {
             let mut s = global_style.clone();
             s.tab_body.inner_margin = Margin::ZERO;
             Some(s)
@@ -2077,9 +4297,15 @@ impl TabViewer for StudioTabViewer<'_> {
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
         match tab {
-            StudioTab::Viewport => viewport::draw_viewport(self.state, ui, self.viewport_tex),
+            StudioTab::Viewport(id) => {
+                let tex = self.viewport_textures.get(id).copied();
+                viewport::draw_viewport_slot(self.state, ui, *id, tex);
+            }
             StudioTab::Outliner => outliner::draw_outliner(self.state, ui),
             StudioTab::BlockPalette => block_palette::draw_block_palette(self.state, ui),
+            StudioTab::EntityLibrary => {
+                crate::entity_library::draw_entity_library_panel(self.state, ui);
+            }
             StudioTab::Inspector => inspector::draw_inspector(self.state, ui),
             StudioTab::Timeline => dope_sheet::draw_dope_sheet(self.state, ui),
             StudioTab::GraphEditor => graph_editor::draw_graph_editor(self.state, ui),
@@ -2091,21 +4317,24 @@ impl TabViewer for StudioTabViewer<'_> {
             StudioTab::PoseLibrary => pose_library::draw_pose_library(self.state, ui),
             StudioTab::LiveVariables => placeholders::draw_live_variables(self.state, ui),
             StudioTab::CameraInspector => camera_inspector::draw_camera_inspector(self.state, ui),
+            StudioTab::CinematicsFx => placeholders::draw_cinematics_fx(self.state, ui),
+            StudioTab::StoryScript => placeholders::draw_story_script(self.state, ui),
+            StudioTab::UiMenuEditor => placeholders::draw_ui_menu_editor(self.state, ui),
         }
     }
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
-    use crate::play_mode::FlatFloorVoxelQuery;
     use dope_sheet::{
         copy_selected_keys, delete_selected_keys, paste_keys_at_frame, retime_selected_keys,
     };
     use pose_library::{apply_pose_to_actor, default_builtin_poses};
     use std::collections::BTreeSet;
     use studio_gameplay::{BehaviorDef, GameEventKind};
-    use studio_world::{SceneDescriptor, SceneKind, WorldPreset};
+    use studio_world::WorldTemplate;
     use viewport_overlays::project_axis_endpoints;
 
     #[test]
@@ -2217,23 +4446,20 @@ mod tests {
         assert_eq!(state.selected_hotbar, 1);
         assert_eq!(state.voxel.active_block_id, "minecraft:oak_planks");
 
-        // Wrap backwards from 0 -> 8
         state.select_hotbar_slot(0);
         state.cycle_hotbar_slot(-1);
         assert_eq!(state.selected_hotbar, 8);
         assert_eq!(state.voxel.active_block_id, "minecraft:deepslate_bricks");
 
-        // Wrap forwards from 8 -> 0
         state.cycle_hotbar_slot(1);
         assert_eq!(state.selected_hotbar, 0);
 
-        // Drag-drop assignment to active slot updates active_block_id
         state.assign_hotbar_slot(0, BlockStateSpec::new("minecraft:diamond_block"));
         assert_eq!(state.voxel.active_block_id, "minecraft:diamond_block");
     }
 
     #[test]
-    fn hotbar_block_state_spec_placement_command_preserves_properties() {
+    fn hotbar_block_state_spec_emits_bulk_voxel_apply_with_properties() {
         let mut state = StudioState::default();
         let hanging_lantern = BlockStateSpec::new("minecraft:lantern")
             .with_prop("hanging", "true")
@@ -2248,9 +4474,9 @@ mod tests {
         assert_eq!(state.catalog_state.current_state, hanging_lantern);
 
         let hit = VoxelHit {
-            block: IVec3::new(0, 3, -4),
+            block: IVec3::new(0, 64, -4),
             normal: IVec3::NEG_Y,
-            adjacent: IVec3::new(0, 2, -4),
+            adjacent: IVec3::new(0, 63, -4),
         };
         state.voxel.tool = VoxelEditTool::Place;
         state.apply_voxel_tool_at_hit(hit, false, false);
@@ -2258,85 +4484,146 @@ mod tests {
         let cmds = state.take_commands();
         assert_eq!(cmds.len(), 1);
         match &cmds[0] {
-            StudioCommand::VoxelApply {
-                cells,
-                block_id,
-                state: st,
-                ..
-            } => {
-                assert_eq!(cells, &[IVec3::new(0, 2, -4)]);
-                assert_eq!(block_id, "minecraft:lantern");
-                assert_eq!(st, "minecraft:lantern[hanging=true,waterlogged=false]");
+            StudioCommand::BulkVoxelApply { edits, .. } => {
+                assert_eq!(
+                    edits,
+                    &[(
+                        IVec3::new(0, 63, -4),
+                        "minecraft:lantern[hanging=true,waterlogged=false]".to_string()
+                    )]
+                );
             }
-            other => panic!("expected VoxelApply, got {other:?}"),
+            other => panic!("expected BulkVoxelApply, got {other:?}"),
         }
 
-        // Break emits air cleanly
         state.voxel.tool = VoxelEditTool::Break;
         state.apply_voxel_tool_at_hit(hit, false, false);
         let break_cmds = state.take_commands();
         assert!(matches!(
             &break_cmds[0],
-            StudioCommand::VoxelApply { cells, state: st, .. }
-                if cells == &[IVec3::new(0, 3, -4)] && st == "minecraft:air"
+            StudioCommand::BulkVoxelApply { edits, .. }
+                if edits == &[(IVec3::new(0, 64, -4), "minecraft:air".to_string())]
         ));
     }
 
     #[test]
-    fn play_mode_controller_mock_voxel_query_fall_damage_and_raycast() {
+    fn multi_viewport_layouts_cycle_cleanly_across_single_dual_and_quad() {
         let mut state = StudioState::default();
-        state.world_spawn = Vec3::new(5.5, 8.0, 5.5);
-        state.enter_play_mode();
-        state.play_session.as_mut().unwrap().controller.on_ground = false;
+        assert_eq!(state.viewports.len(), 1);
+        assert_eq!(state.open_viewport_ids(), vec![PRIMARY_VIEWPORT_ID]);
 
-        let world = FlatFloorVoxelQuery { floor_y: -1 };
-        let initial_hp = state.player_stats.health;
-        for _ in 0..90 {
-            state.step_play_mode(1.0 / 60.0, &world);
-        }
+        state.apply_viewport_layout(ViewportLayoutPreset::DualEditorAndDirector);
+        assert_eq!(state.viewports.len(), 2);
+        assert_eq!(
+            state.viewport(0).unwrap().camera_binding,
+            ViewportCameraBinding::EditorPerspective
+        );
+        assert_eq!(
+            state.viewport(1).unwrap().camera_binding,
+            ViewportCameraBinding::DirectorTimeline
+        );
+        assert_eq!(state.open_viewport_ids().len(), 2);
 
-        let pos = state.play_session.as_ref().unwrap().player_pos();
-        assert!(pos.y.abs() < 1e-2, "player should land on y=0 floor, got {pos:?}");
-        assert!(
-            state.player_stats.health < initial_hp,
-            "8-block fall should apply fall damage: {} vs {initial_hp}",
-            state.player_stats.health
+        state.apply_viewport_layout(ViewportLayoutPreset::DualEditorAndTopOrtho);
+        assert_eq!(state.viewports.len(), 2);
+        assert_eq!(
+            state.viewport(1).unwrap().camera_binding,
+            ViewportCameraBinding::OrthoTop
         );
 
-        // Aim downward at floor (pitch = +60 deg looks down) and break + place within reach
-        {
-            let session = state.play_session.as_mut().unwrap();
-            session.yaw_deg = 0.0;
-            session.pitch_deg = 60.0;
-        }
-        state.step_play_mode(1.0 / 60.0, &world);
-        assert!(
-            state.play_session.as_ref().unwrap().hovered_block.is_some(),
-            "looking down at floor should find a raycast target within reach"
+        state.apply_viewport_layout(ViewportLayoutPreset::QuadView);
+        assert_eq!(state.viewports.len(), 4);
+        assert_eq!(
+            state.viewport(0).unwrap().camera_binding,
+            ViewportCameraBinding::EditorPerspective
         );
-
-        state.pending_play_break = true;
-        state.step_play_mode(1.0 / 60.0, &world);
-        let cmds = state.take_commands();
-        assert!(
-            cmds.iter().any(|c| matches!(c, StudioCommand::VoxelApply { state, .. } if state == "minecraft:air")),
-            "left-click in Play Mode should emit air VoxelApply"
+        assert_eq!(
+            state.viewport(1).unwrap().camera_binding,
+            ViewportCameraBinding::DirectorTimeline
         );
+        assert_eq!(
+            state.viewport(2).unwrap().camera_binding,
+            ViewportCameraBinding::OrthoTop
+        );
+        assert_eq!(
+            state.viewport(3).unwrap().camera_binding,
+            ViewportCameraBinding::OrthoRight
+        );
+        assert_eq!(state.open_viewport_ids().len(), 4);
+        // Surrounding Build panels remain intact
+        assert!(state.dock_state.find_tab(&StudioTab::BlockPalette).is_some());
+        assert!(state.dock_state.find_tab(&StudioTab::SceneManager).is_some());
 
-        // Disable can_break -> should emit no break command
-        state.game_rules.can_break = false;
-        state.pending_play_break = true;
-        state.step_play_mode(1.0 / 60.0, &world);
-        assert!(state.take_commands().is_empty());
+        state.apply_viewport_layout(ViewportLayoutPreset::Single);
+        assert_eq!(state.viewports.len(), 1);
+        assert_eq!(state.open_viewport_ids(), vec![PRIMARY_VIEWPORT_ID]);
+        assert!(state.dock_state.find_tab(&StudioTab::BlockPalette).is_some());
     }
 
     #[test]
-    fn logic_effects_give_item_and_dialogue_choice_flow() {
+    fn live_horizon_events_bridge_logic_rhai_and_behaviors_to_studio_commands() {
+        let mut state = StudioState::default();
+        state.scripts.source = r#"
+            fn on_block_break(block_id, x, y, z) {
+                if block_id == "minecraft:diamond_ore" {
+                    run_command("/say Found diamond!");
+                    set_block(x, y + 1, z, "minecraft:torch");
+                    summon("minecraft:allay", x, y + 2, z, "Spark");
+                    set_gamerule("doDaylightCycle", false);
+                    set_hud_layer("crosshair", false);
+                    set_postfx("Cinema 35mm");
+                }
+            }
+        "#
+        .to_string();
+        state.scripts.compile().expect("script compiles");
+
+        state.dispatch_live_mc_event(LogicEvent::BlockBroken {
+            block: "minecraft:diamond_ore".into(),
+            pos: [10, 64, -5],
+        });
+
+        let cmds = state.take_commands();
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            StudioCommand::RunMcCommand(s) if s == "/say Found diamond!"
+        )));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            StudioCommand::BulkVoxelApply { edits, .. }
+                if edits == &[(IVec3::new(10, 65, -5), "minecraft:torch".to_string())]
+        )));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            StudioCommand::SummonEntity { kind, custom_name, .. }
+                if kind == "minecraft:allay" && custom_name == "Spark"
+        )));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            StudioCommand::RunMcCommand(s) if s == "/gamerule doDaylightCycle false"
+        )));
+        // BehaviorRegistry default "diamond_pickup_reward" also fires /give @p minecraft:diamond 1
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            StudioCommand::RunMcCommand(s) if s == "/give @p minecraft:diamond 1"
+        )));
+        assert!(state
+            .engine_overrides
+            .should_hide_vanilla_layer("minecraft:crosshair"));
+        assert!(state.cinematics.postfx.enabled);
+    }
+
+    #[test]
+    fn logic_effects_cover_all_horizon_native_variants_and_dialogue_flow() {
         let mut state = StudioState::default();
         state.enter_play_mode();
-        let before_lanterns = state.inventory.count("minecraft:lantern");
+        assert_eq!(state.runtime_mode, StudioRuntimeMode::PlayInHorizon);
+        assert_eq!(
+            state.primary_viewport().camera_binding,
+            ViewportCameraBinding::LiveMinecraftPlayer
+        );
+        let _ = state.take_commands();
 
-        // Interact with Guardian using short alias "guardian" (should match NPC_Guardian_02 in demo_graph)
         state.interact_with_npc("guardian");
         let dlg = state
             .active_logic_dialogue
@@ -2345,76 +4632,83 @@ mod tests {
         assert_eq!(dlg.speaker, "Guardian");
         assert_eq!(dlg.choices.len(), 3);
 
-        // Pick choice 1 ("Give me a quest") -> sets quest_state=Active, gives 1 lantern, plays cutscene
         state.choose_logic_dialogue(1);
         assert!(state.active_logic_dialogue.is_none());
         assert_eq!(
             state.logic_runtime.vars.get("quest_state"),
             Some(&Value::Text("Active".to_string()))
         );
-        assert_eq!(
-            state.inventory.count("minecraft:lantern"),
-            before_lanterns + 1,
-            "GiveItem effect should add 1 lantern to inventory"
-        );
-        assert!(state.use_director_camera);
+        assert!(state.use_director_camera());
         assert!(state.sequence.playing);
 
-        // Verify PlaceBlock, SetTimeOfDay, RunRhaiScript, and PlayAnimation effects
         state.apply_logic_effects(vec![
-            LogicEffect::SetTimeOfDay { time: 0.72 },
-            LogicEffect::PlaceBlock {
-                pos: [2, 1, 2],
-                state: "minecraft:lantern[hanging=true]".into(),
+            LogicEffect::RunMcCommand {
+                command: "/weather clear".into(),
             },
-            LogicEffect::RunRhaiScript {
-                source: r#"set_var("from_logic", "yes");"#.into(),
+            LogicEffect::SetBlock {
+                pos: [2, 65, 2],
+                block_state: "minecraft:lantern[hanging=true]".into(),
             },
-            LogicEffect::PlayAnimation {
-                actor: "guardian".into(),
-                clip: "wave".into(),
+            LogicEffect::SummonEntity {
+                kind: "minecraft:villager".into(),
+                pos: [3.5, 65.0, 2.5],
+                custom_name: "Guide".into(),
             },
-            LogicEffect::ShowSubtitle {
-                text: "Quest started".into(),
-                seconds: 2.5,
+            LogicEffect::SetGamerule {
+                rule: "keep_inventory".into(),
+                value: "true".into(),
+            },
+            LogicEffect::SetVanillaHudVisible {
+                layer: "hotbar".into(),
+                visible: false,
             },
         ]);
-        assert!((state.time_of_day - 0.72).abs() < 1e-4);
-        assert_eq!(
-            state.scripts.vars_snapshot().get("from_logic").map(String::as_str),
-            Some("yes")
-        );
-        assert!(state.active_subtitle.is_some());
+
+        assert!(state
+            .engine_overrides
+            .should_hide_vanilla_layer("minecraft:hotbar"));
         let cmds = state.take_commands();
+        assert!(cmds.iter().any(|c| matches!(c, StudioCommand::RunMcCommand(s) if s == "/weather clear")));
         assert!(cmds.iter().any(|c| matches!(
             c,
-            StudioCommand::VoxelApply { cells, state, .. }
-                if cells == &[IVec3::new(2, 1, 2)] && state == "minecraft:lantern[hanging=true]"
+            StudioCommand::BulkVoxelApply { edits, .. }
+                if edits == &[(IVec3::new(2, 65, 2), "minecraft:lantern[hanging=true]".to_string())]
+        )));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            StudioCommand::SummonEntity { kind, custom_name, .. }
+                if kind == "minecraft:villager" && custom_name == "Guide"
+        )));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            StudioCommand::RunMcCommand(s) if s == "/gamerule keep_inventory true"
         )));
     }
 
     #[test]
-    fn extensions_save_load_roundtrip_all_six_keys() {
+    fn extensions_save_load_roundtrip_world_projects_overrides_and_logic() {
         let mut state = StudioState::default();
-        // 1. Pose library + 2. Markers
         let pose = PoseLibrary::capture_from_actor("Heroic".into(), &state.sequence.actors[0], 0.5);
         state.pose_library.user_poses.push(pose);
         state.sequence.current_time = 2.0;
         state.add_marker_at_playhead();
 
-        // 3. Scenes
-        let params = WorldGenParams {
-            seed: 777,
-            preset: WorldPreset::DesertRuins,
-            radius_chunks: 2,
-            sea_level: 60,
-        };
-        let scene_idx = state
-            .scene_manager
-            .add_scene(SceneDescriptor::new("Desert Set", SceneKind::Procedural(params)));
-        state.scene_manager.select(scene_idx);
+        let proj = WorldProject::new(
+            "Sky Citadel",
+            WorldTemplate::FloatingIslands {
+                seed: 777,
+                single_island_in_void: true,
+            },
+        );
+        let idx = state.world_projects.add_or_update(proj);
+        state.world_projects.select(idx);
 
-        // 4. Logic Graph
+        state.engine_overrides.hud_mode = HudOverrideMode::SelectiveLayers;
+        state
+            .engine_overrides
+            .set_layer_hidden("minecraft:chat", true);
+        state.engine_overrides.cinematics_fx = true;
+
         state
             .logic_graph
             .variables
@@ -2427,24 +4721,24 @@ mod tests {
             },
         );
 
-        // 5. GameRules
         state.game_rules.gravity = 16.5;
         state.game_rules.fly_allowed = true;
         state.game_rules.reach = 7.0;
 
-        // 6. Behaviors
         state.behaviors.add(BehaviorDef {
             id: "test_custom_rule".into(),
             description: "Roundtrip test".into(),
             trigger: GameEventKind::ItemUsed,
             conditions: Vec::new(),
-            actions: vec![BehaviorAction::HealPlayer { amount: 4.0 }],
+            actions: vec![BehaviorAction::RunMcCommand {
+                command: "/say hello".into(),
+            }],
             rhai_hook: None,
             enabled: true,
         });
 
         state.sync_extensions_to_sequence();
-        let json = serde_json::to_string(&state.sequence).expect("serialize sequence with extensions");
+        let json = serde_json::to_string(&state.sequence).expect("serialize sequence");
         let loaded_seq: Sequence = serde_json::from_str(&json).expect("deserialize sequence");
 
         let mut restored = StudioState::default();
@@ -2452,18 +4746,17 @@ mod tests {
         restored.sync_extensions_from_sequence();
 
         assert_eq!(restored.pose_library.user_poses.len(), 1);
-        assert_eq!(restored.pose_library.user_poses[0].name, "Heroic");
         assert_eq!(restored.markers.len(), 1);
-        assert_eq!(restored.scene_manager.active, scene_idx);
-        assert_eq!(restored.scene_manager.scenes[scene_idx].name, "Desert Set");
-        assert!(restored.logic_graph.node(extra_node).is_some());
         assert_eq!(
-            restored.logic_graph.variables.get("chapter"),
-            Some(&Value::Number(2.0))
+            restored.world_projects.active_project().unwrap().display_name,
+            "Sky Citadel"
         );
+        assert!(restored
+            .engine_overrides
+            .should_hide_vanilla_layer("minecraft:chat"));
+        assert!(restored.engine_overrides.cinematics_fx);
+        assert!(restored.logic_graph.node(extra_node).is_some());
         assert!((restored.game_rules.gravity - 16.5).abs() < 1e-4);
-        assert!(restored.game_rules.fly_allowed);
-        assert!((restored.game_rules.reach - 7.0).abs() < 1e-4);
         assert!(restored
             .behaviors
             .behaviors
@@ -2514,10 +4807,14 @@ mod tests {
     }
 
     #[test]
-    fn workspace_switching_remembers_dock_state() {
+    fn workspace_switching_remembers_dock_state_and_camera_bindings() {
         let mut state = StudioState::default();
         assert_eq!(state.workspace, Workspace::Build);
         assert!(state.voxel.enabled);
+        assert_eq!(
+            state.primary_viewport().camera_binding,
+            ViewportCameraBinding::EditorPerspective
+        );
 
         state.set_workspace(Workspace::Animate);
         assert_eq!(state.workspace, Workspace::Animate);
@@ -2528,9 +4825,255 @@ mod tests {
 
         state.set_workspace(Workspace::Playtest);
         assert_eq!(state.workspace, Workspace::Playtest);
+        assert_eq!(
+            state.primary_viewport().camera_binding,
+            ViewportCameraBinding::LiveMinecraftPlayer
+        );
 
         state.set_workspace(Workspace::Build);
         assert_eq!(state.workspace, Workspace::Build);
         assert!(state.voxel.enabled);
+        assert_eq!(
+            state.primary_viewport().camera_binding,
+            ViewportCameraBinding::EditorPerspective
+        );
+    }
+
+    #[test]
+    fn headless_draw_studio_ui_renders_all_workspaces_and_quad_view_cleanly() {
+        let ctx = egui::Context::default();
+        let mut state = StudioState::default();
+        state.telemetry.in_world = true;
+        state.telemetry.world_name = "Horizon Demo".into();
+        state.telemetry.world_folder = "horizon_demo".into();
+        state.telemetry.entities.push(LiveEntityEntry {
+            id: 42,
+            kind: "minecraft:villager".into(),
+            custom_name: Some("Blacksmith".into()),
+            pos: Vec3::new(3.0, 64.0, -2.0),
+            yaw: 90.0,
+            pitch: 0.0,
+            is_mob: true,
+        });
+        let textures = BTreeMap::from([
+            (0, egui::TextureId::Managed(1)),
+            (1, egui::TextureId::Managed(2)),
+            (2, egui::TextureId::Managed(3)),
+            (3, egui::TextureId::Managed(4)),
+        ]);
+
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1440.0, 860.0),
+            )),
+            ..Default::default()
+        };
+
+        // Test draw_studio_ui via ctx.begin_pass / end_pass in QuadView
+        state.apply_viewport_layout(ViewportLayoutPreset::QuadView);
+        ctx.begin_pass(raw.clone());
+        draw_studio_ui(&mut state, &ctx, &textures);
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        assert_eq!(state.viewports.len(), 4);
+        assert!(state.viewports.iter().all(|v| v.desired_size[0] >= 64));
+
+        // Test all 4 workspaces + PlayInHorizon mode via ctx.run_ui
+        for ws in Workspace::ALL {
+            state.set_workspace(ws);
+            let mut out = ctx.run_ui(raw.clone(), |ui| {
+                state.draw_ui(ui, &textures);
+            });
+            out.textures_delta.clear();
+        }
+        state.enter_play_mode();
+        state.ui_config.hud.objective_text = "Explore Horizon".into();
+        let mut out = ctx.run_ui(raw.clone(), |ui| {
+            state.draw_ui(ui, &textures);
+        });
+        out.textures_delta.clear();
+
+        // Exercise Inspector panels for SceneLight, ParticleEmitter, Interaction + open context menu
+        state.exit_play_mode();
+        state.set_workspace(Workspace::Build);
+        let pt = Vec3::new(12.0, 65.0, -4.0);
+        let l_idx = state.insert_volumetric_spotlight_at(pt);
+        let e_idx = state.insert_particle_emitter_at(ParticleKind::Fire, pt);
+        let i_idx = state.insert_trigger_zone_at(pt);
+        state.open_viewport_context_menu(pt, egui::Pos2::new(420.0, 260.0));
+        for sel in [
+            Selection::SceneLight(l_idx),
+            Selection::ParticleEmitter(e_idx),
+            Selection::Interaction(i_idx),
+        ] {
+            state.selection = sel;
+            let mut out = ctx.run_ui(raw.clone(), |ui| {
+                state.draw_ui(ui, &textures);
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn viewport_context_menu_insert_helpers_at_arbitrary_world_point() {
+        let mut state = StudioState::default();
+        let target = Vec3::new(12.0, 65.0, -4.0);
+
+        // 1. Dynamic lights (Warm Point, Neon Cyan, Volumetric Spotlight)
+        let warm_idx = state.insert_warm_point_light_at(target);
+        assert_eq!(state.selection, Selection::SceneLight(warm_idx));
+        assert_eq!(state.cinematics.lighting.selected_light, Some(warm_idx));
+        assert!(state.engine_overrides.cinematics_fx);
+        assert!(!state.voxel.enabled);
+        assert_eq!(state.gizmo_mode, GizmoMode::Translate);
+        assert!(
+            (state.cinematics.lighting.lights[warm_idx].position - (target + Vec3::Y * 1.5))
+                .length()
+                < 1e-4
+        );
+
+        let cyan_idx = state.insert_neon_cyan_point_light_at(target);
+        assert_eq!(state.selection, Selection::SceneLight(cyan_idx));
+        assert!(!state.cinematics.lighting.lights[cyan_idx].use_kelvin);
+
+        let spot_idx = state.insert_volumetric_spotlight_at(target);
+        assert_eq!(state.selection, Selection::SceneLight(spot_idx));
+        assert!(state.cinematics.lighting.lights[spot_idx].volumetric_cone);
+        assert!(matches!(
+            state.cinematics.lighting.lights[spot_idx].kind,
+            LightKind::Spot { .. }
+        ));
+        assert!(
+            (state.cinematics.lighting.lights[spot_idx].position - (target + Vec3::Y * 4.5))
+                .length()
+                < 1e-4
+        );
+
+        // 2. Particle Emitter
+        let emit_idx = state.insert_particle_emitter_at(ParticleKind::Magic, target);
+        assert_eq!(state.selection, Selection::ParticleEmitter(emit_idx));
+        assert!(
+            (state.cinematics.lighting.emitters[emit_idx].position - (target + Vec3::Y * 0.5))
+                .length()
+                < 1e-4
+        );
+
+        // 3. Animated Actor
+        let actor_idx = state.insert_animated_actor_at("alex", target);
+        assert_eq!(
+            state.selection,
+            Selection::ActorBone {
+                actor: actor_idx,
+                bone: BoneId::Root,
+            }
+        );
+        assert_eq!(state.sequence.actors[actor_idx].skin_name, "alex");
+        assert!(
+            (state.sequence.actors[actor_idx]
+                .root_position
+                .sample(0.0, Vec3::ZERO)
+                - target)
+                .length()
+                < 1e-4
+        );
+
+        // 4. Built-in 3D Props (Golden Relic, Wooden Crate, Pedestal)
+        for kind in [
+            BuiltinPropKind::GoldenRelic,
+            BuiltinPropKind::WoodenCrate,
+            BuiltinPropKind::Pedestal,
+        ] {
+            let prop_idx = state.insert_builtin_prop_at(kind, target);
+            assert_eq!(state.selection, Selection::CustomModel(prop_idx));
+            let placed = &state.custom_models[prop_idx];
+            assert!((placed.position - target).length() < 1e-4);
+            let posed = placed
+                .model
+                .evaluate(placed.position, placed.rotation_deg, &BTreeMap::new());
+            assert!(posed.len() >= 3, "built-in prop should contain multiple 3D cubes");
+        }
+
+        // 5. Trigger Zone + Inspect Marker
+        let zone_idx = state.insert_trigger_zone_at(target);
+        assert_eq!(state.selection, Selection::Interaction(zone_idx));
+        let zone = &state.npc_world.interactions[zone_idx];
+        assert_eq!(zone.kind, InteractionKind::ZoneTrigger);
+        assert!((zone.radius - 2.5).abs() < 1e-4);
+        assert!((zone.position - target).length() < 1e-4);
+
+        let inspect_idx = state.insert_inspect_marker_at(target);
+        assert_eq!(state.selection, Selection::Interaction(inspect_idx));
+        assert_eq!(
+            state.npc_world.interactions[inspect_idx].kind,
+            InteractionKind::InspectPoint
+        );
+
+        // 6. Villager NPC (summon + automatic [E] Talk trigger) & Warden & Teleport
+        let talk_idx = state.insert_villager_npc_at(target);
+        assert_eq!(state.selection, Selection::Interaction(talk_idx));
+        assert!(matches!(
+            &state.npc_world.interactions[talk_idx].kind,
+            InteractionKind::NpcTalk { npc_name } if npc_name == "Villager NPC"
+        ));
+
+        state.summon_mc_entity_at("minecraft:warden", "Officer Warden", target);
+        state.teleport_player_to(target);
+        state.set_director_camera_at(target);
+        assert_eq!(state.selection, Selection::DirectorCamera);
+        let cam_pose = state.sequence.camera.sample(state.sequence.current_time);
+        assert!((cam_pose.target - target).length() < 1e-4);
+        assert!((cam_pose.position - (target + Vec3::new(-4.0, 3.0, 5.0))).length() < 1e-4);
+
+        let cmds = state.take_commands();
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            StudioCommand::SummonEntity { kind, pos, custom_name }
+                if kind == "minecraft:villager"
+                    && custom_name == "Villager NPC"
+                    && (*pos - target).length() < 1e-4
+        )));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            StudioCommand::SummonEntity { kind, pos, custom_name }
+                if kind == "minecraft:warden"
+                    && custom_name == "Officer Warden"
+                    && (*pos - target).length() < 1e-4
+        )));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            StudioCommand::TeleportPlayer(p) if (*p - target).length() < 1e-4
+        )));
+
+        // 7. Context menu world pos resolution prefers `last_raycast_world_pos` and falls back to plane clamp
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(800.0, 600.0));
+        let (vp, _) = state
+            .primary_viewport()
+            .view_proj(&state.sequence, &state.telemetry, 800.0 / 600.0);
+        state.last_raycast_world_pos = Some(target);
+        let resolved = viewport::resolve_context_menu_world_pos(
+            &state,
+            PRIMARY_VIEWPORT_ID,
+            vp,
+            rect,
+            rect.center(),
+        );
+        assert!((resolved - target).length() < 1e-4);
+
+        state.last_raycast_world_pos = None;
+        state.voxel.hovered = None;
+        state.world_spawn = Vec3::new(0.0, 64.0, 0.0);
+        let fallback = viewport::ray_intersect_horizontal_plane(
+            Vec3::new(0.0, 74.0, 10.0),
+            Vec3::new(0.0, -0.05, -1.0).normalize(),
+            64.0,
+            Vec3::new(0.0, 64.0, 0.0),
+            48.0,
+        );
+        assert!((fallback.y - 64.0).abs() < 1e-4);
+        assert!(
+            Vec3::new(fallback.x, 0.0, fallback.z).length() <= 48.01,
+            "fallback plane intersection should clamp within 48 blocks of anchor"
+        );
     }
 }

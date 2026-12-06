@@ -544,10 +544,10 @@ impl RigTrack {
     }
 
     pub fn ik_target_at(&self, bone: BoneId, t: f64) -> Vec3 {
-        if let Some(tr) = self.ik_targets.get(&bone) {
-            if !tr.x.keys.is_empty() || !tr.y.keys.is_empty() || !tr.z.keys.is_empty() {
-                return tr.sample(t, Vec3::ZERO);
-            }
+        if let Some(tr) = self.ik_targets.get(&bone)
+            && (!tr.x.keys.is_empty() || !tr.y.keys.is_empty() || !tr.z.keys.is_empty())
+        {
+            return tr.sample(t, Vec3::ZERO);
         }
         // Fallback: current FK hand/foot position
         let (_, bones) = self.evaluate_full_fk(t);
@@ -894,6 +894,28 @@ fn default_audio_volume() -> f32 {
     1.0
 }
 
+fn default_sequence_duration() -> f64 {
+    6.0
+}
+
+fn default_sequence_fps() -> f64 {
+    60.0
+}
+
+/// A named alternate cutscene / sequence clip stored inside a [`Sequence`] library.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NamedSequence {
+    pub name: String,
+    #[serde(default = "default_sequence_duration")]
+    pub duration: f64,
+    #[serde(default = "default_sequence_fps")]
+    pub fps: f64,
+    #[serde(default)]
+    pub camera: CameraTrack,
+    #[serde(default)]
+    pub actors: Vec<RigTrack>,
+}
+
 /// Complete Studio Sequencer state: dual-clock transport, camera track, actors, narrative, audio & world edits.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Sequence {
@@ -915,6 +937,9 @@ pub struct Sequence {
     /// Synchronized audio clips (WAV) shown as waveforms in the Timeline & muxed into MP4 exports.
     #[serde(default)]
     pub audio_clips: Vec<AudioTrackClip>,
+    /// Named alternate cutscene sequences stored in the same project for multi-sequence playback.
+    #[serde(default)]
+    pub extra_sequences: Vec<NamedSequence>,
     /// Namespaced project extensions persisted inside `.mcstudio.json` without creating crate cycles.
     /// Well-known keys: `"logic_graph"` (studio-logic), `"game_rules"` / `"behaviors"` (studio-gameplay),
     /// `"scenes"` (studio-world), `"pose_library"` / `"markers"` (studio-editor).
@@ -1071,7 +1096,82 @@ impl Sequence {
             world_edits: Vec::new(),
             extensions: std::collections::BTreeMap::new(),
             audio_clips: Vec::new(),
+            extra_sequences: Vec::new(),
         }
+    }
+
+    /// Snapshots the currently active camera, actors, duration, and fps into `extra_sequences`
+    /// under `name` (replacing an existing clip if one already has the same name).
+    pub fn save_current_as_named(&mut self, name: impl Into<String>) {
+        let name = name.into();
+        let snapshot = NamedSequence {
+            name: name.clone(),
+            duration: self.duration,
+            fps: self.fps,
+            camera: self.camera.clone(),
+            actors: self.actors.clone(),
+        };
+        if let Some(existing) = self.extra_sequences.iter_mut().find(|s| s.name == name) {
+            *existing = snapshot;
+        } else {
+            self.extra_sequences.push(snapshot);
+        }
+    }
+
+    /// Activates a named cutscene from `extra_sequences` (or replays the active sequence if its
+    /// name matches), swapping the previously active sequence into `extra_sequences` so it can be
+    /// switched back to later, and resets `current_time = 0.0`, `playing = true`.
+    ///
+    /// Returns `true` if a matching sequence was found and activated, or `false` otherwise.
+    pub fn load_named_sequence(&mut self, name: &str) -> bool {
+        let target_idx = self
+            .extra_sequences
+            .iter()
+            .position(|s| s.name == name)
+            .or_else(|| {
+                self.extra_sequences
+                    .iter()
+                    .position(|s| s.name.eq_ignore_ascii_case(name))
+            });
+
+        if let Some(idx) = target_idx {
+            let target = self.extra_sequences[idx].clone();
+            if !self.name.is_empty() && !self.name.eq_ignore_ascii_case(&target.name) {
+                let prev_name = self.name.clone();
+                self.save_current_as_named(prev_name);
+            }
+            self.name = target.name;
+            self.duration = target.duration.max(0.001);
+            self.fps = target.fps.max(1.0);
+            self.camera = target.camera;
+            self.actors = target.actors;
+            self.current_time = 0.0;
+            self.playing = true;
+            return true;
+        }
+
+        if self.name == name || self.name.eq_ignore_ascii_case(name) {
+            self.current_time = 0.0;
+            self.playing = true;
+            return true;
+        }
+
+        false
+    }
+
+    /// Returns the list of all available sequence names (active sequence first, followed by
+    /// unique names stored in `extra_sequences`).
+    pub fn sequence_names(&self) -> Vec<String> {
+        let mut names = Vec::with_capacity(1 + self.extra_sequences.len());
+        if !self.name.is_empty() {
+            names.push(self.name.clone());
+        }
+        for seq in &self.extra_sequences {
+            if !names.iter().any(|n| n == &seq.name) {
+                names.push(seq.name.clone());
+            }
+        }
+        names
     }
 
     /// Records or updates a persisted live voxel block edit at `(x, y, z)`.
@@ -1226,5 +1326,99 @@ mod tests {
         let json = serde_json::to_string(&seq).expect("serialize");
         let back: Sequence = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.world_edits, seq.world_edits);
+    }
+
+    #[test]
+    fn multi_sequence_save_switch_and_json_roundtrip() {
+        let mut seq = Sequence::demo();
+        let intro_name = seq.name.clone();
+        let intro_cam_pos = seq.camera.sample(0.0).position;
+        let intro_actor_count = seq.actors.len();
+
+        // Save current sequence explicitly and build a distinct second cutscene.
+        seq.save_current_as_named(&intro_name);
+        let mut boss_cam = CameraTrack::default();
+        boss_cam.set_key(
+            0.0,
+            CameraPose {
+                position: Vec3::new(12.0, 8.0, -6.0),
+                target: Vec3::new(0.0, 2.0, 0.0),
+                fov_degrees: 38.0,
+                roll_degrees: 5.0,
+            },
+            Interpolation::Linear,
+        );
+        let mut boss_actor = RigTrack {
+            name: "Boss_Warden".to_string(),
+            skin_name: "steve".to_string(),
+            ..Default::default()
+        };
+        boss_actor
+            .root_position
+            .set_key(0.0, Vec3::new(0.0, 0.0, -5.0), Interpolation::Linear);
+
+        seq.extra_sequences.push(NamedSequence {
+            name: "Boss_Reveal".to_string(),
+            duration: 10.0,
+            fps: 30.0,
+            camera: boss_cam,
+            actors: vec![boss_actor],
+        });
+
+        let names = seq.sequence_names();
+        assert_eq!(names, vec![intro_name.clone(), "Boss_Reveal".to_string()]);
+
+        // Switch to Boss_Reveal and verify playback state resets and tracks activate.
+        seq.current_time = 4.25;
+        seq.playing = false;
+        assert!(seq.load_named_sequence("Boss_Reveal"));
+        assert_eq!(seq.name, "Boss_Reveal");
+        assert!((seq.duration - 10.0).abs() < 1e-6);
+        assert!((seq.fps - 30.0).abs() < 1e-6);
+        assert_eq!(seq.current_time, 0.0);
+        assert!(seq.playing);
+        assert_eq!(seq.actors.len(), 1);
+        assert_eq!(seq.actors[0].name, "Boss_Warden");
+        assert!((seq.camera.sample(0.0).position - Vec3::new(12.0, 8.0, -6.0)).length() < 1e-4);
+
+        // Switching to a nonexistent sequence returns false without altering state.
+        assert!(!seq.load_named_sequence("Nonexistent_Cutscene"));
+        assert_eq!(seq.name, "Boss_Reveal");
+
+        // Switch back to the original intro cutscene.
+        seq.current_time = 7.5;
+        seq.playing = false;
+        assert!(seq.load_named_sequence(&intro_name));
+        assert_eq!(seq.name, intro_name);
+        assert_eq!(seq.current_time, 0.0);
+        assert!(seq.playing);
+        assert_eq!(seq.actors.len(), intro_actor_count);
+        assert!((seq.camera.sample(0.0).position - intro_cam_pos).length() < 1e-4);
+
+        // Full JSON roundtrip preserves extra_sequences cleanly.
+        let json = serde_json::to_string_pretty(&seq).expect("serialize multi-sequence");
+        let mut back: Sequence = serde_json::from_str(&json).expect("deserialize multi-sequence");
+        assert_eq!(back.extra_sequences.len(), 2);
+        assert_eq!(
+            back.sequence_names(),
+            vec![intro_name.clone(), "Boss_Reveal".to_string()]
+        );
+        assert!(back.load_named_sequence("Boss_Reveal"));
+        assert_eq!(back.actors.len(), 1);
+        assert_eq!(back.actors[0].name, "Boss_Warden");
+    }
+
+    #[test]
+    fn sequence_deserializes_legacy_json_without_extra_sequences() {
+        let seq = Sequence::demo();
+        let mut value = serde_json::to_value(&seq).expect("to_value");
+        value
+            .as_object_mut()
+            .expect("object")
+            .remove("extra_sequences");
+        let legacy_json = serde_json::to_string(&value).expect("legacy json");
+        let restored: Sequence = serde_json::from_str(&legacy_json).expect("legacy deserialize");
+        assert!(restored.extra_sequences.is_empty());
+        assert_eq!(restored.sequence_names(), vec![seq.name]);
     }
 }

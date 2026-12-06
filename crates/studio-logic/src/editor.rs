@@ -20,6 +20,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MIN_ZOOM: f32 = 0.3;
 const MAX_ZOOM: f32 = 2.5;
+/// Crisp default canvas zoom (`72%`) so node titles, ports, and inline widgets stay readable.
+pub const DEFAULT_ZOOM: f32 = 0.72;
+/// Minimum zoom allowed during the initial auto-frame on first open so text never shrinks below legible scale.
+const INITIAL_FRAME_MIN_ZOOM: f32 = 0.62;
 const HEADER_H: f32 = 26.0;
 const PORT_ROW_H: f32 = 20.0;
 const ACCENT_GREEN: Color32 = Color32::from_rgb(91, 194, 54);
@@ -77,6 +81,7 @@ pub struct NodeEditorState {
     palette_graph_pos: [f32; 2],
     palette_just_opened: bool,
     needs_frame_all: bool,
+    has_framed_once: bool,
     node_heights: BTreeMap<NodeId, f32>,
 }
 
@@ -84,7 +89,7 @@ impl Default for NodeEditorState {
     fn default() -> Self {
         Self {
             pan: Vec2::new(32.0, 32.0),
-            zoom: 1.0,
+            zoom: DEFAULT_ZOOM,
             selection: BTreeSet::new(),
             primary_selected: None,
             show_minimap: true,
@@ -96,6 +101,7 @@ impl Default for NodeEditorState {
             palette_graph_pos: [0.0, 0.0],
             palette_just_opened: false,
             needs_frame_all: true,
+            has_framed_once: false,
             node_heights: BTreeMap::new(),
         }
     }
@@ -138,10 +144,10 @@ impl NodeEditorState {
         ]
     }
 
-    fn frame_all(&mut self, graph: &NodeGraph, canvas_rect: Rect) {
+    fn frame_all(&mut self, graph: &NodeGraph, canvas_rect: Rect, initial: bool) {
         if graph.nodes.is_empty() || canvas_rect.width() < 20.0 || canvas_rect.height() < 20.0 {
             self.pan = Vec2::new(32.0, 32.0);
-            self.zoom = 1.0;
+            self.zoom = DEFAULT_ZOOM;
             return;
         }
         let mut min_x = f32::INFINITY;
@@ -162,19 +168,31 @@ impl NodeEditorState {
         }
         let bounds_w = (max_x - min_x).max(120.0);
         let bounds_h = (max_y - min_y).max(120.0);
-        let pad = 48.0;
+        let pad = 40.0;
         let avail_w = (canvas_rect.width() - pad * 2.0).max(60.0);
         let avail_h = (canvas_rect.height() - pad * 2.0).max(60.0);
-        let zoom = (avail_w / bounds_w)
-            .min(avail_h / bounds_h)
-            .clamp(MIN_ZOOM, 1.15);
+        let min_zoom = if initial {
+            INITIAL_FRAME_MIN_ZOOM
+        } else {
+            MIN_ZOOM
+        };
+        let fit_zoom = (avail_w / bounds_w).min(avail_h / bounds_h);
+        let zoom = fit_zoom.clamp(min_zoom, 1.15);
         self.zoom = zoom;
+
         let cx = 0.5 * (min_x + max_x);
         let cy = 0.5 * (min_y + max_y);
-        self.pan = Vec2::new(
-            canvas_rect.width() * 0.5 - cx * zoom,
-            canvas_rect.height() * 0.5 - cy * zoom,
-        );
+        let pan_x = if bounds_w * zoom > avail_w {
+            pad - min_x * zoom
+        } else {
+            canvas_rect.width() * 0.5 - cx * zoom
+        };
+        let pan_y = if bounds_h * zoom > avail_h {
+            (pad + 26.0) - min_y * zoom
+        } else {
+            canvas_rect.height() * 0.5 - cy * zoom
+        };
+        self.pan = Vec2::new(pan_x, pan_y);
     }
 }
 
@@ -214,7 +232,9 @@ pub fn node_editor(
     let canvas_min = canvas_rect.min;
 
     if state.needs_frame_all {
-        state.frame_all(graph, canvas_rect);
+        let initial = !state.has_framed_once;
+        state.frame_all(graph, canvas_rect, initial);
+        state.has_framed_once = true;
         state.needs_frame_all = false;
     }
 
@@ -882,7 +902,7 @@ pub fn node_editor(
             state.primary_selected = created.last().copied();
             changed = true;
         } else if frame_pressed {
-            state.frame_all(graph, canvas_rect);
+            state.frame_all(graph, canvas_rect, false);
         }
     }
 
@@ -1064,9 +1084,21 @@ fn node_width(kind: &NodeKind) -> f32 {
         | NodeKind::Choice { .. }
         | NodeKind::MoveNpc { .. }
         | NodeKind::PlaceBlock { .. }
+        | NodeKind::SetBlock { .. }
+        | NodeKind::SummonEntity { .. }
+        | NodeKind::RunMcCommand { .. }
         | NodeKind::RunRhaiScript { .. }
-        | NodeKind::ShowSubtitle { .. } => 248.0,
-        NodeKind::CompareVar { .. } | NodeKind::SetVar { .. } => 232.0,
+        | NodeKind::ShowSubtitle { .. }
+        | NodeKind::ShowTitleCard { .. }
+        | NodeKind::WorldSpeechBubble { .. }
+        | NodeKind::SetObjective { .. } => 248.0,
+        NodeKind::CompareVar { .. }
+        | NodeKind::SetVar { .. }
+        | NodeKind::SetPostFx { .. }
+        | NodeKind::NpcFollow { .. }
+        | NodeKind::SetPlayerMode { .. }
+        | NodeKind::SetGamerule { .. }
+        | NodeKind::SetVanillaHudVisible { .. } => 232.0,
         _ => 210.0,
     }
 }
@@ -1080,20 +1112,35 @@ fn estimate_node_height(kind: &NodeKind) -> f32 {
         NodeKind::OnTriggerEnter { .. }
         | NodeKind::OnNpcInteract { .. }
         | NodeKind::OnBlockPlaced { .. }
+        | NodeKind::OnBlockBreak { .. }
+        | NodeKind::OnBlockPlace { .. }
+        | NodeKind::OnEntityInteract { .. }
         | NodeKind::OnItemUsed { .. }
         | NodeKind::GetVar { .. }
         | NodeKind::Wait { .. }
         | NodeKind::PlayCutscene { .. }
         | NodeKind::SwitchCamera { .. }
-        | NodeKind::SetTimeOfDay { .. } => 30.0,
+        | NodeKind::SetTimeOfDay { .. }
+        | NodeKind::SetObjective { .. }
+        | NodeKind::SetPlayerMode { .. }
+        | NodeKind::RunMcCommand { .. } => 30.0,
         NodeKind::OnTimer { .. }
         | NodeKind::HasItem { .. }
         | NodeKind::PlayAnimation { .. }
-        | NodeKind::GiveItem { .. } => 54.0,
-        NodeKind::SetVar { .. } | NodeKind::PlaceBlock { .. } => 60.0,
-        NodeKind::CompareVar { .. } | NodeKind::MoveNpc { .. } => 82.0,
+        | NodeKind::GiveItem { .. }
+        | NodeKind::FadeScreen { .. }
+        | NodeKind::SetPostFx { .. }
+        | NodeKind::NpcFollow { .. }
+        | NodeKind::PlaySound { .. }
+        | NodeKind::SetGamerule { .. }
+        | NodeKind::SetVanillaHudVisible { .. } => 54.0,
+        NodeKind::SetVar { .. } | NodeKind::PlaceBlock { .. } | NodeKind::SetBlock { .. } => 60.0,
+        NodeKind::CompareVar { .. }
+        | NodeKind::MoveNpc { .. }
+        | NodeKind::SummonEntity { .. } => 82.0,
         NodeKind::ShowSubtitle { .. } => 72.0,
-        NodeKind::Dialogue { .. } => 104.0,
+        NodeKind::ShowTitleCard { .. } => 86.0,
+        NodeKind::Dialogue { .. } | NodeKind::WorldSpeechBubble { .. } => 104.0,
         NodeKind::RunRhaiScript { .. } => 96.0,
         NodeKind::Choice { options, .. } => 56.0 + options.len() as f32 * 26.0,
     };
@@ -1348,6 +1395,27 @@ fn compact_node_summary(kind: &NodeKind) -> String {
         NodeKind::OnTriggerEnter { zone } => format!("zone: {zone}"),
         NodeKind::OnNpcInteract { npc } => format!("npc: {npc}"),
         NodeKind::OnBlockPlaced { block } => format!("block: {block}"),
+        NodeKind::OnBlockBreak { block_filter } => {
+            if block_filter.is_empty() {
+                "break: *".to_string()
+            } else {
+                format!("break: {}", truncate_label(block_filter, 18))
+            }
+        }
+        NodeKind::OnBlockPlace { block_filter } => {
+            if block_filter.is_empty() {
+                "place: *".to_string()
+            } else {
+                format!("place: {}", truncate_label(block_filter, 18))
+            }
+        }
+        NodeKind::OnEntityInteract { entity_filter } => {
+            if entity_filter.is_empty() {
+                "entity: *".to_string()
+            } else {
+                format!("entity: {}", truncate_label(entity_filter, 18))
+            }
+        }
         NodeKind::OnItemUsed { item } => format!("item: {item}"),
         NodeKind::OnTimer { seconds, repeat } => {
             format!("{seconds:.1}s{}", if *repeat { " (loop)" } else { "" })
@@ -1378,6 +1446,60 @@ fn compact_node_summary(kind: &NodeKind) -> String {
         NodeKind::ShowSubtitle { text, seconds } => {
             format!("\"{}\" ({seconds:.1}s)", truncate_label(text, 18))
         }
+        NodeKind::FadeScreen { to_black, seconds } => {
+            format!("fade {:.0}% ({seconds:.1}s)", to_black * 100.0)
+        }
+        NodeKind::SetObjective { text } => format!("★ {}", truncate_label(text, 22)),
+        NodeKind::SetPostFx { preset, intensity } => {
+            format!("{} ({:.0}%)", truncate_label(preset, 16), intensity * 100.0)
+        }
+        NodeKind::NpcFollow { npc, follow_player } => {
+            format!("{npc}: {}", if *follow_player { "follow" } else { "stay" })
+        }
+        NodeKind::SetPlayerMode { mode } => truncate_label(mode, 22),
+        NodeKind::ShowTitleCard { title, seconds, .. } => {
+            format!("{} ({seconds:.1}s)", truncate_label(title, 18))
+        }
+        NodeKind::WorldSpeechBubble { speaker, text, .. } => {
+            format!("{speaker}: {}", truncate_label(text, 22))
+        }
+        NodeKind::PlaySound { sound, volume } => {
+            format!("♪ {} ({:.0}%)", truncate_label(sound, 16), volume * 100.0)
+        }
+        NodeKind::RunMcCommand { command } => format!("/{}", truncate_label(command, 22)),
+        NodeKind::SetBlock { pos, block_state } => format!(
+            "({},{},{}) {}",
+            pos[0],
+            pos[1],
+            pos[2],
+            truncate_label(block_state, 14)
+        ),
+        NodeKind::SummonEntity {
+            kind,
+            pos,
+            custom_name,
+        } => {
+            let label = if custom_name.is_empty() {
+                kind.as_str()
+            } else {
+                custom_name.as_str()
+            };
+            format!(
+                "{} @ ({:.0},{:.0},{:.0})",
+                truncate_label(label, 14),
+                pos[0],
+                pos[1],
+                pos[2]
+            )
+        }
+        NodeKind::SetGamerule { rule, value } => {
+            format!("{} = {}", truncate_label(rule, 14), truncate_label(value, 8))
+        }
+        NodeKind::SetVanillaHudVisible { layer, visible } => format!(
+            "HUD {}: {}",
+            truncate_label(layer, 12),
+            if *visible { "show" } else { "hide" }
+        ),
     }
 }
 
@@ -1401,6 +1523,36 @@ fn draw_kind_fields(ui: &mut Ui, kind: &mut NodeKind, compact: bool) -> bool {
         }
         NodeKind::OnBlockPlaced { block } => {
             changed |= labeled_text(ui, "Block", block);
+        }
+        NodeKind::OnBlockBreak { block_filter } => {
+            changed |= labeled_text(ui, "Block", block_filter);
+            if !compact {
+                ui.label(
+                    RichText::new("Leave empty to match any broken block")
+                        .small()
+                        .weak(),
+                );
+            }
+        }
+        NodeKind::OnBlockPlace { block_filter } => {
+            changed |= labeled_text(ui, "Block", block_filter);
+            if !compact {
+                ui.label(
+                    RichText::new("Leave empty to match any placed block")
+                        .small()
+                        .weak(),
+                );
+            }
+        }
+        NodeKind::OnEntityInteract { entity_filter } => {
+            changed |= labeled_text(ui, "Entity", entity_filter);
+            if !compact {
+                ui.label(
+                    RichText::new("Matches entity ID (e.g. minecraft:villager) or custom name; empty = any")
+                        .small()
+                        .weak(),
+                );
+            }
         }
         NodeKind::OnItemUsed { item } => {
             changed |= labeled_text(ui, "Item", item);
@@ -1590,6 +1742,209 @@ fn draw_kind_fields(ui: &mut Ui, kind: &mut NodeKind, compact: bool) -> bool {
                     .changed();
             });
         }
+        NodeKind::FadeScreen { to_black, seconds } => {
+            ui.horizontal(|ui| {
+                ui.label("Black");
+                changed |= ui
+                    .add(egui::DragValue::new(to_black).speed(0.02).range(0.0..=1.0))
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Sec");
+                changed |= ui
+                    .add(egui::DragValue::new(seconds).speed(0.1).range(0.0..=60.0))
+                    .changed();
+            });
+        }
+        NodeKind::SetObjective { text } => {
+            changed |= labeled_text(ui, "Goal", text);
+        }
+        NodeKind::SetPostFx { preset, intensity } => {
+            changed |= labeled_text(ui, "Preset", preset);
+            if !compact {
+                ui.horizontal_wrapped(|ui| {
+                    for p in [
+                        "Clean",
+                        "Cinema 35mm",
+                        "Moody Horror Cave",
+                        "VHS 1994",
+                        "Glitch Cyber",
+                        "PS1 Retro",
+                    ] {
+                        if ui.small_button(p).clicked() {
+                            *preset = p.to_string();
+                            changed = true;
+                        }
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.label("Strength");
+                changed |= ui
+                    .add(egui::DragValue::new(intensity).speed(0.02).range(0.0..=1.0))
+                    .changed();
+            });
+        }
+        NodeKind::NpcFollow { npc, follow_player } => {
+            changed |= labeled_text(ui, "NPC", npc);
+            changed |= ui.checkbox(follow_player, "Follow Player").changed();
+        }
+        NodeKind::SetPlayerMode { mode } => {
+            ui.horizontal(|ui| {
+                ui.label("Mode");
+                egui::ComboBox::from_id_salt(ui.scope_id().with("player_mode_combo"))
+                    .selected_text(mode.as_str())
+                    .width((ui.available_width() - 8.0).max(90.0))
+                    .show_ui(ui, |ui| {
+                        for m in [
+                            "VanillaMinecraft",
+                            "TopDownRpg",
+                            "SideScroller2D",
+                            "LaneRunner3D",
+                            "LockedCinematic",
+                        ] {
+                            if ui.selectable_label(mode == m, m).clicked() {
+                                *mode = m.to_string();
+                                changed = true;
+                            }
+                        }
+                    });
+            });
+        }
+        NodeKind::ShowTitleCard {
+            title,
+            subtitle,
+            seconds,
+        } => {
+            changed |= labeled_text(ui, "Title", title);
+            changed |= labeled_text(ui, "Sub", subtitle);
+            ui.horizontal(|ui| {
+                ui.label("Sec");
+                changed |= ui
+                    .add(egui::DragValue::new(seconds).speed(0.1).range(0.2..=60.0))
+                    .changed();
+            });
+        }
+        NodeKind::WorldSpeechBubble {
+            speaker,
+            text,
+            seconds,
+        } => {
+            changed |= labeled_text(ui, "Speaker", speaker);
+            let rows = if compact { 2 } else { 4 };
+            changed |= ui
+                .add(
+                    egui::TextEdit::multiline(text)
+                        .desired_rows(rows)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Speech bubble text..."),
+                )
+                .changed();
+            ui.horizontal(|ui| {
+                ui.label("Sec");
+                changed |= ui
+                    .add(egui::DragValue::new(seconds).speed(0.1).range(0.2..=60.0))
+                    .changed();
+            });
+        }
+        NodeKind::PlaySound { sound, volume } => {
+            changed |= labeled_text(ui, "Sound", sound);
+            ui.horizontal(|ui| {
+                ui.label("Vol");
+                changed |= ui
+                    .add(egui::DragValue::new(volume).speed(0.02).range(0.0..=2.0))
+                    .changed();
+            });
+        }
+        NodeKind::RunMcCommand { command } => {
+            changed |= labeled_text(ui, "Cmd /", command);
+        }
+        NodeKind::SetBlock { pos, block_state } => {
+            ui.horizontal(|ui| {
+                changed |= ui
+                    .add(egui::DragValue::new(&mut pos[0]).prefix("X "))
+                    .changed();
+                changed |= ui
+                    .add(egui::DragValue::new(&mut pos[1]).prefix("Y "))
+                    .changed();
+                changed |= ui
+                    .add(egui::DragValue::new(&mut pos[2]).prefix("Z "))
+                    .changed();
+            });
+            changed |= labeled_text(ui, "State", block_state);
+        }
+        NodeKind::SummonEntity {
+            kind,
+            pos,
+            custom_name,
+        } => {
+            changed |= labeled_text(ui, "Kind", kind);
+            ui.horizontal(|ui| {
+                changed |= ui
+                    .add(egui::DragValue::new(&mut pos[0]).prefix("X ").speed(0.1))
+                    .changed();
+                changed |= ui
+                    .add(egui::DragValue::new(&mut pos[1]).prefix("Y ").speed(0.1))
+                    .changed();
+                changed |= ui
+                    .add(egui::DragValue::new(&mut pos[2]).prefix("Z ").speed(0.1))
+                    .changed();
+            });
+            changed |= labeled_text(ui, "Name", custom_name);
+        }
+        NodeKind::SetGamerule { rule, value } => {
+            changed |= labeled_text(ui, "Rule", rule);
+            changed |= labeled_text(ui, "Value", value);
+            if !compact {
+                ui.horizontal_wrapped(|ui| {
+                    for preset in [
+                        "doDaylightCycle",
+                        "keepInventory",
+                        "doMobSpawning",
+                        "doWeatherCycle",
+                    ] {
+                        if ui.small_button(preset).clicked() {
+                            *rule = preset.to_string();
+                            changed = true;
+                        }
+                    }
+                });
+            }
+        }
+        NodeKind::SetVanillaHudVisible { layer, visible } => {
+            ui.horizontal(|ui| {
+                ui.label("Layer");
+                egui::ComboBox::from_id_salt(ui.scope_id().with("vanilla_hud_layer_combo"))
+                    .selected_text(layer.as_str())
+                    .width((ui.available_width() - 8.0).max(90.0))
+                    .show_ui(ui, |ui| {
+                        for candidate in [
+                            "all",
+                            "crosshair",
+                            "hotbar",
+                            "health",
+                            "armor",
+                            "food",
+                            "air",
+                            "experience",
+                            "boss_bar",
+                            "scoreboard",
+                            "chat",
+                            "action_bar",
+                            "title",
+                            "player_list",
+                            "effects",
+                            "subtitles",
+                        ] {
+                            if ui.selectable_label(layer == candidate, candidate).clicked() {
+                                *layer = candidate.to_string();
+                                changed = true;
+                            }
+                        }
+                    });
+            });
+            changed |= ui.checkbox(visible, "Visible").changed();
+        }
     }
     changed
 }
@@ -1685,7 +2040,7 @@ fn draw_canvas_toolbar(
                             .on_hover_text("Frame all nodes (F or Home)")
                             .clicked()
                         {
-                            state.frame_all(graph, canvas_rect);
+                            state.frame_all(graph, canvas_rect, false);
                         }
                         if ui
                             .small_button(format!("{:.0}%", state.zoom * 100.0))
@@ -1866,7 +2221,7 @@ fn draw_node_palette(
                     ui.separator();
 
                     let query = state.palette_search.trim().to_lowercase();
-                    let templates = NodeKind::all_templates();
+                    let templates = NodeKind::palette_entries();
                     let mut first_match: Option<NodeKind> = None;
                     let mut chosen: Option<NodeKind> = None;
 

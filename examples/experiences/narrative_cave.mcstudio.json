@@ -1,0 +1,5427 @@
+{
+  "name": "The Whispering Cave",
+  "fps": 60.0,
+  "duration": 6.0,
+  "current_time": 0.0,
+  "playing": false,
+  "looping": true,
+  "time_scale": 1.0,
+  "camera": {
+    "position": {
+      "x": {
+        "keys": [
+          {
+            "time": 0.0,
+            "value": -2.8,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 6.0,
+            "value": -1.8,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          }
+        ]
+      },
+      "y": {
+        "keys": [
+          {
+            "time": 0.0,
+            "value": 2.3,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 6.0,
+            "value": 2.0,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          }
+        ]
+      },
+      "z": {
+        "keys": [
+          {
+            "time": 0.0,
+            "value": 5.4,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 6.0,
+            "value": 4.2,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          }
+        ]
+      }
+    },
+    "target": {
+      "x": {
+        "keys": [
+          {
+            "time": 0.0,
+            "value": 0.4,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 6.0,
+            "value": 0.4,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          }
+        ]
+      },
+      "y": {
+        "keys": [
+          {
+            "time": 0.0,
+            "value": 1.5,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 6.0,
+            "value": 1.5,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          }
+        ]
+      },
+      "z": {
+        "keys": [
+          {
+            "time": 0.0,
+            "value": -2.8,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 6.0,
+            "value": -3.5,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          }
+        ]
+      }
+    },
+    "fov": {
+      "keys": [
+        {
+          "time": 0.0,
+          "value": 42.0,
+          "interpolation": "CatmullRom",
+          "in_tangent": [
+            -0.33,
+            0.0
+          ],
+          "out_tangent": [
+            0.33,
+            0.0
+          ]
+        },
+        {
+          "time": 6.0,
+          "value": 40.0,
+          "interpolation": "CatmullRom",
+          "in_tangent": [
+            -0.33,
+            0.0
+          ],
+          "out_tangent": [
+            0.33,
+            0.0
+          ]
+        }
+      ]
+    },
+    "roll": {
+      "keys": [
+        {
+          "time": 0.0,
+          "value": 0.0,
+          "interpolation": "CatmullRom",
+          "in_tangent": [
+            -0.33,
+            0.0
+          ],
+          "out_tangent": [
+            0.33,
+            0.0
+          ]
+        },
+        {
+          "time": 6.0,
+          "value": 0.0,
+          "interpolation": "CatmullRom",
+          "in_tangent": [
+            -0.33,
+            0.0
+          ],
+          "out_tangent": [
+            0.33,
+            0.0
+          ]
+        }
+      ]
+    }
+  },
+  "actors": [
+    {
+      "name": "Chloe",
+      "skin_name": "alex",
+      "palette": {
+        "skin": [
+          0.78,
+          0.62,
+          0.48
+        ],
+        "hair": [
+          0.16,
+          0.14,
+          0.16
+        ],
+        "shirt": [
+          0.68,
+          0.22,
+          0.24
+        ],
+        "pants": [
+          0.22,
+          0.24,
+          0.28
+        ]
+      },
+      "bendable_limbs": true,
+      "root_position": {
+        "x": {
+          "keys": [
+            {
+              "time": 0.0,
+              "value": 1.5,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 3.0,
+              "value": 1.5,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 6.0,
+              "value": 1.5,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "time": 0.0,
+              "value": 0.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 3.0,
+              "value": 0.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 6.0,
+              "value": 0.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            }
+          ]
+        },
+        "z": {
+          "keys": [
+            {
+              "time": 0.0,
+              "value": 1.1,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 3.0,
+              "value": 1.1,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 6.0,
+              "value": 1.1,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            }
+          ]
+        }
+      },
+      "bone_rotations_deg": {
+        "Root": {
+          "x": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "y": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -34.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "z": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          }
+        },
+        "Head": {
+          "x": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -4.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": 3.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": -4.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "y": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -8.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": 10.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": -8.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "z": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          }
+        },
+        "RightArm": {
+          "x": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -18.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": -32.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": -18.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "y": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "z": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 8.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": 14.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": 8.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          }
+        },
+        "LeftArm": {
+          "x": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -10.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "y": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "z": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -6.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "limb_bends_deg": {
+        "RightArm": {
+          "keys": [
+            {
+              "time": 0.0,
+              "value": -24.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            }
+          ]
+        },
+        "LeftArm": {
+          "keys": [
+            {
+              "time": 0.0,
+              "value": -16.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            }
+          ]
+        }
+      },
+      "ik_enabled": {},
+      "ik_targets": {}
+    }
+  ],
+  "trigger": {
+    "name": "Cave_Threshold_Zone",
+    "center": [
+      0.2,
+      1.2,
+      -4.0
+    ],
+    "size": [
+      3.5,
+      2.5,
+      2.5
+    ],
+    "dialogue": [
+      {
+        "speaker": "NPC_Guardian_02",
+        "text": "Bienvenido al patio del motor. ¿Quieres ver la escena cinematográfica con cámara de director o explorar el escenario libremente?",
+        "choices": [
+          {
+            "text": "🎬 Activar Cinemática (Director Cam)",
+            "next_node": 1,
+            "action": "play_cutscene"
+          },
+          {
+            "text": "🌙 Cambiar a Atardecer dramático",
+            "next_node": 2,
+            "action": "set_sunset"
+          },
+          {
+            "text": "Seguir editando libremente",
+            "next_node": null,
+            "action": null
+          }
+        ]
+      },
+      {
+        "speaker": "NPC_Guardian_02",
+        "text": "¡Cámara de director en marcha! Puedes ajustar las curvas F-Curve en tiempo real mientras se reproduce.",
+        "choices": [
+          {
+            "text": "Cerrar diálogo",
+            "next_node": null,
+            "action": null
+          }
+        ]
+      },
+      {
+        "speaker": "NPC_Guardian_02",
+        "text": "Atardecer aplicado en el cielo real de Minecraft 26.3. Las linternas y el glowstone destacan mucho más ahora.",
+        "choices": [
+          {
+            "text": "☀ Volver al mediodía",
+            "next_node": null,
+            "action": "set_day"
+          },
+          {
+            "text": "Dejar atardecer",
+            "next_node": null,
+            "action": null
+          }
+        ]
+      }
+    ]
+  },
+  "world_edits": [
+    {
+      "x": 0,
+      "y": -1,
+      "z": -7,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 0,
+      "y": -1,
+      "z": -6,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -1,
+      "y": -1,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 1,
+      "y": -1,
+      "z": -6,
+      "block_id": "minecraft:mossy_stone_bricks"
+    },
+    {
+      "x": 0,
+      "y": -1,
+      "z": -5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 0,
+      "y": -1,
+      "z": -4,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -1,
+      "y": -1,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 1,
+      "y": -1,
+      "z": -4,
+      "block_id": "minecraft:mossy_stone_bricks"
+    },
+    {
+      "x": 0,
+      "y": -1,
+      "z": -3,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 0,
+      "y": -1,
+      "z": -2,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -1,
+      "y": -1,
+      "z": -2,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 1,
+      "y": -1,
+      "z": -2,
+      "block_id": "minecraft:mossy_stone_bricks"
+    },
+    {
+      "x": 0,
+      "y": -1,
+      "z": -1,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 0,
+      "y": -1,
+      "z": 0,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -1,
+      "y": -1,
+      "z": 0,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 1,
+      "y": -1,
+      "z": 0,
+      "block_id": "minecraft:mossy_stone_bricks"
+    },
+    {
+      "x": 0,
+      "y": -1,
+      "z": 1,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 0,
+      "y": -1,
+      "z": 2,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -1,
+      "y": -1,
+      "z": 2,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 1,
+      "y": -1,
+      "z": 2,
+      "block_id": "minecraft:mossy_stone_bricks"
+    },
+    {
+      "x": 0,
+      "y": -1,
+      "z": 3,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 0,
+      "y": -1,
+      "z": 4,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -1,
+      "y": -1,
+      "z": 4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 1,
+      "y": -1,
+      "z": 4,
+      "block_id": "minecraft:mossy_stone_bricks"
+    },
+    {
+      "x": 0,
+      "y": -1,
+      "z": 5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -7,
+      "y": 0,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -7,
+      "y": 1,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -7,
+      "y": 2,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -7,
+      "y": 3,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -7,
+      "y": 4,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -7,
+      "y": 0,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -7,
+      "y": 1,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -7,
+      "y": 2,
+      "z": -7,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -7,
+      "y": 3,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -7,
+      "y": 4,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -7,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -7,
+      "y": 1,
+      "z": -6,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -7,
+      "y": 2,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -7,
+      "y": 3,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -7,
+      "y": 4,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -7,
+      "y": 0,
+      "z": -5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -7,
+      "y": 1,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -7,
+      "y": 2,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -7,
+      "y": 3,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -7,
+      "y": 4,
+      "z": -5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -7,
+      "y": 0,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -7,
+      "y": 1,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -7,
+      "y": 2,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -7,
+      "y": 3,
+      "z": -4,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -7,
+      "y": 4,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -6,
+      "y": 0,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -6,
+      "y": 1,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -6,
+      "y": 2,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -6,
+      "y": 3,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -6,
+      "y": 4,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -6,
+      "y": 0,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -6,
+      "y": 1,
+      "z": -7,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -6,
+      "y": 2,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -6,
+      "y": 3,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -6,
+      "y": 4,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -6,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -6,
+      "y": 1,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -6,
+      "y": 2,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -6,
+      "y": 3,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -6,
+      "y": 4,
+      "z": -6,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -6,
+      "y": 0,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -6,
+      "y": 1,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -6,
+      "y": 2,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -6,
+      "y": 3,
+      "z": -5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -6,
+      "y": 4,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -6,
+      "y": 0,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -6,
+      "y": 1,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -6,
+      "y": 2,
+      "z": -4,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -6,
+      "y": 3,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -6,
+      "y": 4,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -5,
+      "y": 0,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -5,
+      "y": 1,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -5,
+      "y": 2,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -5,
+      "y": 3,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -5,
+      "y": 4,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -5,
+      "y": 5,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -5,
+      "y": 0,
+      "z": -7,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -5,
+      "y": 1,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -5,
+      "y": 2,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -5,
+      "y": 3,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -5,
+      "y": 4,
+      "z": -7,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -5,
+      "y": 5,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -5,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -5,
+      "y": 1,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -5,
+      "y": 2,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -5,
+      "y": 3,
+      "z": -6,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -5,
+      "y": 4,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -5,
+      "y": 5,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -5,
+      "y": 0,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -5,
+      "y": 1,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -5,
+      "y": 2,
+      "z": -5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -5,
+      "y": 3,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -5,
+      "y": 4,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -5,
+      "y": 5,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -5,
+      "y": 0,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -5,
+      "y": 1,
+      "z": -4,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -5,
+      "y": 2,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -5,
+      "y": 3,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -5,
+      "y": 4,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -5,
+      "y": 5,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -4,
+      "y": 0,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -4,
+      "y": 1,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -4,
+      "y": 2,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -4,
+      "y": 3,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -4,
+      "y": 4,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -4,
+      "y": 5,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -4,
+      "y": 6,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -4,
+      "y": 0,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -4,
+      "y": 1,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -4,
+      "y": 2,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -4,
+      "y": 3,
+      "z": -7,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -4,
+      "y": 4,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -4,
+      "y": 5,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -4,
+      "y": 6,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -4,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -4,
+      "y": 1,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -4,
+      "y": 2,
+      "z": -6,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -4,
+      "y": 3,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -4,
+      "y": 4,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -4,
+      "y": 5,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -4,
+      "y": 6,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -4,
+      "y": 0,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -4,
+      "y": 1,
+      "z": -5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -4,
+      "y": 2,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -4,
+      "y": 3,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -4,
+      "y": 4,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -4,
+      "y": 5,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -4,
+      "y": 6,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -4,
+      "y": 0,
+      "z": -4,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -4,
+      "y": 1,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -4,
+      "y": 2,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -4,
+      "y": 3,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -4,
+      "y": 4,
+      "z": -4,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -4,
+      "y": 5,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -4,
+      "y": 6,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -3,
+      "y": 0,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -3,
+      "y": 1,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -3,
+      "y": 2,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -3,
+      "y": 3,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -3,
+      "y": 4,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -3,
+      "y": 5,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -3,
+      "y": 6,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -3,
+      "y": 0,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -3,
+      "y": 1,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -3,
+      "y": 2,
+      "z": -7,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -3,
+      "y": 3,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -3,
+      "y": 4,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -3,
+      "y": 5,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -3,
+      "y": 6,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -3,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -3,
+      "y": 1,
+      "z": -6,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -3,
+      "y": 2,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -3,
+      "y": 3,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -3,
+      "y": 4,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -3,
+      "y": 5,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -3,
+      "y": 6,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -3,
+      "y": 0,
+      "z": -5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -3,
+      "y": 1,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -3,
+      "y": 2,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -3,
+      "y": 3,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -3,
+      "y": 4,
+      "z": -5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -3,
+      "y": 5,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -3,
+      "y": 6,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -3,
+      "y": 0,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -3,
+      "y": 1,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -3,
+      "y": 2,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -3,
+      "y": 3,
+      "z": -4,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -3,
+      "y": 4,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -3,
+      "y": 5,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -3,
+      "y": 6,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -2,
+      "y": 0,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -2,
+      "y": 1,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -2,
+      "y": 2,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -2,
+      "y": 3,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -2,
+      "y": 4,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -2,
+      "y": 5,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -2,
+      "y": 6,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -2,
+      "y": 0,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -2,
+      "y": 1,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -2,
+      "y": 2,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -2,
+      "y": 3,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -2,
+      "y": 4,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -2,
+      "y": 5,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -2,
+      "y": 6,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -2,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -2,
+      "y": 1,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -2,
+      "y": 2,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -2,
+      "y": 3,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -2,
+      "y": 4,
+      "z": -6,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -2,
+      "y": 5,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -2,
+      "y": 6,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -2,
+      "y": 0,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -2,
+      "y": 1,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -2,
+      "y": 2,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -2,
+      "y": 3,
+      "z": -5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -2,
+      "y": 4,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -2,
+      "y": 5,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -2,
+      "y": 6,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -2,
+      "y": 0,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -2,
+      "y": 1,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -2,
+      "y": 2,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -2,
+      "y": 3,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -2,
+      "y": 4,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -2,
+      "y": 5,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -2,
+      "y": 6,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -1,
+      "y": 0,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -1,
+      "y": 1,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -1,
+      "y": 2,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -1,
+      "y": 3,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -1,
+      "y": 4,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -1,
+      "y": 5,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -1,
+      "y": 6,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -1,
+      "y": 0,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -1,
+      "y": 1,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -1,
+      "y": 2,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -1,
+      "y": 3,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -1,
+      "y": 4,
+      "z": -7,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": -1,
+      "y": 5,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -1,
+      "y": 6,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -1,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -1,
+      "y": 1,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -1,
+      "y": 2,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -1,
+      "y": 3,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -1,
+      "y": 4,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": -1,
+      "y": 5,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -1,
+      "y": 6,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -1,
+      "y": 0,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -1,
+      "y": 1,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -1,
+      "y": 2,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -1,
+      "y": 3,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -1,
+      "y": 4,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -1,
+      "y": 5,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -1,
+      "y": 6,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -1,
+      "y": 0,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -1,
+      "y": 1,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -1,
+      "y": 2,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -1,
+      "y": 3,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": -1,
+      "y": 4,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": -1,
+      "y": 5,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": -1,
+      "y": 6,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 0,
+      "y": 0,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 0,
+      "y": 1,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 0,
+      "y": 2,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 0,
+      "y": 3,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 0,
+      "y": 4,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 0,
+      "y": 5,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 0,
+      "y": 6,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 0,
+      "y": 0,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 0,
+      "y": 1,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 0,
+      "y": 2,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 0,
+      "y": 3,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 0,
+      "y": 4,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 0,
+      "y": 5,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 0,
+      "y": 6,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 0,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 0,
+      "y": 1,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 0,
+      "y": 2,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 0,
+      "y": 3,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 0,
+      "y": 4,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 0,
+      "y": 5,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 0,
+      "y": 6,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 0,
+      "y": 0,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 0,
+      "y": 1,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 0,
+      "y": 2,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 0,
+      "y": 3,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 0,
+      "y": 4,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 0,
+      "y": 5,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 0,
+      "y": 6,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 0,
+      "y": 0,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 0,
+      "y": 1,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 0,
+      "y": 2,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 0,
+      "y": 3,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 0,
+      "y": 4,
+      "z": -4,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 0,
+      "y": 5,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 0,
+      "y": 6,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 1,
+      "y": 0,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 1,
+      "y": 1,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 1,
+      "y": 2,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 1,
+      "y": 3,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 1,
+      "y": 4,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 1,
+      "y": 5,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 1,
+      "y": 6,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 1,
+      "y": 0,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 1,
+      "y": 1,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 1,
+      "y": 2,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 1,
+      "y": 3,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 1,
+      "y": 4,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 1,
+      "y": 5,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 1,
+      "y": 6,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 1,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 1,
+      "y": 1,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 1,
+      "y": 2,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 1,
+      "y": 3,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 1,
+      "y": 4,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 1,
+      "y": 5,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 1,
+      "y": 6,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 1,
+      "y": 0,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 1,
+      "y": 1,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 1,
+      "y": 2,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 1,
+      "y": 3,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 1,
+      "y": 4,
+      "z": -5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 1,
+      "y": 5,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 1,
+      "y": 6,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 1,
+      "y": 0,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 1,
+      "y": 1,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 1,
+      "y": 2,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 1,
+      "y": 3,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 1,
+      "y": 4,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 1,
+      "y": 5,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 1,
+      "y": 6,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 2,
+      "y": 0,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 2,
+      "y": 1,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 2,
+      "y": 2,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 2,
+      "y": 3,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 2,
+      "y": 4,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 2,
+      "y": 5,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 2,
+      "y": 6,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 2,
+      "y": 0,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 2,
+      "y": 1,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 2,
+      "y": 2,
+      "z": -7,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 2,
+      "y": 3,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 2,
+      "y": 4,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 2,
+      "y": 5,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 2,
+      "y": 6,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 2,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 2,
+      "y": 1,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 2,
+      "y": 2,
+      "z": -6,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 2,
+      "y": 3,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 2,
+      "y": 4,
+      "z": -6,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 2,
+      "y": 5,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 2,
+      "y": 6,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 2,
+      "y": 0,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 2,
+      "y": 1,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 2,
+      "y": 2,
+      "z": -5,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 2,
+      "y": 3,
+      "z": -5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 2,
+      "y": 4,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 2,
+      "y": 5,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 2,
+      "y": 6,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 2,
+      "y": 0,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 2,
+      "y": 1,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 2,
+      "y": 2,
+      "z": -4,
+      "block_id": "minecraft:air"
+    },
+    {
+      "x": 2,
+      "y": 3,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 2,
+      "y": 4,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 2,
+      "y": 5,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 2,
+      "y": 6,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 3,
+      "y": 0,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 3,
+      "y": 1,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 3,
+      "y": 2,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 3,
+      "y": 3,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 3,
+      "y": 4,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 3,
+      "y": 5,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 3,
+      "y": 6,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 3,
+      "y": 0,
+      "z": -7,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 3,
+      "y": 1,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 3,
+      "y": 2,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 3,
+      "y": 3,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 3,
+      "y": 4,
+      "z": -7,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 3,
+      "y": 5,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 3,
+      "y": 6,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 3,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 3,
+      "y": 1,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 3,
+      "y": 2,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 3,
+      "y": 3,
+      "z": -6,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 3,
+      "y": 4,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 3,
+      "y": 5,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 3,
+      "y": 6,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 3,
+      "y": 0,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 3,
+      "y": 1,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 3,
+      "y": 2,
+      "z": -5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 3,
+      "y": 3,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 3,
+      "y": 4,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 3,
+      "y": 5,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 3,
+      "y": 6,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 3,
+      "y": 0,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 3,
+      "y": 1,
+      "z": -4,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 3,
+      "y": 2,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 3,
+      "y": 3,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 3,
+      "y": 4,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 3,
+      "y": 5,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 3,
+      "y": 6,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 4,
+      "y": 0,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 4,
+      "y": 1,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 4,
+      "y": 2,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 4,
+      "y": 3,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 4,
+      "y": 4,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 4,
+      "y": 5,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 4,
+      "y": 6,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 4,
+      "y": 0,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 4,
+      "y": 1,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 4,
+      "y": 2,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 4,
+      "y": 3,
+      "z": -7,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 4,
+      "y": 4,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 4,
+      "y": 5,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 4,
+      "y": 6,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 4,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 4,
+      "y": 1,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 4,
+      "y": 2,
+      "z": -6,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 4,
+      "y": 3,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 4,
+      "y": 4,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 4,
+      "y": 5,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 4,
+      "y": 6,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 4,
+      "y": 0,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 4,
+      "y": 1,
+      "z": -5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 4,
+      "y": 2,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 4,
+      "y": 3,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 4,
+      "y": 4,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 4,
+      "y": 5,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 4,
+      "y": 6,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 4,
+      "y": 0,
+      "z": -4,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 4,
+      "y": 1,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 4,
+      "y": 2,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 4,
+      "y": 3,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 4,
+      "y": 4,
+      "z": -4,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 4,
+      "y": 5,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 4,
+      "y": 6,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 5,
+      "y": 0,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 5,
+      "y": 1,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 5,
+      "y": 2,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 5,
+      "y": 3,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 5,
+      "y": 4,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 5,
+      "y": 5,
+      "z": -8,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 5,
+      "y": 0,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 5,
+      "y": 1,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 5,
+      "y": 2,
+      "z": -7,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 5,
+      "y": 3,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 5,
+      "y": 4,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 5,
+      "y": 5,
+      "z": -7,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 5,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 5,
+      "y": 1,
+      "z": -6,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 5,
+      "y": 2,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 5,
+      "y": 3,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 5,
+      "y": 4,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 5,
+      "y": 5,
+      "z": -6,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 5,
+      "y": 0,
+      "z": -5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 5,
+      "y": 1,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 5,
+      "y": 2,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 5,
+      "y": 3,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 5,
+      "y": 4,
+      "z": -5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 5,
+      "y": 5,
+      "z": -5,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 5,
+      "y": 0,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 5,
+      "y": 1,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 5,
+      "y": 2,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 5,
+      "y": 3,
+      "z": -4,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 5,
+      "y": 4,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 5,
+      "y": 5,
+      "z": -4,
+      "block_id": "minecraft:moss_block"
+    },
+    {
+      "x": 6,
+      "y": 0,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 6,
+      "y": 1,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 6,
+      "y": 2,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 6,
+      "y": 3,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 6,
+      "y": 4,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 6,
+      "y": 0,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 6,
+      "y": 1,
+      "z": -7,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 6,
+      "y": 2,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 6,
+      "y": 3,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 6,
+      "y": 4,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 6,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 6,
+      "y": 1,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 6,
+      "y": 2,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 6,
+      "y": 3,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 6,
+      "y": 4,
+      "z": -6,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 6,
+      "y": 0,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 6,
+      "y": 1,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 6,
+      "y": 2,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 6,
+      "y": 3,
+      "z": -5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 6,
+      "y": 4,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 6,
+      "y": 0,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 6,
+      "y": 1,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 6,
+      "y": 2,
+      "z": -4,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 6,
+      "y": 3,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 6,
+      "y": 4,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 7,
+      "y": 0,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 7,
+      "y": 1,
+      "z": -8,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 7,
+      "y": 2,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 7,
+      "y": 3,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 7,
+      "y": 4,
+      "z": -8,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 7,
+      "y": 0,
+      "z": -7,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 7,
+      "y": 1,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 7,
+      "y": 2,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 7,
+      "y": 3,
+      "z": -7,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 7,
+      "y": 4,
+      "z": -7,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 7,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 7,
+      "y": 1,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 7,
+      "y": 2,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 7,
+      "y": 3,
+      "z": -6,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 7,
+      "y": 4,
+      "z": -6,
+      "block_id": "minecraft:cobbled_deepslate"
+    },
+    {
+      "x": 7,
+      "y": 0,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 7,
+      "y": 1,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 7,
+      "y": 2,
+      "z": -5,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 7,
+      "y": 3,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 7,
+      "y": 4,
+      "z": -5,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 7,
+      "y": 0,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 7,
+      "y": 1,
+      "z": -4,
+      "block_id": "minecraft:mossy_cobblestone"
+    },
+    {
+      "x": 7,
+      "y": 2,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 7,
+      "y": 3,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 7,
+      "y": 4,
+      "z": -4,
+      "block_id": "minecraft:deepslate"
+    },
+    {
+      "x": 0,
+      "y": 3,
+      "z": -4,
+      "block_id": "minecraft:soul_lantern"
+    },
+    {
+      "x": -2,
+      "y": 1,
+      "z": -4,
+      "block_id": "minecraft:sea_lantern"
+    },
+    {
+      "x": 2,
+      "y": 1,
+      "z": -4,
+      "block_id": "minecraft:sea_lantern"
+    },
+    {
+      "x": -2,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:amethyst_block"
+    },
+    {
+      "x": 2,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:amethyst_block"
+    },
+    {
+      "x": 0,
+      "y": 0,
+      "z": -6,
+      "block_id": "minecraft:sea_lantern"
+    },
+    {
+      "x": 1,
+      "y": 0,
+      "z": -7,
+      "block_id": "minecraft:soul_lantern"
+    },
+    {
+      "x": -2,
+      "y": 0,
+      "z": 0,
+      "block_id": "minecraft:spruce_log"
+    },
+    {
+      "x": -2,
+      "y": 1,
+      "z": 0,
+      "block_id": "minecraft:lantern"
+    },
+    {
+      "x": 2,
+      "y": 0,
+      "z": 1,
+      "block_id": "minecraft:campfire"
+    },
+    {
+      "x": 3,
+      "y": 0,
+      "z": 0,
+      "block_id": "minecraft:spruce_log"
+    },
+    {
+      "x": 3,
+      "y": 1,
+      "z": 0,
+      "block_id": "minecraft:lantern"
+    },
+    {
+      "x": 5,
+      "y": 0,
+      "z": -1,
+      "block_id": "minecraft:spruce_log"
+    },
+    {
+      "x": 5,
+      "y": 1,
+      "z": -1,
+      "block_id": "minecraft:spruce_log"
+    },
+    {
+      "x": 5,
+      "y": 2,
+      "z": -1,
+      "block_id": "minecraft:spruce_log"
+    },
+    {
+      "x": 5,
+      "y": 3,
+      "z": -1,
+      "block_id": "minecraft:spruce_log"
+    },
+    {
+      "x": 5,
+      "y": 4,
+      "z": -1,
+      "block_id": "minecraft:spruce_log"
+    },
+    {
+      "x": 5,
+      "y": 5,
+      "z": -1,
+      "block_id": "minecraft:spruce_log"
+    },
+    {
+      "x": 3,
+      "y": 2,
+      "z": -3,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 3,
+      "y": 2,
+      "z": -2,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 3,
+      "y": 3,
+      "z": -2,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 3,
+      "y": 4,
+      "z": -2,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 3,
+      "y": 2,
+      "z": -1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 3,
+      "y": 3,
+      "z": -1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 3,
+      "y": 4,
+      "z": -1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 3,
+      "y": 2,
+      "z": 0,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 3,
+      "y": 3,
+      "z": 0,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 3,
+      "y": 4,
+      "z": 0,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 3,
+      "y": 2,
+      "z": 1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 4,
+      "y": 2,
+      "z": -3,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 4,
+      "y": 3,
+      "z": -3,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 4,
+      "y": 4,
+      "z": -3,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 4,
+      "y": 2,
+      "z": -2,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 4,
+      "y": 3,
+      "z": -2,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 4,
+      "y": 4,
+      "z": -2,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 4,
+      "y": 2,
+      "z": -1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 4,
+      "y": 3,
+      "z": -1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 4,
+      "y": 4,
+      "z": -1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 4,
+      "y": 2,
+      "z": 0,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 4,
+      "y": 3,
+      "z": 0,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 4,
+      "y": 4,
+      "z": 0,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 4,
+      "y": 2,
+      "z": 1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 4,
+      "y": 3,
+      "z": 1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 4,
+      "y": 4,
+      "z": 1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 5,
+      "y": 2,
+      "z": -3,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 5,
+      "y": 3,
+      "z": -3,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 5,
+      "y": 4,
+      "z": -3,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 5,
+      "y": 2,
+      "z": -2,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 5,
+      "y": 3,
+      "z": -2,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 5,
+      "y": 4,
+      "z": -2,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 5,
+      "y": 2,
+      "z": 0,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 5,
+      "y": 3,
+      "z": 0,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 5,
+      "y": 4,
+      "z": 0,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 5,
+      "y": 2,
+      "z": 1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 5,
+      "y": 3,
+      "z": 1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 5,
+      "y": 4,
+      "z": 1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 6,
+      "y": 2,
+      "z": -3,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 6,
+      "y": 3,
+      "z": -3,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 6,
+      "y": 4,
+      "z": -3,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 6,
+      "y": 2,
+      "z": -2,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 6,
+      "y": 3,
+      "z": -2,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 6,
+      "y": 4,
+      "z": -2,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 6,
+      "y": 2,
+      "z": -1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 6,
+      "y": 3,
+      "z": -1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 6,
+      "y": 4,
+      "z": -1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 6,
+      "y": 2,
+      "z": 0,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 6,
+      "y": 3,
+      "z": 0,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 6,
+      "y": 4,
+      "z": 0,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 6,
+      "y": 2,
+      "z": 1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 6,
+      "y": 3,
+      "z": 1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 6,
+      "y": 4,
+      "z": 1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 7,
+      "y": 2,
+      "z": -3,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 7,
+      "y": 2,
+      "z": -2,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 7,
+      "y": 3,
+      "z": -2,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 7,
+      "y": 4,
+      "z": -2,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 7,
+      "y": 2,
+      "z": -1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 7,
+      "y": 3,
+      "z": -1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 7,
+      "y": 4,
+      "z": -1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 7,
+      "y": 2,
+      "z": 0,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 7,
+      "y": 3,
+      "z": 0,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 7,
+      "y": 4,
+      "z": 0,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 7,
+      "y": 2,
+      "z": 1,
+      "block_id": "minecraft:spruce_leaves"
+    },
+    {
+      "x": 5,
+      "y": 6,
+      "z": -1,
+      "block_id": "minecraft:spruce_leaves"
+    }
+  ],
+  "audio_clips": [],
+  "extra_sequences": [],
+  "extensions": {
+    "behaviors": {
+      "behaviors": [
+        {
+          "actions": [
+            {
+              "seconds": 3.0,
+              "text": "The torch casts a warm glow across the stone.",
+              "type": "ShowMessage"
+            }
+          ],
+          "conditions": [
+            {
+              "pattern": "torch",
+              "type": "BlockStateContains"
+            }
+          ],
+          "description": "Displays an atmospheric message when placing a torch or lantern.",
+          "enabled": true,
+          "id": "torch_gives_light_message",
+          "trigger": {
+            "type": "BlockPlaced"
+          }
+        },
+        {
+          "actions": [
+            {
+              "amount": 4.0,
+              "cause": "lava",
+              "type": "DamagePlayer"
+            },
+            {
+              "seconds": 1.5,
+              "text": "Watch out! Lava burns!",
+              "type": "ShowMessage"
+            }
+          ],
+          "conditions": [
+            {
+              "fluid": "Lava",
+              "type": "InFluid"
+            }
+          ],
+          "description": "Deals lava burn damage on ticks while standing in lava.",
+          "enabled": true,
+          "id": "lava_hurts",
+          "trigger": {
+            "type": "Tick"
+          }
+        },
+        {
+          "actions": [
+            {
+              "count": 1,
+              "item": "minecraft:diamond",
+              "type": "GiveItem"
+            },
+            {
+              "seconds": 3.0,
+              "text": "Found a Diamond!",
+              "type": "ShowMessage"
+            }
+          ],
+          "conditions": [
+            {
+              "pattern": "diamond_ore",
+              "type": "BlockStateContains"
+            }
+          ],
+          "description": "Awards a diamond item and celebration message when mining diamond ore.",
+          "enabled": true,
+          "id": "diamond_pickup_reward",
+          "trigger": {
+            "type": "BlockBroken"
+          }
+        },
+        {
+          "actions": [
+            {
+              "seconds": 2.0,
+              "text": "Ouch! That was a hard landing.",
+              "type": "ShowMessage"
+            }
+          ],
+          "conditions": [
+            {
+              "amount": 1.0,
+              "type": "MinDamage"
+            }
+          ],
+          "description": "Notifies the player after taking significant fall damage.",
+          "enabled": true,
+          "id": "fall_damage_feedback",
+          "trigger": {
+            "type": "FallDamage"
+          }
+        }
+      ]
+    },
+    "cinematics": {
+      "actor_fx": {},
+      "camera_cuts": {
+        "cuts": []
+      },
+      "lens": {
+        "aperture_fstop": 2.4000000953674316,
+        "auto_focus_actor": null,
+        "dof_enabled": true,
+        "dof_strength": 0.3199999928474426,
+        "focal_length_mm": 35.0,
+        "focus_distance": 6.199999809265137,
+        "preset": "Cinema35mm"
+      },
+      "lighting": {
+        "atmosphere": {
+          "ambient_tint": [
+            0.7400000095367432,
+            0.800000011920929,
+            0.9599999785423279
+          ],
+          "fog_color": [
+            0.1599999964237213,
+            0.2199999988079071,
+            0.3400000035762787
+          ],
+          "fog_enabled": true,
+          "fog_end": 72.0,
+          "fog_start": 16.0,
+          "haze_intensity": 0.2800000011920929,
+          "preset": "MoodyCave"
+        },
+        "emitters": [
+          {
+            "color_rgb": [
+              0.8500000238418579,
+              0.7799999713897705,
+              0.6399999856948853
+            ],
+            "enabled": true,
+            "id": 10,
+            "kind": "Dust",
+            "name": "Forest Mist Motes",
+            "position": [
+              0.0,
+              1.399999976158142,
+              -1.2000000476837158
+            ],
+            "rate": 16.0,
+            "rise_speed": 0.15000000596046448,
+            "size": 0.1599999964237213,
+            "spread": 2.4000000953674316
+          },
+          {
+            "color_rgb": [
+              0.2199999988079071,
+              0.8999999761581421,
+              1.0
+            ],
+            "enabled": true,
+            "id": 11,
+            "kind": "Magic",
+            "name": "Cave Whisper Wisps",
+            "position": [
+              0.20000000298023224,
+              1.100000023841858,
+              -4.5
+            ],
+            "rate": 20.0,
+            "rise_speed": 0.8999999761581421,
+            "size": 0.2800000011920929,
+            "spread": 1.149999976158142
+          }
+        ],
+        "lights": [
+          {
+            "color_rgb": [
+              0.20000000298023224,
+              0.8799999952316284,
+              1.0
+            ],
+            "enabled": true,
+            "id": 1,
+            "intensity": 2.200000047683716,
+            "kelvin": 9200.0,
+            "kind": {
+              "Spot": {
+                "direction": [
+                  0.0,
+                  -0.582187294960022,
+                  0.8130546808242798
+                ],
+                "inner_angle_deg": 18.0,
+                "outer_angle_deg": 38.0
+              }
+            },
+            "name": "Cave Soul Beam",
+            "position": [
+              0.20000000298023224,
+              3.4000000953674316,
+              -5.199999809265137
+            ],
+            "range": 18.0,
+            "use_kelvin": false,
+            "volumetric_cone": true,
+            "volumetric_opacity": 0.36000001430511475
+          },
+          {
+            "color_rgb": [
+              1.0,
+              0.6390820145606995,
+              0.30983492732048035
+            ],
+            "enabled": true,
+            "id": 2,
+            "intensity": 1.649999976158142,
+            "kelvin": 2600.0,
+            "kind": "Point",
+            "name": "Trail Lantern",
+            "position": [
+              -1.600000023841858,
+              1.600000023841858,
+              0.6000000238418579
+            ],
+            "range": 11.0,
+            "use_kelvin": true,
+            "volumetric_cone": false,
+            "volumetric_opacity": 0.25
+          },
+          {
+            "color_rgb": [
+              0.6800000071525574,
+              0.2800000011920929,
+              1.0
+            ],
+            "enabled": true,
+            "id": 3,
+            "intensity": 1.5,
+            "kelvin": 8000.0,
+            "kind": "Point",
+            "name": "Amethyst Depths",
+            "position": [
+              0.6000000238418579,
+              1.2000000476837158,
+              -6.5
+            ],
+            "range": 12.0,
+            "use_kelvin": false,
+            "volumetric_cone": false,
+            "volumetric_opacity": 0.25
+          }
+        ],
+        "next_id": 20,
+        "selected_light": 0
+      },
+      "postfx": {
+        "chromatic_aberration": 0.07999999821186066,
+        "contrast": 1.1200000047683716,
+        "enabled": true,
+        "exposure": 0.1599999964237213,
+        "fade_black": 0.0,
+        "film_grain": 0.10000000149011612,
+        "flash_white": 0.0,
+        "glitch_intensity": 0.0,
+        "letterbox_aspect": 2.390000104904175,
+        "preset": "Cinema35mm",
+        "retro_color_steps": 0.0,
+        "retro_pixel_size": 1.0,
+        "saturation": 1.0399999618530273,
+        "temperature": -0.07999999821186066,
+        "tint": 0.019999999552965164,
+        "vhs_intensity": 0.0,
+        "vignette": 0.2199999988079071
+      }
+    },
+    "experience_name": "The Whispering Cave",
+    "game_rules": {
+      "can_break": false,
+      "can_place": false,
+      "day_length_seconds": 1200.0,
+      "daylight_cycle": true,
+      "difficulty": 2,
+      "fall_damage": true,
+      "fall_damage_threshold": 3.0,
+      "fly_allowed": false,
+      "fly_speed": 10.899999618530273,
+      "gravity": 28.0,
+      "hunger_drain_per_minute": 1.5,
+      "instant_break": false,
+      "jump_height": 1.25,
+      "keep_inventory": true,
+      "max_health": 20.0,
+      "max_hunger": 20.0,
+      "natural_regen": true,
+      "reach": 4.5,
+      "sneak_speed": 1.2999999523162842,
+      "sprint_speed": 5.611999988555908,
+      "walk_speed": 4.316999912261963
+    },
+    "inventory": {
+      "selected_hotbar": 0,
+      "slots": [
+        {
+          "count": 1,
+          "id": "minecraft:lantern"
+        },
+        {
+          "count": 1,
+          "id": "minecraft:compass"
+        },
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    },
+    "logic_graph": {
+      "links": [
+        {
+          "from": [
+            2,
+            0
+          ],
+          "to": [
+            3,
+            0
+          ]
+        },
+        {
+          "from": [
+            3,
+            0
+          ],
+          "to": [
+            4,
+            0
+          ]
+        },
+        {
+          "from": [
+            4,
+            0
+          ],
+          "to": [
+            5,
+            0
+          ]
+        },
+        {
+          "from": [
+            5,
+            0
+          ],
+          "to": [
+            6,
+            0
+          ]
+        },
+        {
+          "from": [
+            6,
+            0
+          ],
+          "to": [
+            7,
+            0
+          ]
+        },
+        {
+          "from": [
+            7,
+            0
+          ],
+          "to": [
+            8,
+            0
+          ]
+        },
+        {
+          "from": [
+            8,
+            0
+          ],
+          "to": [
+            9,
+            0
+          ]
+        },
+        {
+          "from": [
+            9,
+            0
+          ],
+          "to": [
+            10,
+            0
+          ]
+        },
+        {
+          "from": [
+            10,
+            0
+          ],
+          "to": [
+            11,
+            0
+          ]
+        },
+        {
+          "from": [
+            12,
+            0
+          ],
+          "to": [
+            13,
+            0
+          ]
+        },
+        {
+          "from": [
+            13,
+            0
+          ],
+          "to": [
+            14,
+            0
+          ]
+        },
+        {
+          "from": [
+            14,
+            0
+          ],
+          "to": [
+            15,
+            0
+          ]
+        },
+        {
+          "from": [
+            15,
+            0
+          ],
+          "to": [
+            16,
+            0
+          ]
+        },
+        {
+          "from": [
+            17,
+            0
+          ],
+          "to": [
+            18,
+            0
+          ]
+        },
+        {
+          "from": [
+            18,
+            0
+          ],
+          "to": [
+            19,
+            0
+          ]
+        },
+        {
+          "from": [
+            20,
+            0
+          ],
+          "to": [
+            21,
+            0
+          ]
+        },
+        {
+          "from": [
+            21,
+            0
+          ],
+          "to": [
+            22,
+            0
+          ]
+        },
+        {
+          "from": [
+            22,
+            0
+          ],
+          "to": [
+            23,
+            0
+          ]
+        },
+        {
+          "from": [
+            1,
+            0
+          ],
+          "to": [
+            2,
+            0
+          ]
+        },
+        {
+          "from": [
+            11,
+            0
+          ],
+          "to": [
+            12,
+            0
+          ]
+        },
+        {
+          "from": [
+            11,
+            1
+          ],
+          "to": [
+            17,
+            0
+          ]
+        },
+        {
+          "from": [
+            16,
+            0
+          ],
+          "to": [
+            20,
+            0
+          ]
+        },
+        {
+          "from": [
+            19,
+            0
+          ],
+          "to": [
+            20,
+            0
+          ]
+        }
+      ],
+      "next_id": 24,
+      "nodes": [
+        {
+          "comment": "Story entry trigger",
+          "id": 1,
+          "kind": {
+            "npc": "Chloe",
+            "type": "OnNpcInteract"
+          },
+          "pos": [
+            40.0,
+            50.0
+          ]
+        },
+        {
+          "comment": "=== intro ===",
+          "id": 2,
+          "kind": {
+            "seconds": 4.0,
+            "subtitle": "The Whispering Cave — Chapter I",
+            "title": "Everything here runs in-game!",
+            "type": "ShowTitleCard"
+          },
+          "pos": [
+            340.0,
+            50.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 3,
+          "kind": {
+            "seconds": 1.2000000476837158,
+            "to_black": 0.0,
+            "type": "FadeScreen"
+          },
+          "pos": [
+            640.0,
+            50.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 4,
+          "kind": {
+            "intensity": 0.7200000286102295,
+            "preset": "Moody Horror Cave",
+            "type": "SetPostFx"
+          },
+          "pos": [
+            940.0,
+            50.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 5,
+          "kind": {
+            "sound": "cave_rumble",
+            "type": "PlaySound",
+            "volume": 1.0
+          },
+          "pos": [
+            1240.0,
+            50.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 6,
+          "kind": {
+            "text": "Follow Chloe to the Whispering Cave",
+            "type": "SetObjective"
+          },
+          "pos": [
+            1540.0,
+            50.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 7,
+          "kind": {
+            "seconds": 3.7799999713897705,
+            "speaker": "Chloe",
+            "text": "All right, we are not too far from the cave.",
+            "type": "WorldSpeechBubble"
+          },
+          "pos": [
+            1840.0,
+            50.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 8,
+          "kind": {
+            "seconds": 2.200000047683716,
+            "type": "Wait"
+          },
+          "pos": [
+            2140.0,
+            50.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 9,
+          "kind": {
+            "count": 1,
+            "item": "minecraft:filled_map",
+            "type": "GiveItem"
+          },
+          "pos": [
+            2440.0,
+            50.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 10,
+          "kind": {
+            "seconds": 3.5999999046325684,
+            "speaker": "Chloe",
+            "text": "Use the map if you get lost in the mist.",
+            "type": "WorldSpeechBubble"
+          },
+          "pos": [
+            2740.0,
+            50.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 11,
+          "kind": {
+            "options": [
+              "You don't know what's inside?",
+              "I wonder what's inside..."
+            ],
+            "prompt": "Chloe: Use the map if you get lost in the mist.",
+            "type": "Choice"
+          },
+          "pos": [
+            3040.0,
+            50.0
+          ]
+        },
+        {
+          "comment": "=== ask_cave ===",
+          "id": 12,
+          "kind": {
+            "name": "cave_trust",
+            "type": "SetVar",
+            "value": {
+              "type": "Text",
+              "value": "cautious"
+            }
+          },
+          "pos": [
+            480.0,
+            322.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 13,
+          "kind": {
+            "sound": "dialogue_open",
+            "type": "PlaySound",
+            "volume": 1.0
+          },
+          "pos": [
+            780.0,
+            322.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 14,
+          "kind": {
+            "seconds": 4.095000267028809,
+            "speaker": "Chloe",
+            "text": "We are going to find out together. Just stay close.",
+            "type": "WorldSpeechBubble"
+          },
+          "pos": [
+            1080.0,
+            322.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 15,
+          "kind": {
+            "seconds": 2.0,
+            "type": "Wait"
+          },
+          "pos": [
+            1380.0,
+            322.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 16,
+          "kind": {
+            "seconds": 4.095000267028809,
+            "speaker": "Chloe",
+            "text": "Keep your lantern up — the stone hums louder ahead.",
+            "type": "WorldSpeechBubble"
+          },
+          "pos": [
+            1680.0,
+            322.0
+          ]
+        },
+        {
+          "comment": "=== wonder_cave ===",
+          "id": 17,
+          "kind": {
+            "name": "cave_trust",
+            "type": "SetVar",
+            "value": {
+              "type": "Text",
+              "value": "curious"
+            }
+          },
+          "pos": [
+            480.0,
+            572.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 18,
+          "kind": {
+            "sound": "quest_complete",
+            "type": "PlaySound",
+            "volume": 1.0
+          },
+          "pos": [
+            780.0,
+            572.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 19,
+          "kind": {
+            "seconds": 4.409999847412109,
+            "speaker": "Chloe",
+            "text": "Some say ancient builders left a star crystal deep inside.",
+            "type": "WorldSpeechBubble"
+          },
+          "pos": [
+            1080.0,
+            572.0
+          ]
+        },
+        {
+          "comment": "=== cave_threshold ===",
+          "id": 20,
+          "kind": {
+            "follow_player": true,
+            "npc": "Chloe",
+            "type": "NpcFollow"
+          },
+          "pos": [
+            620.0,
+            822.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 21,
+          "kind": {
+            "text": "Enter the Whispering Cave with Chloe",
+            "type": "SetObjective"
+          },
+          "pos": [
+            920.0,
+            822.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 22,
+          "kind": {
+            "sound": "cave_rumble",
+            "type": "PlaySound",
+            "volume": 1.0
+          },
+          "pos": [
+            1220.0,
+            822.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 23,
+          "kind": {
+            "seconds": 4.184999942779541,
+            "speaker": "Chloe",
+            "text": "Here we are. Listen closely — the cave is whispering.",
+            "type": "WorldSpeechBubble"
+          },
+          "pos": [
+            1520.0,
+            822.0
+          ]
+        }
+      ],
+      "variables": {
+        "cave_trust": {
+          "type": "Text",
+          "value": "cautious"
+        }
+      }
+    },
+    "npc_world": {
+      "agents": [
+        {
+          "actor_name": "Chloe",
+          "behavior": {
+            "points": [
+              [
+                0.4000000059604645,
+                0.0,
+                -2.0
+              ],
+              [
+                0.20000000298023224,
+                0.0,
+                -4.599999904632568
+              ]
+            ],
+            "speed": 2.5999999046325684,
+            "type": "LeadPlayerTo",
+            "wait_dist": 5.5
+          },
+          "current_waypoint": 0,
+          "moving": false,
+          "pos": [
+            1.5,
+            0.0,
+            1.100000023841858
+          ],
+          "walk_phase": 0.0,
+          "yaw_deg": -34.0
+        }
+      ],
+      "interactions": [
+        {
+          "event_name": "talk_chloe",
+          "id": "talk_chloe",
+          "kind": {
+            "npc_name": "Chloe",
+            "type": "NpcTalk"
+          },
+          "label": "[E] Talk to Chloe",
+          "one_shot": false,
+          "position": [
+            1.5,
+            0.8999999761581421,
+            1.100000023841858
+          ],
+          "radius": 4.5,
+          "triggered": false
+        }
+      ]
+    },
+    "rhai_script": "// The Whispering Cave — NarrativeCraft Hook\nfn on_start() { log(\"Chapter I ready.\"); }\n",
+    "scenes": {
+      "active": 0,
+      "scenes": [
+        {
+          "kind": {
+            "type": "CourtyardStudio"
+          },
+          "name": "The Whispering Cave"
+        }
+      ]
+    },
+    "story_script": "// The Whispering Cave — NarrativeCraft Story Script\n#trigger Chloe\n\n=== intro ===\n#title Everything here runs in-game! | The Whispering Cave — Chapter I\n#fade 0.0 1.2\n#fx Moody Horror Cave 0.72\n#sound cave_rumble\n#objective Follow Chloe to the Whispering Cave\nChloe: \"All right, we are not too far from the cave.\"\n#wait 2.2\n#give minecraft:filled_map 1\nChloe: \"Use the map if you get lost in the mist.\"\n* [You don't know what's inside?] -> ask_cave\n* [I wonder what's inside...] -> wonder_cave\n\n=== ask_cave ===\n~ cave_trust = \"cautious\"\n#sound dialogue_open\nChloe: \"We are going to find out together. Just stay close.\"\n#wait 2.0\nChloe: \"Keep your lantern up — the stone hums louder ahead.\"\n-> cave_threshold\n\n=== wonder_cave ===\n~ cave_trust = \"curious\"\n#sound quest_complete\nChloe: \"Some say ancient builders left a star crystal deep inside.\"\n-> cave_threshold\n\n=== cave_threshold ===\n#npc_follow Chloe true\n#objective Enter the Whispering Cave with Chloe\n#sound cave_rumble\nChloe: \"Here we are. Listen closely — the cave is whispering.\"\n",
+    "time_of_day": 0.475,
+    "ui_config": {
+      "hud": {
+        "coins_value": 0,
+        "objective_text": "Talk to Chloe [E] at the Whispering Cave trailhead",
+        "score_label": "SCORE",
+        "score_value": 0,
+        "show_armor": false,
+        "show_crosshair": true,
+        "show_hearts": false,
+        "show_hotbar": true,
+        "show_hunger": false,
+        "show_objective": true,
+        "show_score_counter": false,
+        "speed_value": 0.0
+      },
+      "lane_runner": {
+        "accel_per_sec": 0.44999998807907104,
+        "base_speed": 9.0,
+        "jump_velocity": 10.5,
+        "lane_spacing": 2.0,
+        "max_speed": 22.0,
+        "slide_duration": 0.6499999761581421,
+        "start_z": 0.0
+      },
+      "main_menu": {
+        "bg_camera_pos": [
+          -2.4000000953674316,
+          2.299999952316284,
+          6.199999809265137
+        ],
+        "bg_camera_target": [
+          0.30000001192092896,
+          1.5,
+          -2.5
+        ],
+        "buttons": [
+          {
+            "action": {
+              "type": "StartExperience"
+            },
+            "label": "Begin Chapter I"
+          },
+          {
+            "action": {
+              "type": "FireLogicEvent",
+              "value": "Chloe"
+            },
+            "label": "Speak with Chloe"
+          },
+          {
+            "action": {
+              "type": "OpenOptions"
+            },
+            "label": "Options"
+          },
+          {
+            "action": {
+              "type": "QuitToEditor"
+            },
+            "label": "Return to Studio"
+          }
+        ],
+        "enabled": true,
+        "subtitle": "An interactive NarrativeCraft story running natively in MC Rust Studio",
+        "theme": "CinematicDark",
+        "title": "THE WHISPERING CAVE"
+      },
+      "player_mode": "VanillaMinecraft"
+    },
+    "world_spawn": [
+      -1.4,
+      0.0,
+      4.2
+    ]
+  }
+}

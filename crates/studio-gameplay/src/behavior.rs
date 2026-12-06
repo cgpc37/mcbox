@@ -1,12 +1,11 @@
-//! Declarative gameplay event bus and JSON-editable [`BehaviorRegistry`].
+//! Declarative gameplay event bus and JSON-editable [`BehaviorRegistry`] bridged to
+//! real Horizon Minecraft 26.3 hooks (`break_block`, `entity_place`, `use_item`,
+//! `entity_interact`, `living_damage_pre`, `server_tick`).
 //!
 //! All enums use `#[serde(tag = "type")]` so behaviors stored in `Sequence.extensions["behaviors"]`
 //! are human-readable and easy for both authors and AI tools to generate or diff.
 
-use crate::inventory::Inventory;
-use crate::physics::Fluid;
 use crate::rules::{GameRules, RuleValue};
-use crate::stats::PlayerStats;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -92,10 +91,8 @@ pub enum Condition {
     ZoneEquals { zone: String },
     DamageCauseEquals { cause: String },
     MinDamage { amount: f32 },
-    HasItem { item: String, count: u32 },
     HealthBelow { value: f32 },
     HealthAbove { value: f32 },
-    InFluid { fluid: Fluid },
     FlagEquals { key: String, value: String },
     RuleEnabled { key: String },
 }
@@ -130,24 +127,19 @@ impl Condition {
                 GameEvent::FallDamage { damage, .. } => *damage >= *amount,
                 _ => false,
             },
-            Self::HasItem { item, count } => ctx
-                .inventory
-                .is_some_and(|inv| inv.has_item(item, *count)),
-            Self::HealthBelow { value } => ctx.stats.is_some_and(|s| s.health < *value),
-            Self::HealthAbove { value } => ctx.stats.is_some_and(|s| s.health > *value),
-            Self::InFluid { fluid } => ctx.in_fluid == *fluid,
+            Self::HealthBelow { value } => ctx.player_health.is_some_and(|hp| hp < *value),
+            Self::HealthAbove { value } => ctx.player_health.is_some_and(|hp| hp > *value),
             Self::FlagEquals { key, value } => {
                 ctx.flags.get(key).map(String::as_str) == Some(value.as_str())
             }
-            Self::RuleEnabled { key } => ctx
-                .rules
-                .and_then(|r| r.get(key))
-                == Some(RuleValue::Bool(true)),
+            Self::RuleEnabled { key } => {
+                ctx.rules.and_then(|r| r.get(key)) == Some(RuleValue::Bool(true))
+            }
         }
     }
 }
 
-/// Side effect emitted when a [`BehaviorDef`] matches.
+/// Side effect emitted when a [`BehaviorDef`] matches, executed against Horizon's live engine.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum BehaviorAction {
@@ -161,6 +153,9 @@ pub enum BehaviorAction {
     SetTimeOfDay { time: f32 },
     PlaySound { sound: String },
     RunRhaiHook { hook: String },
+    RunMcCommand { command: String },
+    SummonMob { kind: String, offset: [f32; 3] },
+    SetGamerule { rule: String, value: String },
 }
 
 fn default_true() -> bool {
@@ -184,13 +179,11 @@ pub struct BehaviorDef {
     pub enabled: bool,
 }
 
-/// World/player state snapshot inspected when evaluating [`Condition`] predicates.
+/// Live Horizon world/player snapshot inspected when evaluating [`Condition`] predicates.
 #[derive(Clone, Debug, Default)]
 pub struct BehaviorContext<'a> {
-    pub inventory: Option<&'a Inventory>,
-    pub stats: Option<&'a PlayerStats>,
     pub rules: Option<&'a GameRules>,
-    pub in_fluid: Fluid,
+    pub player_health: Option<f32>,
     pub flags: BTreeMap<String, String>,
 }
 
@@ -206,7 +199,7 @@ impl BehaviorRegistry {
         Self::default()
     }
 
-    /// Built-in starter behaviors illustrating block placement, lava damage, ore rewards, and fall feedback.
+    /// Built-in starter behaviors illustrating Horizon-native events, commands, mob summoning, and gamerules.
     pub fn default_behaviors() -> Self {
         Self {
             behaviors: vec![
@@ -226,19 +219,28 @@ impl BehaviorRegistry {
                     enabled: true,
                 },
                 BehaviorDef {
-                    id: "lava_hurts".to_string(),
-                    description: "Deals lava burn damage on ticks while standing in lava."
+                    id: "arena_zone_ambush".to_string(),
+                    description: "Summons a skeleton guard and locks time to night on entering the arena zone."
                         .to_string(),
-                    trigger: GameEventKind::Tick,
-                    conditions: vec![Condition::InFluid { fluid: Fluid::Lava }],
+                    trigger: GameEventKind::EnterZone,
+                    conditions: vec![Condition::ZoneEquals {
+                        zone: "arena".to_string(),
+                    }],
                     actions: vec![
-                        BehaviorAction::DamagePlayer {
-                            amount: 4.0,
-                            cause: "lava".to_string(),
+                        BehaviorAction::SetGamerule {
+                            rule: "advance_time".to_string(),
+                            value: "false".to_string(),
+                        },
+                        BehaviorAction::RunMcCommand {
+                            command: "/time set midnight".to_string(),
+                        },
+                        BehaviorAction::SummonMob {
+                            kind: "minecraft:skeleton".to_string(),
+                            offset: [0.0, 0.0, 6.0],
                         },
                         BehaviorAction::ShowMessage {
-                            text: "Watch out! Lava burns!".to_string(),
-                            seconds: 1.5,
+                            text: "Ambush! Defend the courtyard!".to_string(),
+                            seconds: 3.0,
                         },
                     ],
                     rhai_hook: None,
@@ -246,7 +248,7 @@ impl BehaviorRegistry {
                 },
                 BehaviorDef {
                     id: "diamond_pickup_reward".to_string(),
-                    description: "Awards a diamond item and celebration message when mining diamond ore."
+                    description: "Awards a bonus diamond and celebration message when mining diamond ore."
                         .to_string(),
                     trigger: GameEventKind::BlockBroken,
                     conditions: vec![Condition::BlockStateContains {

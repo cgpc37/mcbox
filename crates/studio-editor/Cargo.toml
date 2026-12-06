@@ -3,23 +3,18 @@ name = "studio-editor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Phase 1 PoC: Docking 3D Minecraft Animation & Experience Studio (wgpu 30 + egui 0.38 + egui_dock)"
+description = "Horizon-Native Multi-Viewport Docking Studio IDE (egui 0.38 + egui_dock 0.23)"
 
 [dependencies]
-bytemuck.workspace = true
 egui.workspace = true
-egui-wgpu.workspace = true
-egui-winit.workspace = true
 egui_dock.workspace = true
 glam.workspace = true
-pollster.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+studio-cinematics = { path = "../studio-cinematics" }
 studio-gameplay = { path = "../studio-gameplay" }
 studio-logic = { path = "../studio-logic" }
 studio-rigging = { path = "../studio-rigging" }
 studio-scripting = { path = "../studio-scripting" }
 studio-timeline = { path = "../studio-timeline" }
 studio-world = { path = "../studio-world" }
-wgpu.workspace = true
-winit.workspace = true

@@ -385,7 +385,7 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
     }
 
     // Dope sheet keyboard shortcuts (Ctrl+C, Ctrl+V, Delete/Backspace, M marker) when not editing text
-    if !ui.ctx().egui_wants_keyboard_input() && state.play_session.is_none() {
+    if !ui.ctx().egui_wants_keyboard_input() && !state.is_playing_experience() {
         let (copy, paste, del, add_marker) = ui.input(|i| {
             (
                 i.modifiers.ctrl && i.key_pressed(Key::C),
@@ -691,7 +691,7 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
     let mut f = 0u32;
     while f <= total_frames {
         let x = frame_to_x(f);
-        let is_major = f % major_step == 0;
+        let is_major = f.is_multiple_of(major_step);
         let tick_h = if is_major { 9.0 } else { 5.0 };
         rp.line_segment(
             [
@@ -1002,10 +1002,10 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                 }
             }
 
-            if let Some(a) = toggle_actor {
-                if !state.dope_sheet.collapsed_actors.remove(&a) {
-                    state.dope_sheet.collapsed_actors.insert(a);
-                }
+            if let Some(a) = toggle_actor
+                && !state.dope_sheet.collapsed_actors.remove(&a)
+            {
+                state.dope_sheet.collapsed_actors.insert(a);
             }
 
             // Label / track column divider

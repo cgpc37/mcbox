@@ -1,0 +1,3517 @@
+{
+  "name": "Ruins of Eldergrove",
+  "fps": 60.0,
+  "duration": 6.0,
+  "current_time": 0.0,
+  "playing": false,
+  "looping": true,
+  "time_scale": 1.0,
+  "camera": {
+    "position": {
+      "x": {
+        "keys": [
+          {
+            "time": 0.0,
+            "value": -4.8,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 3.0,
+            "value": 3.2,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 6.0,
+            "value": -4.8,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          }
+        ]
+      },
+      "y": {
+        "keys": [
+          {
+            "time": 0.0,
+            "value": 3.0,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 3.0,
+            "value": 2.6,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 6.0,
+            "value": 3.0,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          }
+        ]
+      },
+      "z": {
+        "keys": [
+          {
+            "time": 0.0,
+            "value": 6.4,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 3.0,
+            "value": 5.4,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 6.0,
+            "value": 6.4,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          }
+        ]
+      }
+    },
+    "target": {
+      "x": {
+        "keys": [
+          {
+            "time": 0.0,
+            "value": 0.2,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 3.0,
+            "value": 0.0,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 6.0,
+            "value": 0.2,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          }
+        ]
+      },
+      "y": {
+        "keys": [
+          {
+            "time": 0.0,
+            "value": 1.3,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 3.0,
+            "value": 1.2,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 6.0,
+            "value": 1.3,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          }
+        ]
+      },
+      "z": {
+        "keys": [
+          {
+            "time": 0.0,
+            "value": -0.8,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 3.0,
+            "value": -1.6,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          },
+          {
+            "time": 6.0,
+            "value": -0.8,
+            "interpolation": "CatmullRom",
+            "in_tangent": [
+              -0.33,
+              0.0
+            ],
+            "out_tangent": [
+              0.33,
+              0.0
+            ]
+          }
+        ]
+      }
+    },
+    "fov": {
+      "keys": [
+        {
+          "time": 0.0,
+          "value": 54.0,
+          "interpolation": "CatmullRom",
+          "in_tangent": [
+            -0.33,
+            0.0
+          ],
+          "out_tangent": [
+            0.33,
+            0.0
+          ]
+        },
+        {
+          "time": 3.0,
+          "value": 50.0,
+          "interpolation": "CatmullRom",
+          "in_tangent": [
+            -0.33,
+            0.0
+          ],
+          "out_tangent": [
+            0.33,
+            0.0
+          ]
+        },
+        {
+          "time": 6.0,
+          "value": 54.0,
+          "interpolation": "CatmullRom",
+          "in_tangent": [
+            -0.33,
+            0.0
+          ],
+          "out_tangent": [
+            0.33,
+            0.0
+          ]
+        }
+      ]
+    },
+    "roll": {
+      "keys": [
+        {
+          "time": 0.0,
+          "value": 0.0,
+          "interpolation": "CatmullRom",
+          "in_tangent": [
+            -0.33,
+            0.0
+          ],
+          "out_tangent": [
+            0.33,
+            0.0
+          ]
+        },
+        {
+          "time": 3.0,
+          "value": 0.0,
+          "interpolation": "CatmullRom",
+          "in_tangent": [
+            -0.33,
+            0.0
+          ],
+          "out_tangent": [
+            0.33,
+            0.0
+          ]
+        },
+        {
+          "time": 6.0,
+          "value": 0.0,
+          "interpolation": "CatmullRom",
+          "in_tangent": [
+            -0.33,
+            0.0
+          ],
+          "out_tangent": [
+            0.33,
+            0.0
+          ]
+        }
+      ]
+    }
+  },
+  "actors": [
+    {
+      "name": "NPC_Guardian_02",
+      "skin_name": "kai",
+      "palette": {
+        "skin": [
+          0.78,
+          0.62,
+          0.48
+        ],
+        "hair": [
+          0.16,
+          0.14,
+          0.16
+        ],
+        "shirt": [
+          0.68,
+          0.22,
+          0.24
+        ],
+        "pants": [
+          0.22,
+          0.24,
+          0.28
+        ]
+      },
+      "bendable_limbs": true,
+      "root_position": {
+        "x": {
+          "keys": [
+            {
+              "time": 0.0,
+              "value": 1.6,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 3.0,
+              "value": 1.6,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 6.0,
+              "value": 1.6,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "time": 0.0,
+              "value": 0.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 3.0,
+              "value": 0.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 6.0,
+              "value": 0.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            }
+          ]
+        },
+        "z": {
+          "keys": [
+            {
+              "time": 0.0,
+              "value": -0.6,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 3.0,
+              "value": -0.6,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 6.0,
+              "value": -0.6,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            }
+          ]
+        }
+      },
+      "bone_rotations_deg": {
+        "Root": {
+          "x": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "y": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -32.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "z": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          }
+        },
+        "Head": {
+          "x": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -4.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": 3.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": -4.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "y": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -8.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": 10.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": -8.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "z": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          }
+        },
+        "RightArm": {
+          "x": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -18.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": -32.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": -18.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "y": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "z": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 8.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": 14.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": 8.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          }
+        },
+        "LeftArm": {
+          "x": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -10.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "y": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "z": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -6.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "limb_bends_deg": {
+        "RightArm": {
+          "keys": [
+            {
+              "time": 0.0,
+              "value": -24.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            }
+          ]
+        },
+        "LeftArm": {
+          "keys": [
+            {
+              "time": 0.0,
+              "value": -16.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            }
+          ]
+        }
+      },
+      "ik_enabled": {},
+      "ik_targets": {}
+    },
+    {
+      "name": "Hero_Explorer",
+      "skin_name": "alex",
+      "palette": {
+        "skin": [
+          0.84,
+          0.65,
+          0.5
+        ],
+        "hair": [
+          0.24,
+          0.16,
+          0.1
+        ],
+        "shirt": [
+          0.14,
+          0.62,
+          0.7
+        ],
+        "pants": [
+          0.24,
+          0.28,
+          0.62
+        ]
+      },
+      "bendable_limbs": true,
+      "root_position": {
+        "x": {
+          "keys": [
+            {
+              "time": 0.0,
+              "value": -4.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 3.0,
+              "value": -4.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 6.0,
+              "value": -4.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "time": 0.0,
+              "value": 0.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 3.0,
+              "value": 0.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 6.0,
+              "value": 0.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            }
+          ]
+        },
+        "z": {
+          "keys": [
+            {
+              "time": 0.0,
+              "value": -0.8,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 3.0,
+              "value": -0.8,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 6.0,
+              "value": -0.8,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            }
+          ]
+        }
+      },
+      "bone_rotations_deg": {
+        "Root": {
+          "x": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "y": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 112.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "z": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          }
+        },
+        "Head": {
+          "x": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -4.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": 3.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": -4.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "y": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -8.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": 10.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": -8.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "z": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          }
+        },
+        "RightArm": {
+          "x": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -18.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": -32.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": -18.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "y": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "z": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 8.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 3.0,
+                "value": 14.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 6.0,
+                "value": 8.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          }
+        },
+        "LeftArm": {
+          "x": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -10.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "y": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 0.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "z": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -6.0,
+                "interpolation": "SmoothStep",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "limb_bends_deg": {
+        "RightArm": {
+          "keys": [
+            {
+              "time": 0.0,
+              "value": -24.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            }
+          ]
+        },
+        "LeftArm": {
+          "keys": [
+            {
+              "time": 0.0,
+              "value": -16.0,
+              "interpolation": "SmoothStep",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            }
+          ]
+        }
+      },
+      "ik_enabled": {},
+      "ik_targets": {}
+    }
+  ],
+  "trigger": {
+    "name": "Altar_Sanctuary_Zone",
+    "center": [
+      0.5,
+      1.0,
+      -1.8
+    ],
+    "size": [
+      3.2,
+      2.4,
+      2.8
+    ],
+    "dialogue": [
+      {
+        "speaker": "NPC_Guardian_02",
+        "text": "Bienvenido al patio del motor. ¿Quieres ver la escena cinematográfica con cámara de director o explorar el escenario libremente?",
+        "choices": [
+          {
+            "text": "🎬 Activar Cinemática (Director Cam)",
+            "next_node": 1,
+            "action": "play_cutscene"
+          },
+          {
+            "text": "🌙 Cambiar a Atardecer dramático",
+            "next_node": 2,
+            "action": "set_sunset"
+          },
+          {
+            "text": "Seguir editando libremente",
+            "next_node": null,
+            "action": null
+          }
+        ]
+      },
+      {
+        "speaker": "NPC_Guardian_02",
+        "text": "¡Cámara de director en marcha! Puedes ajustar las curvas F-Curve en tiempo real mientras se reproduce.",
+        "choices": [
+          {
+            "text": "Cerrar diálogo",
+            "next_node": null,
+            "action": null
+          }
+        ]
+      },
+      {
+        "speaker": "NPC_Guardian_02",
+        "text": "Atardecer aplicado en el cielo real de Minecraft 26.3. Las linternas y el glowstone destacan mucho más ahora.",
+        "choices": [
+          {
+            "text": "☀ Volver al mediodía",
+            "next_node": null,
+            "action": "set_day"
+          },
+          {
+            "text": "Dejar atardecer",
+            "next_node": null,
+            "action": null
+          }
+        ]
+      }
+    ]
+  },
+  "world_edits": [
+    {
+      "x": -2,
+      "y": -1,
+      "z": -3,
+      "block_id": "minecraft:chiseled_stone_bricks"
+    },
+    {
+      "x": -2,
+      "y": -1,
+      "z": -2,
+      "block_id": "minecraft:mossy_stone_bricks"
+    },
+    {
+      "x": -1,
+      "y": -1,
+      "z": -3,
+      "block_id": "minecraft:chiseled_stone_bricks"
+    },
+    {
+      "x": -1,
+      "y": -1,
+      "z": -2,
+      "block_id": "minecraft:mossy_stone_bricks"
+    },
+    {
+      "x": 0,
+      "y": -1,
+      "z": -3,
+      "block_id": "minecraft:chiseled_stone_bricks"
+    },
+    {
+      "x": 0,
+      "y": -1,
+      "z": -2,
+      "block_id": "minecraft:mossy_stone_bricks"
+    },
+    {
+      "x": 1,
+      "y": -1,
+      "z": -3,
+      "block_id": "minecraft:chiseled_stone_bricks"
+    },
+    {
+      "x": 1,
+      "y": -1,
+      "z": -2,
+      "block_id": "minecraft:mossy_stone_bricks"
+    },
+    {
+      "x": 2,
+      "y": -1,
+      "z": -3,
+      "block_id": "minecraft:chiseled_stone_bricks"
+    },
+    {
+      "x": 2,
+      "y": -1,
+      "z": -2,
+      "block_id": "minecraft:mossy_stone_bricks"
+    },
+    {
+      "x": 0,
+      "y": 0,
+      "z": -3,
+      "block_id": "minecraft:gold_block"
+    },
+    {
+      "x": 0,
+      "y": 1,
+      "z": -3,
+      "block_id": "minecraft:sea_lantern"
+    },
+    {
+      "x": -1,
+      "y": 0,
+      "z": -3,
+      "block_id": "minecraft:chiseled_stone_bricks"
+    },
+    {
+      "x": 1,
+      "y": 0,
+      "z": -3,
+      "block_id": "minecraft:chiseled_stone_bricks"
+    },
+    {
+      "x": -1,
+      "y": 1,
+      "z": -3,
+      "block_id": "minecraft:lantern"
+    },
+    {
+      "x": 1,
+      "y": 1,
+      "z": -3,
+      "block_id": "minecraft:lantern"
+    },
+    {
+      "x": -4,
+      "y": 0,
+      "z": -3,
+      "block_id": "minecraft:mossy_stone_bricks"
+    },
+    {
+      "x": 4,
+      "y": 0,
+      "z": -3,
+      "block_id": "minecraft:mossy_stone_bricks"
+    },
+    {
+      "x": -4,
+      "y": 1,
+      "z": -3,
+      "block_id": "minecraft:mossy_stone_bricks"
+    },
+    {
+      "x": 4,
+      "y": 1,
+      "z": -3,
+      "block_id": "minecraft:mossy_stone_bricks"
+    },
+    {
+      "x": -4,
+      "y": 2,
+      "z": -3,
+      "block_id": "minecraft:mossy_stone_bricks"
+    },
+    {
+      "x": 4,
+      "y": 2,
+      "z": -3,
+      "block_id": "minecraft:mossy_stone_bricks"
+    },
+    {
+      "x": -4,
+      "y": 3,
+      "z": -3,
+      "block_id": "minecraft:lantern"
+    },
+    {
+      "x": 4,
+      "y": 3,
+      "z": -3,
+      "block_id": "minecraft:lantern"
+    },
+    {
+      "x": -1,
+      "y": -1,
+      "z": 1,
+      "block_id": "minecraft:cobblestone"
+    },
+    {
+      "x": -1,
+      "y": 0,
+      "z": 1,
+      "block_id": "minecraft:campfire"
+    },
+    {
+      "x": -2,
+      "y": 0,
+      "z": 2,
+      "block_id": "minecraft:oak_log"
+    },
+    {
+      "x": 0,
+      "y": 0,
+      "z": 2,
+      "block_id": "minecraft:oak_log"
+    },
+    {
+      "x": -4,
+      "y": 0,
+      "z": 1,
+      "block_id": "minecraft:chiseled_stone_bricks"
+    },
+    {
+      "x": 0,
+      "y": 0,
+      "z": -2,
+      "block_id": "minecraft:gold_block"
+    },
+    {
+      "x": 4,
+      "y": 0,
+      "z": 1,
+      "block_id": "minecraft:chiseled_stone_bricks"
+    },
+    {
+      "x": 4,
+      "y": 0,
+      "z": 0,
+      "block_id": "minecraft:lantern"
+    }
+  ],
+  "audio_clips": [],
+  "extra_sequences": [
+    {
+      "name": "Victory_Altar",
+      "duration": 5.0,
+      "fps": 60.0,
+      "camera": {
+        "position": {
+          "x": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 0.0,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 2.5,
+                "value": -3.4,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 5.0,
+                "value": 3.4,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "y": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 2.4,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 2.5,
+                "value": 3.8,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 5.0,
+                "value": 3.2,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "z": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 4.8,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 2.5,
+                "value": 1.6,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 5.0,
+                "value": 2.4,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          }
+        },
+        "target": {
+          "x": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 0.5,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 2.5,
+                "value": 0.5,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 5.0,
+                "value": 0.5,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "y": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": 1.6,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 2.5,
+                "value": 1.6,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 5.0,
+                "value": 1.6,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          },
+          "z": {
+            "keys": [
+              {
+                "time": 0.0,
+                "value": -2.5,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 2.5,
+                "value": -2.5,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              },
+              {
+                "time": 5.0,
+                "value": -2.5,
+                "interpolation": "CatmullRom",
+                "in_tangent": [
+                  -0.33,
+                  0.0
+                ],
+                "out_tangent": [
+                  0.33,
+                  0.0
+                ]
+              }
+            ]
+          }
+        },
+        "fov": {
+          "keys": [
+            {
+              "time": 0.0,
+              "value": 48.0,
+              "interpolation": "CatmullRom",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 2.5,
+              "value": 44.0,
+              "interpolation": "CatmullRom",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 5.0,
+              "value": 50.0,
+              "interpolation": "CatmullRom",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            }
+          ]
+        },
+        "roll": {
+          "keys": [
+            {
+              "time": 0.0,
+              "value": 0.0,
+              "interpolation": "CatmullRom",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 2.5,
+              "value": 0.0,
+              "interpolation": "CatmullRom",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            },
+            {
+              "time": 5.0,
+              "value": 0.0,
+              "interpolation": "CatmullRom",
+              "in_tangent": [
+                -0.33,
+                0.0
+              ],
+              "out_tangent": [
+                0.33,
+                0.0
+              ]
+            }
+          ]
+        }
+      },
+      "actors": [
+        {
+          "name": "NPC_Guardian_02",
+          "skin_name": "kai",
+          "palette": {
+            "skin": [
+              0.78,
+              0.62,
+              0.48
+            ],
+            "hair": [
+              0.16,
+              0.14,
+              0.16
+            ],
+            "shirt": [
+              0.68,
+              0.22,
+              0.24
+            ],
+            "pants": [
+              0.22,
+              0.24,
+              0.28
+            ]
+          },
+          "bendable_limbs": true,
+          "root_position": {
+            "x": {
+              "keys": [
+                {
+                  "time": 0.0,
+                  "value": 1.6,
+                  "interpolation": "SmoothStep",
+                  "in_tangent": [
+                    -0.33,
+                    0.0
+                  ],
+                  "out_tangent": [
+                    0.33,
+                    0.0
+                  ]
+                },
+                {
+                  "time": 3.0,
+                  "value": 1.6,
+                  "interpolation": "SmoothStep",
+                  "in_tangent": [
+                    -0.33,
+                    0.0
+                  ],
+                  "out_tangent": [
+                    0.33,
+                    0.0
+                  ]
+                },
+                {
+                  "time": 6.0,
+                  "value": 1.6,
+                  "interpolation": "SmoothStep",
+                  "in_tangent": [
+                    -0.33,
+                    0.0
+                  ],
+                  "out_tangent": [
+                    0.33,
+                    0.0
+                  ]
+                }
+              ]
+            },
+            "y": {
+              "keys": [
+                {
+                  "time": 0.0,
+                  "value": 0.0,
+                  "interpolation": "SmoothStep",
+                  "in_tangent": [
+                    -0.33,
+                    0.0
+                  ],
+                  "out_tangent": [
+                    0.33,
+                    0.0
+                  ]
+                },
+                {
+                  "time": 3.0,
+                  "value": 0.0,
+                  "interpolation": "SmoothStep",
+                  "in_tangent": [
+                    -0.33,
+                    0.0
+                  ],
+                  "out_tangent": [
+                    0.33,
+                    0.0
+                  ]
+                },
+                {
+                  "time": 6.0,
+                  "value": 0.0,
+                  "interpolation": "SmoothStep",
+                  "in_tangent": [
+                    -0.33,
+                    0.0
+                  ],
+                  "out_tangent": [
+                    0.33,
+                    0.0
+                  ]
+                }
+              ]
+            },
+            "z": {
+              "keys": [
+                {
+                  "time": 0.0,
+                  "value": -0.6,
+                  "interpolation": "SmoothStep",
+                  "in_tangent": [
+                    -0.33,
+                    0.0
+                  ],
+                  "out_tangent": [
+                    0.33,
+                    0.0
+                  ]
+                },
+                {
+                  "time": 3.0,
+                  "value": -0.6,
+                  "interpolation": "SmoothStep",
+                  "in_tangent": [
+                    -0.33,
+                    0.0
+                  ],
+                  "out_tangent": [
+                    0.33,
+                    0.0
+                  ]
+                },
+                {
+                  "time": 6.0,
+                  "value": -0.6,
+                  "interpolation": "SmoothStep",
+                  "in_tangent": [
+                    -0.33,
+                    0.0
+                  ],
+                  "out_tangent": [
+                    0.33,
+                    0.0
+                  ]
+                }
+              ]
+            }
+          },
+          "bone_rotations_deg": {
+            "Root": {
+              "x": {
+                "keys": [
+                  {
+                    "time": 0.0,
+                    "value": 0.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  }
+                ]
+              },
+              "y": {
+                "keys": [
+                  {
+                    "time": 0.0,
+                    "value": -32.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  }
+                ]
+              },
+              "z": {
+                "keys": [
+                  {
+                    "time": 0.0,
+                    "value": 0.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  }
+                ]
+              }
+            },
+            "Head": {
+              "x": {
+                "keys": [
+                  {
+                    "time": 0.0,
+                    "value": -4.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  },
+                  {
+                    "time": 3.0,
+                    "value": 3.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  },
+                  {
+                    "time": 6.0,
+                    "value": -4.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  }
+                ]
+              },
+              "y": {
+                "keys": [
+                  {
+                    "time": 0.0,
+                    "value": -8.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  },
+                  {
+                    "time": 3.0,
+                    "value": 10.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  },
+                  {
+                    "time": 6.0,
+                    "value": -8.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  }
+                ]
+              },
+              "z": {
+                "keys": [
+                  {
+                    "time": 0.0,
+                    "value": 0.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  },
+                  {
+                    "time": 3.0,
+                    "value": 0.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  },
+                  {
+                    "time": 6.0,
+                    "value": 0.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  }
+                ]
+              }
+            },
+            "RightArm": {
+              "x": {
+                "keys": [
+                  {
+                    "time": 0.0,
+                    "value": -18.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  },
+                  {
+                    "time": 3.0,
+                    "value": -32.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  },
+                  {
+                    "time": 6.0,
+                    "value": -18.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  }
+                ]
+              },
+              "y": {
+                "keys": [
+                  {
+                    "time": 0.0,
+                    "value": 0.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  },
+                  {
+                    "time": 3.0,
+                    "value": 0.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  },
+                  {
+                    "time": 6.0,
+                    "value": 0.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  }
+                ]
+              },
+              "z": {
+                "keys": [
+                  {
+                    "time": 0.0,
+                    "value": 8.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  },
+                  {
+                    "time": 3.0,
+                    "value": 14.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  },
+                  {
+                    "time": 6.0,
+                    "value": 8.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  }
+                ]
+              }
+            },
+            "LeftArm": {
+              "x": {
+                "keys": [
+                  {
+                    "time": 0.0,
+                    "value": -10.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  }
+                ]
+              },
+              "y": {
+                "keys": [
+                  {
+                    "time": 0.0,
+                    "value": 0.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  }
+                ]
+              },
+              "z": {
+                "keys": [
+                  {
+                    "time": 0.0,
+                    "value": -6.0,
+                    "interpolation": "SmoothStep",
+                    "in_tangent": [
+                      -0.33,
+                      0.0
+                    ],
+                    "out_tangent": [
+                      0.33,
+                      0.0
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "limb_bends_deg": {
+            "RightArm": {
+              "keys": [
+                {
+                  "time": 0.0,
+                  "value": -24.0,
+                  "interpolation": "SmoothStep",
+                  "in_tangent": [
+                    -0.33,
+                    0.0
+                  ],
+                  "out_tangent": [
+                    0.33,
+                    0.0
+                  ]
+                }
+              ]
+            },
+            "LeftArm": {
+              "keys": [
+                {
+                  "time": 0.0,
+                  "value": -16.0,
+                  "interpolation": "SmoothStep",
+                  "in_tangent": [
+                    -0.33,
+                    0.0
+                  ],
+                  "out_tangent": [
+                    0.33,
+                    0.0
+                  ]
+                }
+              ]
+            }
+          },
+          "ik_enabled": {},
+          "ik_targets": {}
+        }
+      ]
+    }
+  ],
+  "extensions": {
+    "behaviors": {
+      "behaviors": [
+        {
+          "actions": [
+            {
+              "seconds": 3.0,
+              "text": "The torch casts a warm glow across the stone.",
+              "type": "ShowMessage"
+            }
+          ],
+          "conditions": [
+            {
+              "pattern": "torch",
+              "type": "BlockStateContains"
+            }
+          ],
+          "description": "Displays an atmospheric message when placing a torch or lantern.",
+          "enabled": true,
+          "id": "torch_gives_light_message",
+          "trigger": {
+            "type": "BlockPlaced"
+          }
+        },
+        {
+          "actions": [
+            {
+              "amount": 4.0,
+              "cause": "lava",
+              "type": "DamagePlayer"
+            },
+            {
+              "seconds": 1.5,
+              "text": "Watch out! Lava burns!",
+              "type": "ShowMessage"
+            }
+          ],
+          "conditions": [
+            {
+              "fluid": "Lava",
+              "type": "InFluid"
+            }
+          ],
+          "description": "Deals lava burn damage on ticks while standing in lava.",
+          "enabled": true,
+          "id": "lava_hurts",
+          "trigger": {
+            "type": "Tick"
+          }
+        },
+        {
+          "actions": [
+            {
+              "count": 1,
+              "item": "minecraft:diamond",
+              "type": "GiveItem"
+            },
+            {
+              "seconds": 3.0,
+              "text": "Found a Diamond!",
+              "type": "ShowMessage"
+            }
+          ],
+          "conditions": [
+            {
+              "pattern": "diamond_ore",
+              "type": "BlockStateContains"
+            }
+          ],
+          "description": "Awards a diamond item and celebration message when mining diamond ore.",
+          "enabled": true,
+          "id": "diamond_pickup_reward",
+          "trigger": {
+            "type": "BlockBroken"
+          }
+        },
+        {
+          "actions": [
+            {
+              "seconds": 2.0,
+              "text": "Ouch! That was a hard landing.",
+              "type": "ShowMessage"
+            }
+          ],
+          "conditions": [
+            {
+              "amount": 1.0,
+              "type": "MinDamage"
+            }
+          ],
+          "description": "Notifies the player after taking significant fall damage.",
+          "enabled": true,
+          "id": "fall_damage_feedback",
+          "trigger": {
+            "type": "FallDamage"
+          }
+        }
+      ]
+    },
+    "cinematics": {
+      "actor_fx": {},
+      "camera_cuts": {
+        "cuts": []
+      },
+      "lens": {
+        "aperture_fstop": 2.799999952316284,
+        "auto_focus_actor": null,
+        "dof_enabled": false,
+        "dof_strength": 0.550000011920929,
+        "focal_length_mm": 50.0,
+        "focus_distance": 8.0,
+        "preset": "Standard50mm"
+      },
+      "lighting": {
+        "atmosphere": {
+          "ambient_tint": [
+            1.0,
+            0.8600000143051147,
+            0.7200000286102295
+          ],
+          "fog_color": [
+            0.9200000166893005,
+            0.5600000023841858,
+            0.3400000035762787
+          ],
+          "fog_enabled": true,
+          "fog_end": 120.0,
+          "fog_start": 28.0,
+          "haze_intensity": 0.25999999046325684,
+          "preset": "GoldenSunset"
+        },
+        "emitters": [
+          {
+            "color_rgb": [
+              1.0,
+              0.5199999809265137,
+              0.11999999731779099
+            ],
+            "enabled": true,
+            "id": 10,
+            "kind": "Fire",
+            "name": "Campfire Flames",
+            "position": [
+              -0.5,
+              0.41999998688697815,
+              1.5
+            ],
+            "rate": 22.0,
+            "rise_speed": 1.7999999523162842,
+            "size": 0.44999998807907104,
+            "spread": 0.44999998807907104
+          },
+          {
+            "color_rgb": [
+              1.0,
+              0.30000001192092896,
+              0.07999999821186066
+            ],
+            "enabled": true,
+            "id": 11,
+            "kind": "Embers",
+            "name": "Sunset Embers",
+            "position": [
+              -0.5,
+              0.699999988079071,
+              1.5
+            ],
+            "rate": 20.0,
+            "rise_speed": 2.299999952316284,
+            "size": 0.14000000059604645,
+            "spread": 0.8500000238418579
+          },
+          {
+            "color_rgb": [
+              1.0,
+              0.8500000238418579,
+              0.3199999928474426
+            ],
+            "enabled": true,
+            "id": 12,
+            "kind": "Magic",
+            "name": "Altar Aura",
+            "position": [
+              0.5,
+              1.600000023841858,
+              -2.5
+            ],
+            "rate": 18.0,
+            "rise_speed": 0.8999999761581421,
+            "size": 0.2800000011920929,
+            "spread": 1.149999976158142
+          }
+        ],
+        "lights": [
+          {
+            "color_rgb": [
+              1.0,
+              0.6078588366508484,
+              0.23729978501796722
+            ],
+            "enabled": true,
+            "id": 1,
+            "intensity": 1.850000023841858,
+            "kelvin": 2400.0,
+            "kind": "Point",
+            "name": "Campfire Glow",
+            "position": [
+              -0.5,
+              1.25,
+              1.5
+            ],
+            "range": 14.0,
+            "use_kelvin": true,
+            "volumetric_cone": false,
+            "volumetric_opacity": 0.25
+          },
+          {
+            "color_rgb": [
+              1.0,
+              0.7660232782363892,
+              0.5735660195350647
+            ],
+            "enabled": true,
+            "id": 2,
+            "intensity": 1.649999976158142,
+            "kelvin": 3600.0,
+            "kind": {
+              "Spot": {
+                "direction": [
+                  0.0,
+                  -0.882075309753418,
+                  -0.47110840678215027
+                ],
+                "inner_angle_deg": 16.0,
+                "outer_angle_deg": 34.0
+              }
+            },
+            "name": "Altar Sunbeam",
+            "position": [
+              0.5,
+              5.400000095367432,
+              -0.6000000238418579
+            ],
+            "range": 16.0,
+            "use_kelvin": true,
+            "volumetric_cone": true,
+            "volumetric_opacity": 0.2800000011920929
+          },
+          {
+            "color_rgb": [
+              0.8936811089515686,
+              0.9164473414421082,
+              1.0
+            ],
+            "enabled": true,
+            "id": 3,
+            "intensity": 1.100000023841858,
+            "kelvin": 7600.0,
+            "kind": "Point",
+            "name": "Twilight Rim",
+            "position": [
+              4.800000190734863,
+              3.200000047683716,
+              2.0
+            ],
+            "range": 14.0,
+            "use_kelvin": true,
+            "volumetric_cone": false,
+            "volumetric_opacity": 0.20000000298023224
+          }
+        ],
+        "next_id": 20,
+        "selected_light": 0
+      },
+      "postfx": {
+        "chromatic_aberration": 0.07999999821186066,
+        "contrast": 1.1200000047683716,
+        "enabled": true,
+        "exposure": 0.05999999865889549,
+        "fade_black": 0.0,
+        "film_grain": 0.07999999821186066,
+        "flash_white": 0.0,
+        "glitch_intensity": 0.0,
+        "letterbox_aspect": 0.0,
+        "preset": "Cinema35mm",
+        "retro_color_steps": 0.0,
+        "retro_pixel_size": 1.0,
+        "saturation": 1.0800000429153442,
+        "temperature": 0.10000000149011612,
+        "tint": 0.019999999552965164,
+        "vhs_intensity": 0.0,
+        "vignette": 0.2199999988079071
+      }
+    },
+    "collectibles": [
+      {
+        "collected": false,
+        "id": 1,
+        "item_id": "minecraft:sun_relic_west",
+        "points": 100,
+        "pos": [
+          -3.5,
+          1.5499999523162842,
+          1.5
+        ]
+      },
+      {
+        "collected": false,
+        "id": 2,
+        "item_id": "minecraft:sun_relic_altar",
+        "points": 150,
+        "pos": [
+          0.5,
+          1.5499999523162842,
+          -1.5
+        ]
+      },
+      {
+        "collected": false,
+        "id": 3,
+        "item_id": "minecraft:sun_relic_east",
+        "points": 100,
+        "pos": [
+          4.5,
+          1.5499999523162842,
+          1.5
+        ]
+      }
+    ],
+    "experience_name": "Ruins of Eldergrove",
+    "game_rules": {
+      "can_break": true,
+      "can_place": true,
+      "day_length_seconds": 1200.0,
+      "daylight_cycle": true,
+      "difficulty": 2,
+      "fall_damage": true,
+      "fall_damage_threshold": 3.0,
+      "fly_allowed": false,
+      "fly_speed": 10.899999618530273,
+      "gravity": 28.0,
+      "hunger_drain_per_minute": 1.5,
+      "instant_break": false,
+      "jump_height": 1.25,
+      "keep_inventory": false,
+      "max_health": 20.0,
+      "max_hunger": 20.0,
+      "natural_regen": true,
+      "reach": 4.5,
+      "sneak_speed": 1.2999999523162842,
+      "sprint_speed": 5.611999988555908,
+      "walk_speed": 4.316999912261963
+    },
+    "inventory": {
+      "selected_hotbar": 0,
+      "slots": [
+        {
+          "count": 1,
+          "id": "minecraft:diamond_sword"
+        },
+        {
+          "count": 6,
+          "id": "minecraft:bread"
+        },
+        {
+          "count": 2,
+          "id": "minecraft:lantern"
+        },
+        {
+          "count": 1,
+          "id": "minecraft:filled_map"
+        },
+        {
+          "count": 32,
+          "id": "minecraft:stone_bricks"
+        },
+        {
+          "count": 2,
+          "id": "minecraft:golden_apple"
+        },
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    },
+    "logic_graph": {
+      "links": [
+        {
+          "from": [
+            1,
+            0
+          ],
+          "to": [
+            2,
+            0
+          ]
+        },
+        {
+          "from": [
+            2,
+            0
+          ],
+          "to": [
+            3,
+            0
+          ]
+        },
+        {
+          "from": [
+            4,
+            0
+          ],
+          "to": [
+            5,
+            0
+          ]
+        },
+        {
+          "from": [
+            5,
+            0
+          ],
+          "to": [
+            6,
+            0
+          ]
+        },
+        {
+          "from": [
+            6,
+            0
+          ],
+          "to": [
+            7,
+            0
+          ]
+        },
+        {
+          "from": [
+            7,
+            0
+          ],
+          "to": [
+            8,
+            0
+          ]
+        },
+        {
+          "from": [
+            8,
+            0
+          ],
+          "to": [
+            9,
+            0
+          ]
+        },
+        {
+          "from": [
+            6,
+            1
+          ],
+          "to": [
+            10,
+            0
+          ]
+        },
+        {
+          "from": [
+            11,
+            0
+          ],
+          "to": [
+            12,
+            0
+          ]
+        },
+        {
+          "from": [
+            12,
+            0
+          ],
+          "to": [
+            13,
+            0
+          ]
+        },
+        {
+          "from": [
+            13,
+            0
+          ],
+          "to": [
+            14,
+            0
+          ]
+        }
+      ],
+      "next_id": 15,
+      "nodes": [
+        {
+          "comment": "",
+          "id": 1,
+          "kind": {
+            "type": "OnStart"
+          },
+          "pos": [
+            80.0,
+            80.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 2,
+          "kind": {
+            "text": "Speak with the Guardian [E] & gather the 3 Sun Relics",
+            "type": "SetObjective"
+          },
+          "pos": [
+            340.0,
+            80.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 3,
+          "kind": {
+            "seconds": 4.5,
+            "text": "The Ruins of Eldergrove glow softly at sunset...",
+            "type": "ShowSubtitle"
+          },
+          "pos": [
+            620.0,
+            80.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 4,
+          "kind": {
+            "npc": "NPC_Guardian_02",
+            "type": "OnNpcInteract"
+          },
+          "pos": [
+            80.0,
+            310.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 5,
+          "kind": {
+            "seconds": 4.5,
+            "speaker": "NPC_Guardian_02",
+            "text": "Traveler! Three Sun Relics lie scattered in Eldergrove. Restore the altar!",
+            "type": "WorldSpeechBubble"
+          },
+          "pos": [
+            340.0,
+            310.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 6,
+          "kind": {
+            "options": [
+              "Accept the Sun Relic Quest",
+              "Where are the Relics?"
+            ],
+            "prompt": "Will you aid the Eldergrove Guardian?",
+            "type": "Choice"
+          },
+          "pos": [
+            640.0,
+            310.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 7,
+          "kind": {
+            "name": "quest_accepted",
+            "type": "SetVar",
+            "value": {
+              "type": "Bool",
+              "value": true
+            }
+          },
+          "pos": [
+            940.0,
+            220.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 8,
+          "kind": {
+            "count": 3,
+            "item": "minecraft:emerald",
+            "type": "GiveItem"
+          },
+          "pos": [
+            1200.0,
+            220.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 9,
+          "kind": {
+            "sound": "quest_complete",
+            "type": "PlaySound",
+            "volume": 0.75
+          },
+          "pos": [
+            1460.0,
+            220.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 10,
+          "kind": {
+            "seconds": 4.199999809265137,
+            "speaker": "NPC_Guardian_02",
+            "text": "Seek the glowing golden crystals atop the West, Altar, and East pedestals.",
+            "type": "WorldSpeechBubble"
+          },
+          "pos": [
+            940.0,
+            420.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 11,
+          "kind": {
+            "type": "OnTriggerEnter",
+            "zone": "all_relics_collected"
+          },
+          "pos": [
+            80.0,
+            560.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 12,
+          "kind": {
+            "seconds": 4.0,
+            "subtitle": "All 3 Sun Relics returned to the Golden Altar!",
+            "title": "ELDERGROVE RESTORED",
+            "type": "ShowTitleCard"
+          },
+          "pos": [
+            360.0,
+            560.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 13,
+          "kind": {
+            "count": 1,
+            "item": "minecraft:nether_star",
+            "type": "GiveItem"
+          },
+          "pos": [
+            660.0,
+            560.0
+          ]
+        },
+        {
+          "comment": "",
+          "id": 14,
+          "kind": {
+            "sequence": "Victory_Altar",
+            "type": "PlayCutscene"
+          },
+          "pos": [
+            940.0,
+            560.0
+          ]
+        }
+      ],
+      "variables": {}
+    },
+    "npc_world": {
+      "agents": [
+        {
+          "actor_name": "NPC_Guardian_02",
+          "behavior": {
+            "type": "LookAtPlayer"
+          },
+          "current_waypoint": 0,
+          "moving": false,
+          "pos": [
+            1.600000023841858,
+            0.0,
+            -0.6000000238418579
+          ],
+          "walk_phase": 0.0,
+          "yaw_deg": -32.0
+        }
+      ],
+      "interactions": [
+        {
+          "event_name": "talk_guardian",
+          "id": "talk_guardian",
+          "kind": {
+            "npc_name": "NPC_Guardian_02",
+            "type": "NpcTalk"
+          },
+          "label": "[E] Talk to Eldergrove Guardian",
+          "one_shot": false,
+          "position": [
+            1.600000023841858,
+            0.8999999761581421,
+            -0.6000000238418579
+          ],
+          "radius": 4.199999809265137,
+          "triggered": false
+        }
+      ]
+    },
+    "rhai_script": "// Ruins of Eldergrove — Mini-RPG Experience Script\nfn on_start() {\n    log(\"Ruins of Eldergrove initialized: 3 Sun Relics active.\");\n}\nfn on_trigger(zone) {\n    if zone == \"all_relics_collected\" {\n        log(\"All 3 Sun Relics collected! Playing Victory Altar cutscene.\");\n    }\n}\n",
+    "scenes": {
+      "active": 0,
+      "scenes": [
+        {
+          "kind": {
+            "type": "CourtyardStudio"
+          },
+          "name": "Ruins of Eldergrove"
+        }
+      ]
+    },
+    "time_of_day": 0.49,
+    "ui_config": {
+      "hud": {
+        "coins_value": 0,
+        "objective_text": "Speak with the Guardian [E] & gather the 3 Sun Relics (0/3)",
+        "score_label": "RELICS",
+        "score_value": 0,
+        "show_armor": true,
+        "show_crosshair": true,
+        "show_hearts": true,
+        "show_hotbar": true,
+        "show_hunger": true,
+        "show_objective": true,
+        "show_score_counter": false,
+        "speed_value": 0.0
+      },
+      "lane_runner": {
+        "accel_per_sec": 0.44999998807907104,
+        "base_speed": 9.0,
+        "jump_velocity": 10.5,
+        "lane_spacing": 2.0,
+        "max_speed": 22.0,
+        "slide_duration": 0.6499999761581421,
+        "start_z": 0.0
+      },
+      "main_menu": {
+        "bg_camera_pos": [
+          -4.800000190734863,
+          3.0,
+          6.400000095367432
+        ],
+        "bg_camera_target": [
+          0.20000000298023224,
+          1.2999999523162842,
+          -0.800000011920929
+        ],
+        "buttons": [
+          {
+            "action": {
+              "type": "StartExperience"
+            },
+            "label": "Play Adventure"
+          },
+          {
+            "action": {
+              "type": "FireLogicEvent",
+              "value": "NPC_Guardian_02"
+            },
+            "label": "Talk to Guardian"
+          },
+          {
+            "action": {
+              "type": "OpenOptions"
+            },
+            "label": "Options"
+          },
+          {
+            "action": {
+              "type": "QuitToEditor"
+            },
+            "label": "Quit to Studio"
+          }
+        ],
+        "enabled": true,
+        "subtitle": "Aid the Guardian & recover the 3 Sun Relics",
+        "theme": "VanillaMinecraft",
+        "title": "RUINS OF ELDERGROVE"
+      },
+      "player_mode": "VanillaMinecraft"
+    },
+    "world_spawn": [
+      -3.2,
+      0.0,
+      5.2
+    ]
+  }
+}

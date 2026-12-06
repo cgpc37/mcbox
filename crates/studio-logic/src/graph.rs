@@ -327,6 +327,30 @@ fn default_time_of_day() -> f32 {
     0.25
 }
 
+fn default_fade_seconds() -> f32 {
+    1.0
+}
+
+fn default_intensity() -> f32 {
+    0.8
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_title_seconds() -> f32 {
+    4.0
+}
+
+fn default_bubble_seconds() -> f32 {
+    3.5
+}
+
+fn default_volume() -> f32 {
+    1.0
+}
+
 /// Discriminated node behavior & inline parameters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -344,6 +368,18 @@ pub enum NodeKind {
     OnBlockPlaced {
         #[serde(default)]
         block: String,
+    },
+    OnBlockBreak {
+        #[serde(default)]
+        block_filter: String,
+    },
+    OnBlockPlace {
+        #[serde(default)]
+        block_filter: String,
+    },
+    OnEntityInteract {
+        #[serde(default)]
+        entity_filter: String,
     },
     OnItemUsed {
         #[serde(default)]
@@ -452,6 +488,86 @@ pub enum NodeKind {
         #[serde(default = "default_subtitle_seconds")]
         seconds: f32,
     },
+    FadeScreen {
+        #[serde(default)]
+        to_black: f32,
+        #[serde(default = "default_fade_seconds")]
+        seconds: f32,
+    },
+    SetObjective {
+        #[serde(default)]
+        text: String,
+    },
+    SetPostFx {
+        #[serde(default)]
+        preset: String,
+        #[serde(default = "default_intensity")]
+        intensity: f32,
+    },
+    NpcFollow {
+        #[serde(default)]
+        npc: String,
+        #[serde(default = "default_true")]
+        follow_player: bool,
+    },
+    SetPlayerMode {
+        #[serde(default)]
+        mode: String,
+    },
+    ShowTitleCard {
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        subtitle: String,
+        #[serde(default = "default_title_seconds")]
+        seconds: f32,
+    },
+    WorldSpeechBubble {
+        #[serde(default)]
+        speaker: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default = "default_bubble_seconds")]
+        seconds: f32,
+    },
+    PlaySound {
+        #[serde(default)]
+        sound: String,
+        #[serde(default = "default_volume")]
+        volume: f32,
+    },
+
+    // ── Real Minecraft 26.3 Actions ──────────────────────────────────────────
+    RunMcCommand {
+        #[serde(default)]
+        command: String,
+    },
+    SetBlock {
+        #[serde(default)]
+        pos: [i32; 3],
+        #[serde(default)]
+        block_state: String,
+    },
+    SummonEntity {
+        #[serde(default)]
+        kind: String,
+        #[serde(default)]
+        pos: [f32; 3],
+        #[serde(default)]
+        custom_name: String,
+    },
+    SetGamerule {
+        #[serde(default)]
+        rule: String,
+        #[serde(default)]
+        value: String,
+    },
+    SetVanillaHudVisible {
+        #[serde(default)]
+        layer: String,
+        #[serde(default = "default_true")]
+        visible: bool,
+    },
 }
 
 impl NodeKind {
@@ -463,6 +579,9 @@ impl NodeKind {
                 | Self::OnTriggerEnter { .. }
                 | Self::OnNpcInteract { .. }
                 | Self::OnBlockPlaced { .. }
+                | Self::OnBlockBreak { .. }
+                | Self::OnBlockPlace { .. }
+                | Self::OnEntityInteract { .. }
                 | Self::OnItemUsed { .. }
                 | Self::OnTimer { .. }
         )
@@ -519,6 +638,37 @@ impl NodeKind {
                 vec![
                     PortSpec::new("exec", PortKind::Exec),
                     PortSpec::new("block", PortKind::Text),
+                ],
+            ),
+            Self::OnBlockBreak { .. } => make(
+                "On Block Break",
+                NodeCategory::Event,
+                "⚡",
+                vec![],
+                vec![
+                    PortSpec::new("exec", PortKind::Exec),
+                    PortSpec::new("block", PortKind::Text),
+                ],
+            ),
+            Self::OnBlockPlace { .. } => make(
+                "On Block Place",
+                NodeCategory::Event,
+                "⚡",
+                vec![],
+                vec![
+                    PortSpec::new("exec", PortKind::Exec),
+                    PortSpec::new("block", PortKind::Text),
+                ],
+            ),
+            Self::OnEntityInteract { .. } => make(
+                "On Entity Interact",
+                NodeCategory::Event,
+                "⚡",
+                vec![],
+                vec![
+                    PortSpec::new("exec", PortKind::Exec),
+                    PortSpec::new("entity", PortKind::Entity),
+                    PortSpec::new("name", PortKind::Text),
                 ],
             ),
             Self::OnItemUsed { .. } => make(
@@ -696,7 +846,121 @@ impl NodeKind {
                 ],
                 vec![PortSpec::new("out", PortKind::Exec)],
             ),
+            Self::FadeScreen { .. } => make(
+                "Fade Screen",
+                NodeCategory::Action,
+                "◐",
+                vec![PortSpec::new("in", PortKind::Exec)],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::SetObjective { .. } => make(
+                "Set Objective",
+                NodeCategory::Action,
+                "★",
+                vec![
+                    PortSpec::new("in", PortKind::Exec),
+                    PortSpec::new("text", PortKind::Text),
+                ],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::SetPostFx { .. } => make(
+                "Set Post-FX",
+                NodeCategory::Action,
+                "FX",
+                vec![PortSpec::new("in", PortKind::Exec)],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::NpcFollow { .. } => make(
+                "NPC Follow",
+                NodeCategory::Action,
+                "~>",
+                vec![
+                    PortSpec::new("in", PortKind::Exec),
+                    PortSpec::new("npc", PortKind::Entity),
+                ],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::SetPlayerMode { .. } => make(
+                "Set Player Mode",
+                NodeCategory::Action,
+                "[P]",
+                vec![PortSpec::new("in", PortKind::Exec)],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::ShowTitleCard { .. } => make(
+                "Show Title Card",
+                NodeCategory::Action,
+                "[T]",
+                vec![PortSpec::new("in", PortKind::Exec)],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::WorldSpeechBubble { .. } => make(
+                "World Speech Bubble",
+                NodeCategory::Dialogue,
+                "...",
+                vec![
+                    PortSpec::new("in", PortKind::Exec),
+                    PortSpec::new("text", PortKind::Text),
+                ],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::PlaySound { .. } => make(
+                "Play Sound",
+                NodeCategory::Action,
+                "♪",
+                vec![PortSpec::new("in", PortKind::Exec)],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::RunMcCommand { .. } => make(
+                "Run MC Command",
+                NodeCategory::Action,
+                "/",
+                vec![
+                    PortSpec::new("in", PortKind::Exec),
+                    PortSpec::new("command", PortKind::Text),
+                ],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::SetBlock { .. } => make(
+                "Set Block",
+                NodeCategory::Action,
+                "[]",
+                vec![
+                    PortSpec::new("in", PortKind::Exec),
+                    PortSpec::new("block_state", PortKind::Text),
+                ],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::SummonEntity { .. } => make(
+                "Summon Entity",
+                NodeCategory::Action,
+                "+E",
+                vec![PortSpec::new("in", PortKind::Exec)],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::SetGamerule { .. } => make(
+                "Set Gamerule",
+                NodeCategory::Action,
+                "GR",
+                vec![PortSpec::new("in", PortKind::Exec)],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::SetVanillaHudVisible { .. } => make(
+                "Set Vanilla HUD Visible",
+                NodeCategory::Action,
+                "UI",
+                vec![
+                    PortSpec::new("in", PortKind::Exec),
+                    PortSpec::new("visible", PortKind::Bool),
+                ],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
         }
+    }
+
+    /// Default template instances for every node type (drives the right-click node palette).
+    pub fn palette_entries() -> Vec<Self> {
+        Self::all_templates()
     }
 
     /// Default template instances for every node type (drives the right-click node palette).
@@ -711,6 +975,15 @@ impl NodeKind {
             },
             Self::OnBlockPlaced {
                 block: "minecraft:torch".to_string(),
+            },
+            Self::OnBlockBreak {
+                block_filter: "minecraft:diamond_ore".to_string(),
+            },
+            Self::OnBlockPlace {
+                block_filter: "minecraft:torch".to_string(),
+            },
+            Self::OnEntityInteract {
+                entity_filter: "minecraft:villager".to_string(),
             },
             Self::OnItemUsed {
                 item: "minecraft:lantern".to_string(),
@@ -776,6 +1049,58 @@ impl NodeKind {
             Self::ShowSubtitle {
                 text: "Objective updated".to_string(),
                 seconds: 3.0,
+            },
+            Self::FadeScreen {
+                to_black: 1.0,
+                seconds: 1.0,
+            },
+            Self::SetObjective {
+                text: "Explore the Whispering Cave".to_string(),
+            },
+            Self::SetPostFx {
+                preset: "Moody Horror Cave".to_string(),
+                intensity: 0.75,
+            },
+            Self::NpcFollow {
+                npc: "Chloe".to_string(),
+                follow_player: true,
+            },
+            Self::SetPlayerMode {
+                mode: "VanillaMinecraft".to_string(),
+            },
+            Self::ShowTitleCard {
+                title: "The Whispering Cave".to_string(),
+                subtitle: "Chapter I".to_string(),
+                seconds: 4.0,
+            },
+            Self::WorldSpeechBubble {
+                speaker: "Chloe".to_string(),
+                text: "All right, we are not too far from the cave.".to_string(),
+                seconds: 3.5,
+            },
+            Self::PlaySound {
+                sound: "cave_rumble".to_string(),
+                volume: 0.85,
+            },
+            Self::RunMcCommand {
+                command: "say Hello from MC Rust Studio!".to_string(),
+            },
+            Self::SetBlock {
+                pos: [0, 64, 0],
+                block_state: "minecraft:diamond_block".to_string(),
+            },
+            Self::SummonEntity {
+                kind: "minecraft:villager".to_string(),
+                pos: [0.0, 64.0, 0.0],
+                custom_name: "Guide".to_string(),
+            },
+            Self::SetGamerule {
+                rule: "doDaylightCycle".to_string(),
+                value: "false".to_string(),
+            },
+            Self::SetVanillaHudVisible {
+                layer: "all".to_string(),
+                visible: true,
             },
         ]
     }
@@ -932,6 +1257,47 @@ impl NodeGraph {
         // Replace any existing incoming link on the target input port (both exec and data inputs).
         self.links.retain(|l| l.to != to);
         self.links.push(Link { from, to });
+        Ok(())
+    }
+
+    /// Connects an execution output `(from_node, out_port)` to an execution input
+    /// `(to_node, in_port)` while preserving other incoming exec links on the target port
+    /// (allowing multiple story branches or knots to converge onto a shared node).
+    pub fn connect_exec_fan_in(
+        &mut self,
+        from: (NodeId, usize),
+        to: (NodeId, usize),
+    ) -> Result<(), String> {
+        if from.0 == to.0 {
+            return Err("Cannot connect a node to itself".to_string());
+        }
+        let from_node = self
+            .node(from.0)
+            .ok_or_else(|| format!("Source node {} does not exist", from.0))?;
+        let to_node = self
+            .node(to.0)
+            .ok_or_else(|| format!("Target node {} does not exist", to.0))?;
+
+        let from_schema = from_node.kind.schema();
+        let to_schema = to_node.kind.schema();
+
+        let from_port = from_schema
+            .outputs
+            .get(from.1)
+            .ok_or_else(|| format!("Output port {} out of bounds on node {}", from.1, from.0))?;
+        let to_port = to_schema
+            .inputs
+            .get(to.1)
+            .ok_or_else(|| format!("Input port {} out of bounds on node {}", to.1, to.0))?;
+
+        if from_port.kind != PortKind::Exec || to_port.kind != PortKind::Exec {
+            return Err("connect_exec_fan_in requires Exec ports on both ends".to_string());
+        }
+
+        let link = Link { from, to };
+        if !self.links.contains(&link) {
+            self.links.push(link);
+        }
         Ok(())
     }
 

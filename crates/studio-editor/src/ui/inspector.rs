@@ -1,13 +1,15 @@
-//! Properties Inspector panel: World/Shaders/Saves/Export, Director Camera,
+//! Properties Inspector panel: World/Shaders/Import/Export, Director Camera,
 //! Actor Bones (Skins, Bendable Limbs, 2-Bone IK, Rotations with Auto-Key), IK Targets,
-//! Blockbench `.bbmodel` props, and Narrative Trigger Zones.
+//! Blockbench `.bbmodel` props, Narrative Trigger Zones, and Live Horizon Entities.
 
 use super::theme;
 use super::workspace::Workspace;
-use super::{PlacedModel, Selection, StudioCommand, StudioState};
+use super::{PlacedModel, Selection, StudioCommand, StudioState, StudioTab};
 use crate::gizmo::GizmoMode;
 use glam::Vec3;
 use std::path::PathBuf;
+use studio_cinematics::{LightKind, ParticleKind, kelvin_to_rgb};
+use studio_gameplay::InteractionKind;
 use studio_logic::{Value, node_inspector};
 use studio_rigging::CustomModel;
 use studio_timeline::{BoneId, Interpolation};
@@ -45,18 +47,23 @@ pub fn draw_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
             match state.selection {
                 Selection::WorldStage => {
                     ui.heading("World & Lighting");
-                    ui.add(
-                        egui::Slider::new(&mut state.time_of_day, 0.0..=1.0).text("Time of Day"),
-                    );
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut state.time_of_day, 0.0..=1.0)
+                                .text("Time of Day"),
+                        )
+                        .changed()
+                    {
+                        let ticks = (state.time_of_day * 24_000.0).round() as i64;
+                        state
+                            .pending_commands
+                            .push(StudioCommand::SetTimeOfDay(ticks));
+                    }
                     ui.checkbox(&mut state.overlays.show_stage, "Render Stage");
                     ui.checkbox(&mut state.overlays.show_grid, "Show Grid");
                     ui.checkbox(&mut state.overlays.show_skeleton, "Show Skeleton");
                     ui.checkbox(&mut state.overlays.show_camera_path, "Show Camera Path");
                     ui.checkbox(&mut state.overlays.show_trigger_zone, "Show Trigger Zone");
-                    ui.small(format!(
-                        "Persisted Voxel Edits: {} blocks",
-                        state.sequence.world_edits.len()
-                    ));
 
                     ui.separator();
                     ui.heading("3D Onion Skinning");
@@ -77,17 +84,20 @@ pub fn draw_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
                     }
 
                     ui.separator();
-                    ui.heading("Minecraft World (.mca Save)");
+                    ui.heading("Minecraft World (.mca Import)");
                     ui.text_edit_singleline(&mut state.world_save_input);
                     ui.horizontal(|ui| {
-                        if ui.button("Load Save").clicked() {
+                        if ui.button("Import .mca Save").clicked() {
                             let p = PathBuf::from(state.world_save_input.trim());
                             if !p.as_os_str().is_empty() {
-                                state.pending_commands.push(StudioCommand::LoadWorldSave(p));
+                                state
+                                    .pending_commands
+                                    .push(StudioCommand::ImportMcaWorld(p));
                             }
                         }
-                        if ui.button("Default Courtyard").clicked() {
-                            state.pending_commands.push(StudioCommand::ResetStudioStage);
+                        if ui.button("World Projects").clicked() {
+                            state.set_workspace(Workspace::Build);
+                            state.focus_tab(StudioTab::SceneManager);
                         }
                     });
 
@@ -122,7 +132,7 @@ pub fn draw_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
                                 let idx = state.custom_models.len();
                                 state.custom_models.push(PlacedModel {
                                     model,
-                                    position: Vec3::new(-1.8, 0.0, -1.8),
+                                    position: state.active_camera().target,
                                     rotation_deg: Vec3::ZERO,
                                     texture_slot: None,
                                 });
@@ -168,26 +178,50 @@ pub fn draw_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
                     ui.label("Position");
                     ui.horizontal(|ui| {
                         changed |= ui
-                            .add(egui::DragValue::new(&mut pose.position.x).speed(0.05).prefix("X:"))
+                            .add(
+                                egui::DragValue::new(&mut pose.position.x)
+                                    .speed(0.05)
+                                    .prefix("X:"),
+                            )
                             .changed();
                         changed |= ui
-                            .add(egui::DragValue::new(&mut pose.position.y).speed(0.05).prefix("Y:"))
+                            .add(
+                                egui::DragValue::new(&mut pose.position.y)
+                                    .speed(0.05)
+                                    .prefix("Y:"),
+                            )
                             .changed();
                         changed |= ui
-                            .add(egui::DragValue::new(&mut pose.position.z).speed(0.05).prefix("Z:"))
+                            .add(
+                                egui::DragValue::new(&mut pose.position.z)
+                                    .speed(0.05)
+                                    .prefix("Z:"),
+                            )
                             .changed();
                     });
 
                     ui.label("Look-At Target");
                     ui.horizontal(|ui| {
                         changed |= ui
-                            .add(egui::DragValue::new(&mut pose.target.x).speed(0.05).prefix("X:"))
+                            .add(
+                                egui::DragValue::new(&mut pose.target.x)
+                                    .speed(0.05)
+                                    .prefix("X:"),
+                            )
                             .changed();
                         changed |= ui
-                            .add(egui::DragValue::new(&mut pose.target.y).speed(0.05).prefix("Y:"))
+                            .add(
+                                egui::DragValue::new(&mut pose.target.y)
+                                    .speed(0.05)
+                                    .prefix("Y:"),
+                            )
                             .changed();
                         changed |= ui
-                            .add(egui::DragValue::new(&mut pose.target.z).speed(0.05).prefix("Z:"))
+                            .add(
+                                egui::DragValue::new(&mut pose.target.z)
+                                    .speed(0.05)
+                                    .prefix("Z:"),
+                            )
                             .changed();
                     });
 
@@ -195,7 +229,10 @@ pub fn draw_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
                         .add(egui::Slider::new(&mut pose.fov_degrees, 20.0..=110.0).text("FOV"))
                         .changed();
                     changed |= ui
-                        .add(egui::Slider::new(&mut pose.roll_degrees, -90.0..=90.0).text("Roll deg"))
+                        .add(
+                            egui::Slider::new(&mut pose.roll_degrees, -90.0..=90.0)
+                                .text("Roll deg"),
+                        )
                         .changed();
 
                     let has_key = state
@@ -300,8 +337,7 @@ pub fn draw_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
                             let mut bend = rig.limb_bend_at(bone, t);
                             if ui
                                 .add(
-                                    egui::Slider::new(&mut bend, -135.0..=135.0)
-                                        .text("Bend deg"),
+                                    egui::Slider::new(&mut bend, -135.0..=135.0).text("Bend deg"),
                                 )
                                 .changed()
                             {
@@ -403,28 +439,70 @@ pub fn draw_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
                         ));
                         ui.label("Position");
                         ui.horizontal(|ui| {
-                            ui.add(egui::DragValue::new(&mut placed.position.x).speed(0.05).prefix("X:"));
-                            ui.add(egui::DragValue::new(&mut placed.position.y).speed(0.05).prefix("Y:"));
-                            ui.add(egui::DragValue::new(&mut placed.position.z).speed(0.05).prefix("Z:"));
+                            ui.add(
+                                egui::DragValue::new(&mut placed.position.x)
+                                    .speed(0.05)
+                                    .prefix("X:"),
+                            );
+                            ui.add(
+                                egui::DragValue::new(&mut placed.position.y)
+                                    .speed(0.05)
+                                    .prefix("Y:"),
+                            );
+                            ui.add(
+                                egui::DragValue::new(&mut placed.position.z)
+                                    .speed(0.05)
+                                    .prefix("Z:"),
+                            );
                         });
                         ui.label("Rotation (deg)");
-                        ui.add(egui::Slider::new(&mut placed.rotation_deg.y, -180.0..=180.0).text("Yaw"));
-                        ui.add(egui::Slider::new(&mut placed.rotation_deg.x, -180.0..=180.0).text("Pitch"));
+                        ui.add(
+                            egui::Slider::new(&mut placed.rotation_deg.y, -180.0..=180.0)
+                                .text("Yaw"),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut placed.rotation_deg.x, -180.0..=180.0)
+                                .text("Pitch"),
+                        );
                     }
                 }
                 Selection::TriggerZone => {
                     ui.heading(&state.sequence.trigger.name);
                     ui.label("Center");
                     ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut state.sequence.trigger.center.x).speed(0.05).prefix("X:"));
-                        ui.add(egui::DragValue::new(&mut state.sequence.trigger.center.y).speed(0.05).prefix("Y:"));
-                        ui.add(egui::DragValue::new(&mut state.sequence.trigger.center.z).speed(0.05).prefix("Z:"));
+                        ui.add(
+                            egui::DragValue::new(&mut state.sequence.trigger.center.x)
+                                .speed(0.05)
+                                .prefix("X:"),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut state.sequence.trigger.center.y)
+                                .speed(0.05)
+                                .prefix("Y:"),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut state.sequence.trigger.center.z)
+                                .speed(0.05)
+                                .prefix("Z:"),
+                        );
                     });
                     ui.label("Size");
                     ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut state.sequence.trigger.size.x).speed(0.05).prefix("W:"));
-                        ui.add(egui::DragValue::new(&mut state.sequence.trigger.size.y).speed(0.05).prefix("H:"));
-                        ui.add(egui::DragValue::new(&mut state.sequence.trigger.size.z).speed(0.05).prefix("D:"));
+                        ui.add(
+                            egui::DragValue::new(&mut state.sequence.trigger.size.x)
+                                .speed(0.05)
+                                .prefix("W:"),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut state.sequence.trigger.size.y)
+                                .speed(0.05)
+                                .prefix("H:"),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut state.sequence.trigger.size.z)
+                                .speed(0.05)
+                                .prefix("D:"),
+                        );
                     });
                     ui.separator();
                     ui.label(format!(
@@ -435,8 +513,611 @@ pub fn draw_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
                         state.trigger_demo_dialogue();
                     }
                 }
+                Selection::LiveEntity(entity_id) => {
+                    let mut move_cmd: Option<StudioCommand> = None;
+                    let mut despawn_id: Option<u32> = None;
+                    if let Some(ent) = state
+                        .telemetry
+                        .entities
+                        .iter_mut()
+                        .find(|e| e.id == entity_id)
+                    {
+                        let title = ent
+                            .custom_name
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&ent.kind);
+                        ui.heading(format!("Live Entity: {title}"));
+                        ui.monospace(format!("id = #{}   kind = {}", ent.id, ent.kind));
+                        ui.add_space(4.0);
+                        let mut changed = false;
+                        ui.label("World Position");
+                        ui.horizontal(|ui| {
+                            changed |= ui
+                                .add(egui::DragValue::new(&mut ent.pos.x).speed(0.1).prefix("X:"))
+                                .changed();
+                            changed |= ui
+                                .add(egui::DragValue::new(&mut ent.pos.y).speed(0.1).prefix("Y:"))
+                                .changed();
+                            changed |= ui
+                                .add(egui::DragValue::new(&mut ent.pos.z).speed(0.1).prefix("Z:"))
+                                .changed();
+                        });
+                        ui.label("Orientation (deg)");
+                        changed |= ui
+                            .add(egui::Slider::new(&mut ent.yaw, -180.0..=180.0).text("Yaw"))
+                            .changed();
+                        changed |= ui
+                            .add(egui::Slider::new(&mut ent.pitch, -90.0..=90.0).text("Pitch"))
+                            .changed();
+                        if changed {
+                            move_cmd = Some(StudioCommand::MoveEntity {
+                                id: ent.id,
+                                pos: ent.pos,
+                                yaw: ent.yaw,
+                                pitch: ent.pitch,
+                            });
+                        }
+                        ui.add_space(6.0);
+                        if ui
+                            .button(
+                                egui::RichText::new("Despawn Entity").color(theme::DANGER_RED),
+                            )
+                            .clicked()
+                        {
+                            despawn_id = Some(ent.id);
+                        }
+                    } else {
+                        ui.label(format!("Live entity #{entity_id} is no longer loaded."));
+                    }
+                    if let Some(cmd) = move_cmd {
+                        state.pending_commands.push(cmd);
+                    }
+                    if let Some(id) = despawn_id {
+                        state.pending_commands.push(StudioCommand::DespawnEntity(id));
+                        state.selection = Selection::WorldStage;
+                        state.status_message = format!("Queued despawn for entity #{id}");
+                    }
+                }
+                Selection::SceneLight(idx) => {
+                    draw_scene_light_inspector(state, ui, idx);
+                }
+                Selection::ParticleEmitter(idx) => {
+                    draw_particle_emitter_inspector(state, ui, idx);
+                }
+                Selection::Interaction(idx) => {
+                    draw_interaction_inspector(state, ui, idx);
+                }
             }
         });
+}
+
+fn draw_scene_light_inspector(state: &mut StudioState, ui: &mut egui::Ui, idx: usize) {
+    if idx >= state.cinematics.lighting.lights.len() {
+        ui.label("Selected light no longer exists.");
+        return;
+    }
+    state.cinematics.lighting.selected_light = Some(idx);
+
+    let mut changed = false;
+    let mut delete_requested = false;
+    {
+        let light = &mut state.cinematics.lighting.lights[idx];
+        ui.heading(format!("Dynamic Light: {}", light.name));
+
+        ui.horizontal(|ui| {
+            ui.label("Name:");
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut light.name)
+                        .desired_width(f32::INFINITY),
+                )
+                .changed();
+        });
+
+        changed |= ui.checkbox(&mut light.enabled, "Enabled").changed();
+
+        let is_spot = matches!(light.kind, LightKind::Spot { .. });
+        ui.horizontal(|ui| {
+            ui.label("Kind:");
+            if ui.selectable_label(!is_spot, "Point").clicked() && is_spot {
+                light.kind = LightKind::Point;
+                light.volumetric_cone = false;
+                changed = true;
+            }
+            if ui.selectable_label(is_spot, "Spot").clicked() && !is_spot {
+                light.kind = LightKind::Spot {
+                    direction: -Vec3::Y,
+                    inner_angle_deg: 18.0,
+                    outer_angle_deg: 36.0,
+                };
+                light.volumetric_cone = true;
+                changed = true;
+            }
+        });
+
+        ui.add_space(4.0);
+        ui.label("World Position");
+        ui.horizontal(|ui| {
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut light.position.x)
+                        .speed(0.05)
+                        .prefix("X:"),
+                )
+                .changed();
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut light.position.y)
+                        .speed(0.05)
+                        .prefix("Y:"),
+                )
+                .changed();
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut light.position.z)
+                        .speed(0.05)
+                        .prefix("Z:"),
+                )
+                .changed();
+        });
+
+        ui.add_space(4.0);
+        ui.label("Color & Temperature");
+        if ui
+            .checkbox(&mut light.use_kelvin, "Use Kelvin Temperature")
+            .changed()
+        {
+            if light.use_kelvin {
+                light.color_rgb = kelvin_to_rgb(light.kelvin);
+            }
+            changed = true;
+        }
+        if ui
+            .add(
+                egui::Slider::new(&mut light.kelvin, 1000.0..=12000.0)
+                    .suffix(" K")
+                    .text("Kelvin"),
+            )
+            .changed()
+        {
+            light.use_kelvin = true;
+            light.color_rgb = kelvin_to_rgb(light.kelvin);
+            changed = true;
+        }
+        ui.horizontal(|ui| {
+            ui.label("RGB Tint:");
+            let mut rgb = light.effective_rgb();
+            if ui.color_edit_button_rgb(&mut rgb).changed() {
+                light.color_rgb = rgb;
+                light.use_kelvin = false;
+                changed = true;
+            }
+        });
+
+        ui.add_space(4.0);
+        changed |= ui
+            .add(egui::Slider::new(&mut light.intensity, 0.0..=6.0).text("Intensity"))
+            .changed();
+        changed |= ui
+            .add(egui::Slider::new(&mut light.range, 1.0..=64.0).text("Range (blk)"))
+            .changed();
+
+        changed |= ui
+            .checkbox(&mut light.volumetric_cone, "Volumetric Cone")
+            .changed();
+        if light.volumetric_cone {
+            changed |= ui
+                .add(
+                    egui::Slider::new(&mut light.volumetric_opacity, 0.0..=1.0)
+                        .text("Cone Opacity"),
+                )
+                .changed();
+        }
+
+        if let LightKind::Spot {
+            direction,
+            inner_angle_deg,
+            outer_angle_deg,
+        } = &mut light.kind
+        {
+            ui.separator();
+            ui.strong("Spotlight Cone & Direction");
+            if ui
+                .add(egui::Slider::new(inner_angle_deg, 2.0..=85.0).text("Inner Angle"))
+                .changed()
+            {
+                if *outer_angle_deg < *inner_angle_deg + 1.0 {
+                    *outer_angle_deg = (*inner_angle_deg + 1.0).min(89.0);
+                }
+                changed = true;
+            }
+            if ui
+                .add(egui::Slider::new(outer_angle_deg, 5.0..=89.0).text("Outer Angle"))
+                .changed()
+            {
+                if *inner_angle_deg > *outer_angle_deg - 1.0 {
+                    *inner_angle_deg = (*outer_angle_deg - 1.0).max(2.0);
+                }
+                changed = true;
+            }
+            ui.label("Direction (normalized)");
+            let mut dir = *direction;
+            let mut dir_changed = false;
+            ui.horizontal(|ui| {
+                dir_changed |= ui
+                    .add(egui::DragValue::new(&mut dir.x).speed(0.02).prefix("X:"))
+                    .changed();
+                dir_changed |= ui
+                    .add(egui::DragValue::new(&mut dir.y).speed(0.02).prefix("Y:"))
+                    .changed();
+                dir_changed |= ui
+                    .add(egui::DragValue::new(&mut dir.z).speed(0.02).prefix("Z:"))
+                    .changed();
+            });
+            if ui.small_button("Point Straight Down (-Y)").clicked() {
+                dir = -Vec3::Y;
+                dir_changed = true;
+            }
+            if dir_changed {
+                let norm = dir.normalize_or_zero();
+                *direction = if norm.length_squared() < 1e-6 {
+                    -Vec3::Y
+                } else {
+                    norm
+                };
+                changed = true;
+            }
+        }
+
+        ui.separator();
+        if ui
+            .button(egui::RichText::new("Delete Light").color(theme::DANGER_RED))
+            .clicked()
+        {
+            delete_requested = true;
+        }
+    }
+
+    if delete_requested {
+        if let Some(removed) = state.cinematics.lighting.remove_light(idx) {
+            state.selection = state
+                .cinematics
+                .lighting
+                .selected_light
+                .map(Selection::SceneLight)
+                .unwrap_or(Selection::WorldStage);
+            state.sync_extensions_to_sequence();
+            state.status_message = format!("Deleted light '{}'", removed.name);
+        }
+    } else if changed {
+        state.engine_overrides.cinematics_fx = true;
+        state.sync_extensions_to_sequence();
+    }
+}
+
+fn draw_particle_emitter_inspector(state: &mut StudioState, ui: &mut egui::Ui, idx: usize) {
+    if idx >= state.cinematics.lighting.emitters.len() {
+        ui.label("Selected particle emitter no longer exists.");
+        return;
+    }
+
+    let mut changed = false;
+    let mut delete_requested = false;
+    {
+        let emitter = &mut state.cinematics.lighting.emitters[idx];
+        ui.heading(format!("Particle Emitter: {}", emitter.name));
+
+        ui.horizontal(|ui| {
+            ui.label("Name:");
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut emitter.name)
+                        .desired_width(f32::INFINITY),
+                )
+                .changed();
+        });
+        changed |= ui.checkbox(&mut emitter.enabled, "Enabled").changed();
+
+        ui.horizontal(|ui| {
+            ui.label("Kind:");
+            let prev_kind = emitter.kind;
+            egui::ComboBox::from_id_salt(("emitter_kind_combo", idx))
+                .selected_text(emitter.kind.label())
+                .show_ui(ui, |ui| {
+                    for &kind in ParticleKind::ALL {
+                        ui.selectable_value(&mut emitter.kind, kind, kind.label());
+                    }
+                });
+            if emitter.kind != prev_kind {
+                emitter.color_rgb = emitter.kind.default_color();
+                changed = true;
+            }
+        });
+
+        ui.add_space(4.0);
+        ui.label("World Position");
+        ui.horizontal(|ui| {
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut emitter.position.x)
+                        .speed(0.05)
+                        .prefix("X:"),
+                )
+                .changed();
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut emitter.position.y)
+                        .speed(0.05)
+                        .prefix("Y:"),
+                )
+                .changed();
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut emitter.position.z)
+                        .speed(0.05)
+                        .prefix("Z:"),
+                )
+                .changed();
+        });
+
+        ui.add_space(4.0);
+        changed |= ui
+            .add(egui::Slider::new(&mut emitter.rate, 0.0..=120.0).text("Rate (/s)"))
+            .changed();
+        changed |= ui
+            .add(egui::Slider::new(&mut emitter.spread, 0.0..=8.0).text("Spread"))
+            .changed();
+        changed |= ui
+            .add(egui::Slider::new(&mut emitter.rise_speed, -5.0..=8.0).text("Rise Speed"))
+            .changed();
+        changed |= ui
+            .add(egui::Slider::new(&mut emitter.size, 0.05..=2.5).text("Size"))
+            .changed();
+        ui.horizontal(|ui| {
+            ui.label("Color:");
+            changed |= ui.color_edit_button_rgb(&mut emitter.color_rgb).changed();
+        });
+
+        ui.separator();
+        if ui
+            .button(egui::RichText::new("Delete Emitter").color(theme::DANGER_RED))
+            .clicked()
+        {
+            delete_requested = true;
+        }
+    }
+
+    if delete_requested {
+        if let Some(removed) = state.cinematics.lighting.remove_emitter(idx) {
+            state.selection = if !state.cinematics.lighting.emitters.is_empty() {
+                Selection::ParticleEmitter(
+                    idx.min(state.cinematics.lighting.emitters.len() - 1),
+                )
+            } else {
+                Selection::WorldStage
+            };
+            state.sync_extensions_to_sequence();
+            state.status_message = format!("Deleted particle emitter '{}'", removed.name);
+        }
+    } else if changed {
+        state.engine_overrides.cinematics_fx = true;
+        state.sync_extensions_to_sequence();
+    }
+}
+
+fn draw_interaction_inspector(state: &mut StudioState, ui: &mut egui::Ui, idx: usize) {
+    if idx >= state.npc_world.interactions.len() {
+        ui.label("Selected trigger / interaction no longer exists.");
+        return;
+    }
+
+    let mut changed = false;
+    let mut delete_requested = false;
+    {
+        let inter = &mut state.npc_world.interactions[idx];
+        ui.heading("Trigger / Interaction");
+
+        ui.horizontal(|ui| {
+            ui.label("Label:");
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut inter.label)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("[E] Talk to Guardian"),
+                )
+                .changed();
+        });
+
+        let kind_label = match &inter.kind {
+            InteractionKind::NpcTalk { .. } => "NpcTalk",
+            InteractionKind::ZoneTrigger => "ZoneTrigger",
+            InteractionKind::InspectPoint => "InspectObject",
+            InteractionKind::PickupItem { .. } => "PickupItem",
+            InteractionKind::CommandTrigger { .. } => "CommandTrigger",
+        };
+        ui.horizontal(|ui| {
+            ui.label("Kind:");
+            egui::ComboBox::from_id_salt(("interaction_kind_combo", idx))
+                .selected_text(kind_label)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(
+                            matches!(inter.kind, InteractionKind::NpcTalk { .. }),
+                            "NpcTalk ([E] Talk)",
+                        )
+                        .clicked()
+                        && !matches!(inter.kind, InteractionKind::NpcTalk { .. })
+                    {
+                        inter.kind = InteractionKind::NpcTalk {
+                            npc_name: "NPC_Guardian_02".to_string(),
+                        };
+                        changed = true;
+                    }
+                    if ui
+                        .selectable_label(
+                            matches!(inter.kind, InteractionKind::ZoneTrigger),
+                            "ZoneTrigger (Walk-In)",
+                        )
+                        .clicked()
+                        && !matches!(inter.kind, InteractionKind::ZoneTrigger)
+                    {
+                        inter.kind = InteractionKind::ZoneTrigger;
+                        changed = true;
+                    }
+                    if ui
+                        .selectable_label(
+                            matches!(inter.kind, InteractionKind::InspectPoint),
+                            "InspectObject ([E] Inspect)",
+                        )
+                        .clicked()
+                        && !matches!(inter.kind, InteractionKind::InspectPoint)
+                    {
+                        inter.kind = InteractionKind::InspectPoint;
+                        changed = true;
+                    }
+                    if ui
+                        .selectable_label(
+                            matches!(inter.kind, InteractionKind::PickupItem { .. }),
+                            "PickupItem ([E] Collect)",
+                        )
+                        .clicked()
+                        && !matches!(inter.kind, InteractionKind::PickupItem { .. })
+                    {
+                        inter.kind = InteractionKind::PickupItem {
+                            item_id: "minecraft:emerald".to_string(),
+                            count: 1,
+                        };
+                        changed = true;
+                    }
+                    if ui
+                        .selectable_label(
+                            matches!(inter.kind, InteractionKind::CommandTrigger { .. }),
+                            "CommandTrigger (/cmd / Rhai)",
+                        )
+                        .clicked()
+                        && !matches!(inter.kind, InteractionKind::CommandTrigger { .. })
+                    {
+                        inter.kind = InteractionKind::CommandTrigger { auto_trigger: false };
+                        changed = true;
+                    }
+                });
+        });
+
+        match &mut inter.kind {
+            InteractionKind::NpcTalk { npc_name } => {
+                ui.horizontal(|ui| {
+                    ui.label("NPC Name:");
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(npc_name)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed();
+                });
+            }
+            InteractionKind::PickupItem { item_id, count } => {
+                ui.horizontal(|ui| {
+                    ui.label("Item:");
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(item_id)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed();
+                });
+                changed |= ui
+                    .add(egui::DragValue::new(count).range(1..=64).prefix("Count: "))
+                    .changed();
+            }
+            InteractionKind::CommandTrigger { auto_trigger } => {
+                changed |= ui
+                    .checkbox(auto_trigger, "Auto-Trigger on Walk-In")
+                    .changed();
+            }
+            InteractionKind::ZoneTrigger | InteractionKind::InspectPoint => {}
+        }
+
+        ui.horizontal(|ui| {
+            ui.label("MC Command:");
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut inter.mc_command)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("/time set night (optional)"),
+                )
+                .changed();
+        });
+
+        ui.add_space(4.0);
+        ui.label("World Position");
+        ui.horizontal(|ui| {
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut inter.position.x)
+                        .speed(0.05)
+                        .prefix("X:"),
+                )
+                .changed();
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut inter.position.y)
+                        .speed(0.05)
+                        .prefix("Y:"),
+                )
+                .changed();
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut inter.position.z)
+                        .speed(0.05)
+                        .prefix("Z:"),
+                )
+                .changed();
+        });
+
+        changed |= ui
+            .add(egui::Slider::new(&mut inter.radius, 0.5..=24.0).text("Radius (blk)"))
+            .changed();
+
+        ui.horizontal(|ui| {
+            ui.label("Event Name:");
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut inter.event_name)
+                        .desired_width(f32::INFINITY),
+                )
+                .changed();
+        });
+
+        ui.horizontal(|ui| {
+            changed |= ui.checkbox(&mut inter.one_shot, "One-Shot").changed();
+            if inter.triggered && ui.small_button("Reset").clicked() {
+                inter.triggered = false;
+                changed = true;
+            }
+        });
+
+        ui.separator();
+        if ui
+            .button(egui::RichText::new("Delete Trigger").color(theme::DANGER_RED))
+            .clicked()
+        {
+            delete_requested = true;
+        }
+    }
+
+    if delete_requested {
+        let removed = state.npc_world.interactions.remove(idx);
+        state.selection = if !state.npc_world.interactions.is_empty() {
+            Selection::Interaction(idx.min(state.npc_world.interactions.len() - 1))
+        } else {
+            Selection::WorldStage
+        };
+        state.sync_extensions_to_sequence();
+        state.status_message = format!("Deleted interaction '{}'", removed.label);
+    } else if changed {
+        state.sync_extensions_to_sequence();
+    }
 }
 
 fn draw_logic_node_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
@@ -448,7 +1129,7 @@ fn draw_logic_node_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
                 if changed {
                     state.logic_diagnostics = state.logic_graph.validate();
                     state.sync_extensions_to_sequence();
-                    if state.play_session.is_none() {
+                    if !state.is_playing_experience() {
                         state.logic_runtime.reload_graph(&state.logic_graph);
                     }
                 }
@@ -500,7 +1181,7 @@ fn draw_logic_node_inspector(state: &mut StudioState, ui: &mut egui::Ui) {
             }
             if vars_changed {
                 state.sync_extensions_to_sequence();
-                if state.play_session.is_none() {
+                if !state.is_playing_experience() {
                     state.logic_runtime.reload_graph(&state.logic_graph);
                 }
             }

@@ -2,12 +2,14 @@
 //! - [`graph`]: serializable [`NodeGraph`], [`NodeKind`] schema, validation, and [`demo_graph`].
 //! - [`runtime`]: pure deterministic [`GraphRuntime`] with [`LogicEvent`] and [`LogicEffect`].
 //! - [`editor`]: `egui 0.38` visual node-graph editor widget ([`node_editor`]) and [`node_inspector`].
+//! - [`story_script`]: NarrativeCraft / Ink-like story script compiler and editor panel.
 
 pub mod editor;
 pub mod graph;
 pub mod runtime;
+pub mod story_script;
 
-pub use editor::{NodeEditorResponse, NodeEditorState, node_editor, node_inspector};
+pub use editor::{DEFAULT_ZOOM, NodeEditorResponse, NodeEditorState, node_editor, node_inspector};
 pub use graph::{
     CompareOp, Diagnostic, DiagnosticSeverity, EXTENSION_KEY, Link, Node, NodeCategory, NodeGraph,
     NodeId, NodeKind, NodeSchema, PortKind, PortSpec, Value, demo_graph,
@@ -16,6 +18,7 @@ pub use runtime::{
     DEFAULT_MAX_STEPS_PER_TICK, DEFAULT_TRAIL_SECONDS, DialogueView, GraphRuntime, LogicEffect,
     LogicEvent,
 };
+pub use story_script::{DEMO_CAVE_STORY, compile_story_to_graph, story_script_panel};
 
 #[cfg(test)]
 mod tests {
@@ -338,5 +341,562 @@ mod tests {
             });
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn default_zoom_is_crisp_and_initial_auto_frame_clamps_minimum_zoom() {
+        let state = NodeEditorState::default();
+        assert!((state.zoom - 0.72).abs() < 1e-5, "zoom = {}", state.zoom);
+
+        // Render wide demo graph in a compact viewport -> initial auto-frame must clamp >= 0.62
+        let ctx = egui::Context::default();
+        let mut graph = demo_graph();
+        let mut state = NodeEditorState::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(720.0, 480.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = node_editor(ui, &mut graph, &mut state, &[]);
+            });
+        });
+        out.textures_delta.clear();
+        assert!(
+            state.zoom >= 0.62 - 1e-4,
+            "initial auto-frame zoom should stay >= 0.62, got {}",
+            state.zoom
+        );
+    }
+
+    #[test]
+    fn runtime_executes_all_v2_narrative_and_gameplay_nodes() {
+        let mut g = NodeGraph::new();
+        let start = g.add_node([0.0, 0.0], NodeKind::OnStart);
+        let fade = g.add_node(
+            [260.0, 0.0],
+            NodeKind::FadeScreen {
+                to_black: 1.0,
+                seconds: 1.2,
+            },
+        );
+        let objective = g.add_node(
+            [520.0, 0.0],
+            NodeKind::SetObjective {
+                text: "Reach the Whispering Cave".into(),
+            },
+        );
+        let fx = g.add_node(
+            [780.0, 0.0],
+            NodeKind::SetPostFx {
+                preset: "Moody Horror Cave".into(),
+                intensity: 0.75,
+            },
+        );
+        let follow = g.add_node(
+            [1040.0, 0.0],
+            NodeKind::NpcFollow {
+                npc: "Chloe".into(),
+                follow_player: true,
+            },
+        );
+        let mode = g.add_node(
+            [1300.0, 0.0],
+            NodeKind::SetPlayerMode {
+                mode: "LaneRunner3D".into(),
+            },
+        );
+        let title = g.add_node(
+            [1560.0, 0.0],
+            NodeKind::ShowTitleCard {
+                title: "The Whispering Cave".into(),
+                subtitle: "Chapter I".into(),
+                seconds: 4.0,
+            },
+        );
+        let bubble = g.add_node(
+            [1820.0, 0.0],
+            NodeKind::WorldSpeechBubble {
+                speaker: "Chloe".into(),
+                text: "All right, we are not too far from the cave.".into(),
+                seconds: 3.5,
+            },
+        );
+        let sound = g.add_node(
+            [2080.0, 0.0],
+            NodeKind::PlaySound {
+                sound: "cave_rumble".into(),
+                volume: 0.85,
+            },
+        );
+
+        for (a, b) in [
+            (start, fade),
+            (fade, objective),
+            (objective, fx),
+            (fx, follow),
+            (follow, mode),
+            (mode, title),
+            (title, bubble),
+            (bubble, sound),
+        ] {
+            g.connect((a, 0), (b, 0)).unwrap();
+        }
+
+        assert!(g.validate().is_empty(), "diags: {:?}", g.validate());
+
+        // Roundtrip JSON + verify #[serde(default)] compatibility with minimal payloads
+        let back = NodeGraph::from_value(&g.to_value()).unwrap();
+        assert_eq!(back, g);
+        let minimal_sound: NodeKind = serde_json::from_str(r#"{"type":"PlaySound"}"#).unwrap();
+        assert_eq!(
+            minimal_sound,
+            NodeKind::PlaySound {
+                sound: String::new(),
+                volume: 1.0
+            }
+        );
+
+        let mut rt = GraphRuntime::new(&g);
+        let effects = rt.fire(LogicEvent::Start);
+        assert_eq!(
+            effects,
+            vec![
+                LogicEffect::FadeScreen {
+                    to_black: 1.0,
+                    seconds: 1.2
+                },
+                LogicEffect::SetObjective {
+                    text: "Reach the Whispering Cave".into()
+                },
+                LogicEffect::SetPostFx {
+                    preset: "Moody Horror Cave".into(),
+                    intensity: 0.75
+                },
+                LogicEffect::NpcFollow {
+                    npc: "Chloe".into(),
+                    follow_player: true
+                },
+                LogicEffect::SetPlayerMode {
+                    mode: "LaneRunner3D".into()
+                },
+                LogicEffect::ShowTitleCard {
+                    title: "The Whispering Cave".into(),
+                    subtitle: "Chapter I".into(),
+                    seconds: 4.0
+                },
+                LogicEffect::WorldSpeechBubble {
+                    speaker: "Chloe".into(),
+                    text: "All right, we are not too far from the cave.".into(),
+                    seconds: 3.5
+                },
+                LogicEffect::PlaySound {
+                    sound: "cave_rumble".into(),
+                    volume: 0.85
+                },
+            ]
+        );
+
+        // Verify palette_entries covers every new node type
+        let entries = NodeKind::palette_entries();
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::FadeScreen { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::SetObjective { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::SetPostFx { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::NpcFollow { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::SetPlayerMode { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::ShowTitleCard { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::WorldSpeechBubble { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::PlaySound { .. })));
+    }
+
+    #[test]
+    fn story_script_demo_compiles_cleanly_without_overlap_and_executes_branches() {
+        let graph = compile_story_to_graph(DEMO_CAVE_STORY, "Chloe")
+            .expect("DEMO_CAVE_STORY should compile");
+        let diags = graph.validate();
+        assert!(
+            diags.is_empty(),
+            "expected 0 diagnostics from compiled DEMO_CAVE_STORY, got: {diags:#?}"
+        );
+
+        // Ensure layout coordinates have zero overlapping node rectangles
+        for i in 0..graph.nodes.len() {
+            for j in (i + 1)..graph.nodes.len() {
+                let a = &graph.nodes[i];
+                let b = &graph.nodes[j];
+                let overlap_x = (a.pos[0] - b.pos[0]).abs() < 248.0;
+                let overlap_y = (a.pos[1] - b.pos[1]).abs() < 110.0;
+                assert!(
+                    !(overlap_x && overlap_y),
+                    "nodes #{} ({:?}) and #{} ({:?}) overlap at {:?} and {:?}",
+                    a.id,
+                    a.kind.schema().title,
+                    b.id,
+                    b.kind.schema().title,
+                    a.pos,
+                    b.pos
+                );
+            }
+        }
+
+        // Execute through intro -> wait -> choice -> ask_cave -> wait -> cave_threshold!
+        let mut rt = GraphRuntime::new(&graph);
+        let eff0 = rt.fire(LogicEvent::NpcInteract {
+            npc: "Chloe".into(),
+        });
+        assert!(eff0.iter().any(|e| matches!(e, LogicEffect::ShowTitleCard { title, .. } if title.contains("Whispering Cave"))));
+        assert!(eff0.iter().any(|e| matches!(e, LogicEffect::FadeScreen { .. })));
+        assert!(eff0.iter().any(|e| matches!(e, LogicEffect::SetPostFx { .. })));
+        assert!(eff0.iter().any(|e| matches!(e, LogicEffect::SwitchCamera { camera } if camera == "wide_forest")));
+        assert!(eff0.iter().any(|e| matches!(e, LogicEffect::PlaySound { sound, .. } if sound == "cave_rumble")));
+        assert!(eff0.iter().any(|e| matches!(e, LogicEffect::SetObjective { .. })));
+        assert!(eff0.iter().any(|e| matches!(e, LogicEffect::WorldSpeechBubble { speaker, .. } if speaker == "Chloe")));
+
+        // Advance past `#wait 2.5` -> map given + second speech bubble + branching Choice!
+        let eff1 = rt.tick(2.6);
+        assert!(eff1.iter().any(|e| matches!(e, LogicEffect::GiveItem { item, count: 1 } if item == "minecraft:filled_map")));
+        let dlg = rt.pending_dialogue().expect("choice prompt should be active");
+        assert_eq!(dlg.choices.len(), 2);
+
+        // Choose option 1 ("Lead the way, Chloe.") -> jumps into enter_cave -> cave_threshold!
+        let eff2 = rt.choose(1);
+        assert_eq!(rt.vars.get("cave_trust"), Some(&Value::Text("bold".into())));
+        assert!(eff2.iter().any(|e| matches!(e, LogicEffect::PlaySound { sound, .. } if sound == "quest_complete")));
+        assert!(eff2.iter().any(|e| matches!(e, LogicEffect::NpcFollow { npc, follow_player: true } if npc == "Chloe")));
+        assert!(eff2.iter().any(|e| matches!(e, LogicEffect::SwitchCamera { camera } if camera == "cave_mouth")));
+    }
+
+    #[test]
+    fn story_script_errors_on_unknown_knot_and_supports_all_directives() {
+        let bad = "=== start ===\n* [Go nowhere] -> missing_knot\n";
+        assert!(compile_story_to_graph(bad, "").is_err());
+
+        let full = r#"
+=== start ===
+#cutscene CaveIntro
+#mode LockedCinematic
+~ score = 42
+~ seen = true
+#give minecraft:torch 4
+#sound ui_click 0.5
+#npc_follow Chloe false
+{ seen == true } -> ending | fallback
+
+=== ending ===
+Chloe: "We made it!"
+
+=== fallback ===
+Chloe: "Try again."
+"#;
+        let g = compile_story_to_graph(full, "").expect("full script compiles");
+        assert!(g.validate().is_empty(), "diags: {:?}", g.validate());
+        let mut rt = GraphRuntime::new(&g);
+        let eff = rt.fire(LogicEvent::Start);
+        assert!(eff.contains(&LogicEffect::PlayCutscene {
+            sequence: "CaveIntro".into()
+        }));
+        assert!(eff.contains(&LogicEffect::SetPlayerMode {
+            mode: "LockedCinematic".into()
+        }));
+        assert!(eff.contains(&LogicEffect::GiveItem {
+            item: "minecraft:torch".into(),
+            count: 4
+        }));
+        assert!(eff.contains(&LogicEffect::PlaySound {
+            sound: "ui_click".into(),
+            volume: 0.5
+        }));
+        assert!(eff.contains(&LogicEffect::NpcFollow {
+            npc: "Chloe".into(),
+            follow_player: false
+        }));
+        assert!(eff.iter().any(|e| matches!(e, LogicEffect::WorldSpeechBubble { text, .. } if text == "We made it!")));
+        assert_eq!(rt.vars.get("score"), Some(&Value::Number(42.0)));
+    }
+
+    #[test]
+    fn headless_egui_story_panel_and_new_node_inspectors_render_cleanly() {
+        let ctx = egui::Context::default();
+        let mut source = DEMO_CAVE_STORY.to_string();
+        let mut status = String::new();
+        let mut graph = NodeGraph::new();
+        let mut ids = Vec::new();
+        for (i, kind) in NodeKind::palette_entries().into_iter().enumerate() {
+            ids.push(graph.add_node([(i % 4) as f32 * 280.0, (i / 4) as f32 * 200.0], kind));
+        }
+
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1440.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ctx| {
+            egui::Panel::left("story").show(ctx, |ui| {
+                let _ = story_script_panel(ui, &mut source, &mut status);
+            });
+            egui::CentralPanel::default().show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for &id in &ids {
+                        let _ = node_inspector(ui, &mut graph, id);
+                    }
+                });
+            });
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn real_mc_26_3_events_and_actions_execute_and_roundtrip_json() {
+        let mut g = NodeGraph::new();
+
+        // Track 1: OnBlockBreak("minecraft:diamond_ore") -> RunMcCommand -> SetBlock -> SummonEntity -> SetGamerule -> SetVanillaHudVisible
+        let on_break = g.add_node(
+            [0.0, 0.0],
+            NodeKind::OnBlockBreak {
+                block_filter: "minecraft:diamond_ore".into(),
+            },
+        );
+        let run_cmd = g.add_node(
+            [260.0, 0.0],
+            NodeKind::RunMcCommand {
+                command: "title @a title \"Diamonds!\"".into(),
+            },
+        );
+        let set_blk = g.add_node(
+            [520.0, 0.0],
+            NodeKind::SetBlock {
+                pos: [12, 64, -8],
+                block_state: "minecraft:lantern[hanging=true]".into(),
+            },
+        );
+        let summon = g.add_node(
+            [780.0, 0.0],
+            NodeKind::SummonEntity {
+                kind: "minecraft:allay".into(),
+                pos: [12.5, 65.0, -7.5],
+                custom_name: "Spark".into(),
+            },
+        );
+        let gamerule = g.add_node(
+            [1040.0, 0.0],
+            NodeKind::SetGamerule {
+                rule: "doDaylightCycle".into(),
+                value: "false".into(),
+            },
+        );
+        let hud = g.add_node(
+            [1300.0, 0.0],
+            NodeKind::SetVanillaHudVisible {
+                layer: "hotbar".into(),
+                visible: false,
+            },
+        );
+
+        for (a, b) in [
+            (on_break, run_cmd),
+            (run_cmd, set_blk),
+            (set_blk, summon),
+            (summon, gamerule),
+            (gamerule, hud),
+        ] {
+            g.connect((a, 0), (b, 0)).unwrap();
+        }
+
+        // Track 2: OnBlockPlace("") wildcard -> ShowSubtitle wired from event block output port
+        let on_place = g.add_node(
+            [0.0, 220.0],
+            NodeKind::OnBlockPlace {
+                block_filter: String::new(),
+            },
+        );
+        let place_sub = g.add_node(
+            [260.0, 220.0],
+            NodeKind::ShowSubtitle {
+                text: "fallback".into(),
+                seconds: 2.0,
+            },
+        );
+        g.connect((on_place, 0), (place_sub, 0)).unwrap();
+        g.connect((on_place, 1), (place_sub, 1)).unwrap();
+
+        // Track 3: OnEntityInteract("minecraft:villager") -> ShowSubtitle wired from custom name port 2
+        let on_interact = g.add_node(
+            [0.0, 420.0],
+            NodeKind::OnEntityInteract {
+                entity_filter: "minecraft:villager".into(),
+            },
+        );
+        let entity_sub = g.add_node(
+            [260.0, 420.0],
+            NodeKind::ShowSubtitle {
+                text: "fallback".into(),
+                seconds: 2.5,
+            },
+        );
+        g.connect((on_interact, 0), (entity_sub, 0)).unwrap();
+        g.connect((on_interact, 2), (entity_sub, 1)).unwrap();
+
+        // Graph must validate cleanly with 0 diagnostics
+        let diags = g.validate();
+        assert!(diags.is_empty(), "expected 0 diagnostics, got: {diags:#?}");
+
+        // Full JSON roundtrip
+        let val = g.to_value();
+        let back = NodeGraph::from_value(&val).expect("roundtrip real-MC node graph");
+        assert_eq!(back, g);
+
+        // Minimal serde default payloads for every new NodeKind
+        let min_hud: NodeKind =
+            serde_json::from_str(r#"{"type":"SetVanillaHudVisible"}"#).unwrap();
+        assert_eq!(
+            min_hud,
+            NodeKind::SetVanillaHudVisible {
+                layer: String::new(),
+                visible: true,
+            }
+        );
+        let min_break: NodeKind = serde_json::from_str(r#"{"type":"OnBlockBreak"}"#).unwrap();
+        assert_eq!(
+            min_break,
+            NodeKind::OnBlockBreak {
+                block_filter: String::new()
+            }
+        );
+
+        let mut rt = GraphRuntime::new(&g);
+
+        // Non-matching block break emits nothing
+        assert!(
+            rt.fire(LogicEvent::BlockBroken {
+                block: "minecraft:stone".into(),
+                pos: [0, 60, 0],
+            })
+            .is_empty()
+        );
+
+        // Matching diamond_ore break executes the entire real-MC action chain!
+        let break_eff = rt.fire(LogicEvent::BlockBroken {
+            block: "minecraft:diamond_ore".into(),
+            pos: [12, 63, -8],
+        });
+        assert_eq!(
+            break_eff,
+            vec![
+                LogicEffect::RunMcCommand {
+                    command: "title @a title \"Diamonds!\"".into(),
+                },
+                LogicEffect::SetBlock {
+                    pos: [12, 64, -8],
+                    block_state: "minecraft:lantern[hanging=true]".into(),
+                },
+                LogicEffect::SummonEntity {
+                    kind: "minecraft:allay".into(),
+                    pos: [12.5, 65.0, -7.5],
+                    custom_name: "Spark".into(),
+                },
+                LogicEffect::SetGamerule {
+                    rule: "doDaylightCycle".into(),
+                    value: "false".into(),
+                },
+                LogicEffect::SetVanillaHudVisible {
+                    layer: "hotbar".into(),
+                    visible: false,
+                },
+            ]
+        );
+
+        // Wildcard OnBlockPlace fires on any placed block and forwards block state on port 1
+        let place_eff = rt.fire(LogicEvent::BlockPlaced {
+            block: "minecraft:oak_stairs[facing=east,half=bottom]".into(),
+            pos: [1, 64, 2],
+        });
+        assert_eq!(
+            place_eff,
+            vec![LogicEffect::ShowSubtitle {
+                text: "minecraft:oak_stairs[facing=east,half=bottom]".into(),
+                seconds: 2.0,
+            }]
+        );
+
+        // Entity interaction fires on villager and ignores sheep
+        assert!(
+            rt.fire(LogicEvent::EntityInteracted {
+                entity: "minecraft:sheep".into(),
+                custom_name: String::new(),
+            })
+            .is_empty()
+        );
+        let ent_eff = rt.fire(LogicEvent::EntityInteracted {
+            entity: "minecraft:villager".into(),
+            custom_name: "Blacksmith".into(),
+        });
+        assert_eq!(
+            ent_eff,
+            vec![LogicEffect::ShowSubtitle {
+                text: "Blacksmith".into(),
+                seconds: 2.5,
+            }]
+        );
+
+        // Palette covers all 8 new real-MC nodes alongside all 31 legacy nodes
+        let entries = NodeKind::palette_entries();
+        assert_eq!(entries.len(), 39);
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::OnBlockBreak { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::OnBlockPlace { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::OnEntityInteract { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::RunMcCommand { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::SetBlock { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::SummonEntity { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::SetGamerule { .. })));
+        assert!(
+            entries
+                .iter()
+                .any(|k| matches!(k, NodeKind::SetVanillaHudVisible { .. }))
+        );
+    }
+
+    #[test]
+    fn real_mc_event_filters_support_short_ids_custom_names_and_data_overrides() {
+        let mut g = NodeGraph::new();
+        let ev = g.add_node(
+            [0.0, 0.0],
+            NodeKind::OnEntityInteract {
+                entity_filter: "Elder".into(),
+            },
+        );
+        let flag = g.add_node(
+            [0.0, 140.0],
+            NodeKind::GetVar {
+                name: "show_hud".into(),
+            },
+        );
+        let hud = g.add_node(
+            [280.0, 0.0],
+            NodeKind::SetVanillaHudVisible {
+                layer: "all".into(),
+                visible: true,
+            },
+        );
+        g.variables.insert("show_hud".into(), Value::Bool(false));
+        g.connect((ev, 0), (hud, 0)).unwrap();
+        g.connect((flag, 2), (hud, 1)).unwrap(); // Bool output overrides `visible`
+
+        let mut rt = GraphRuntime::new(&g);
+        let eff = rt.fire(LogicEvent::EntityInteracted {
+            entity: "minecraft:villager".into(),
+            custom_name: "Elder".into(),
+        });
+        assert_eq!(
+            eff,
+            vec![LogicEffect::SetVanillaHudVisible {
+                layer: "all".into(),
+                visible: false,
+            }]
+        );
     }
 }

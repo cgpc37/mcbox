@@ -919,10 +919,12 @@ impl BlockCatalog {
         scored.into_iter().map(|(_, _, _, idx)| idx).collect()
     }
 
-    /// Built-in fallback catalog (~170 common vanilla Minecraft 26.3 blocks with accurate
-    /// BlockState property schemas) for headless tests and running without Horizon assets.
+    /// Compact 24-block core fallback catalog for offline unit tests.
+    ///
+    /// At runtime, Horizon's live `BlockRegistry` populates all 1,286+ authentic Minecraft 26.3
+    /// blocks via `block_catalog_bridge`.
     pub fn builtin_fallback() -> Self {
-        let mut entries = Vec::with_capacity(180);
+        let mut entries = Vec::with_capacity(24);
 
         fn push_plain(entries: &mut Vec<BlockEntry>, id: &str) {
             entries.push(BlockEntry::from_schema(id, Vec::new(), BTreeMap::new()));
@@ -941,8 +943,13 @@ impl BlockCatalog {
             entries.push(BlockEntry::from_schema(id, props, map));
         }
 
-        // --- Schema builders ---
-        let stairs_schema = || {
+        // Building (8)
+        for id in ["stone", "stone_bricks", "smooth_stone", "cobblestone", "oak_planks"] {
+            push_plain(&mut entries, id);
+        }
+        push_with(
+            &mut entries,
+            "oak_stairs",
             vec![
                 PropertySchema::enum_values("facing", &["north", "south", "west", "east"]),
                 PropertySchema::enum_values("half", &["bottom", "top"]),
@@ -957,776 +964,116 @@ impl BlockCatalog {
                     ],
                 ),
                 PropertySchema::bool("waterlogged"),
-            ]
-        };
-        let stairs_defaults: &[(&str, &str)] = &[
-            ("facing", "north"),
-            ("half", "bottom"),
-            ("shape", "straight"),
-            ("waterlogged", "false"),
-        ];
-
-        let slab_schema = || {
+            ],
+            &[
+                ("facing", "north"),
+                ("half", "bottom"),
+                ("shape", "straight"),
+                ("waterlogged", "false"),
+            ],
+        );
+        push_with(
+            &mut entries,
+            "spruce_slab",
             vec![
                 PropertySchema::enum_values("type", &["top", "bottom", "double"]),
                 PropertySchema::bool("waterlogged"),
-            ]
-        };
-        let slab_defaults: &[(&str, &str)] = &[("type", "bottom"), ("waterlogged", "false")];
-
-        let axis_schema = || vec![PropertySchema::enum_values("axis", &["x", "y", "z"])];
-        let axis_defaults: &[(&str, &str)] = &[("axis", "y")];
-
-        let horizontal_facing_schema = || {
-            vec![PropertySchema::enum_values(
-                "facing",
-                &["north", "south", "west", "east"],
-            )]
-        };
-        let facing_north: &[(&str, &str)] = &[("facing", "north")];
-
-        let all_facing_schema = || {
-            vec![PropertySchema::enum_values(
-                "facing",
-                &["north", "east", "south", "west", "up", "down"],
-            )]
-        };
-
-        let door_schema = || {
+            ],
+            &[("type", "bottom"), ("waterlogged", "false")],
+        );
+        push_with(
+            &mut entries,
+            "oak_door",
             vec![
                 PropertySchema::enum_values("facing", &["north", "south", "west", "east"]),
                 PropertySchema::enum_values("half", &["upper", "lower"]),
                 PropertySchema::enum_values("hinge", &["left", "right"]),
                 PropertySchema::bool("open"),
                 PropertySchema::bool("powered"),
-            ]
-        };
-        let door_defaults: &[(&str, &str)] = &[
-            ("facing", "north"),
-            ("half", "lower"),
-            ("hinge", "left"),
-            ("open", "false"),
-            ("powered", "false"),
-        ];
+            ],
+            &[
+                ("facing", "north"),
+                ("half", "lower"),
+                ("hinge", "left"),
+                ("open", "false"),
+                ("powered", "false"),
+            ],
+        );
 
-        let trapdoor_schema = || {
-            vec![
-                PropertySchema::enum_values("facing", &["north", "south", "west", "east"]),
-                PropertySchema::enum_values("half", &["top", "bottom"]),
-                PropertySchema::bool("open"),
-                PropertySchema::bool("powered"),
-                PropertySchema::bool("waterlogged"),
-            ]
-        };
-        let trapdoor_defaults: &[(&str, &str)] = &[
-            ("facing", "north"),
-            ("half", "bottom"),
-            ("open", "false"),
-            ("powered", "false"),
-            ("waterlogged", "false"),
-        ];
+        // Colored (4)
+        for id in ["white_wool", "red_concrete", "glass", "blue_stained_glass"] {
+            push_plain(&mut entries, id);
+        }
 
-        let fence_schema = || {
-            vec![
-                PropertySchema::bool("east"),
-                PropertySchema::bool("north"),
-                PropertySchema::bool("south"),
-                PropertySchema::bool("waterlogged"),
-                PropertySchema::bool("west"),
-            ]
-        };
-        let fence_defaults: &[(&str, &str)] = &[
-            ("east", "false"),
-            ("north", "false"),
-            ("south", "false"),
-            ("waterlogged", "false"),
-            ("west", "false"),
-        ];
-
-        let fence_gate_schema = || {
-            vec![
-                PropertySchema::enum_values("facing", &["north", "south", "west", "east"]),
-                PropertySchema::bool("in_wall"),
-                PropertySchema::bool("open"),
-                PropertySchema::bool("powered"),
-            ]
-        };
-        let fence_gate_defaults: &[(&str, &str)] = &[
-            ("facing", "north"),
-            ("in_wall", "false"),
-            ("open", "false"),
-            ("powered", "false"),
-        ];
-
-        let wall_schema = || {
-            vec![
-                PropertySchema::enum_values("east", &["none", "low", "tall"]),
-                PropertySchema::enum_values("north", &["none", "low", "tall"]),
-                PropertySchema::enum_values("south", &["none", "low", "tall"]),
-                PropertySchema::bool("up"),
-                PropertySchema::bool("waterlogged"),
-                PropertySchema::enum_values("west", &["none", "low", "tall"]),
-            ]
-        };
-        let wall_defaults: &[(&str, &str)] = &[
-            ("east", "none"),
-            ("north", "none"),
-            ("south", "none"),
-            ("up", "true"),
-            ("waterlogged", "false"),
-            ("west", "none"),
-        ];
-
-        let leaves_schema = || {
-            vec![
-                PropertySchema::int("distance", 1, 7),
-                PropertySchema::bool("persistent"),
-                PropertySchema::bool("waterlogged"),
-            ]
-        };
-        let leaves_defaults: &[(&str, &str)] = &[
-            ("distance", "7"),
-            ("persistent", "false"),
-            ("waterlogged", "false"),
-        ];
-
-        let lantern_schema = || {
-            vec![
-                PropertySchema::bool("hanging"),
-                PropertySchema::bool("waterlogged"),
-            ]
-        };
-        let lantern_defaults: &[(&str, &str)] = &[("hanging", "false"), ("waterlogged", "false")];
-
-        let fluid_schema = || vec![PropertySchema::int("level", 0, 15)];
-        let fluid_defaults: &[(&str, &str)] = &[("level", "0")];
-
-        let furnace_schema = || {
-            vec![
-                PropertySchema::enum_values("facing", &["north", "south", "west", "east"]),
-                PropertySchema::bool("lit"),
-            ]
-        };
-        let furnace_defaults: &[(&str, &str)] = &[("facing", "north"), ("lit", "false")];
-
-        let button_schema = || {
-            vec![
-                PropertySchema::enum_values("face", &["floor", "wall", "ceiling"]),
-                PropertySchema::enum_values("facing", &["north", "south", "west", "east"]),
-                PropertySchema::bool("powered"),
-            ]
-        };
-        let button_defaults: &[(&str, &str)] = &[
-            ("face", "wall"),
-            ("facing", "north"),
-            ("powered", "false"),
-        ];
-
-        // 1. Core terrain & natural blocks (placed first to match classic Minecraft palette order)
-        push_plain(&mut entries, "stone");
-        push_with(&mut entries, 
+        // Natural (6)
+        push_with(
+            &mut entries,
             "grass_block",
             vec![PropertySchema::bool("snowy")],
             &[("snowy", "false")],
         );
-        push_plain(&mut entries, "dirt");
-        push_plain(&mut entries, "cobblestone");
-        push_plain(&mut entries, "oak_planks");
-        push_with(&mut entries, "oak_sapling", vec![PropertySchema::int("stage", 0, 1)], &[("stage", "0")]);
-        push_plain(&mut entries, "bedrock");
-        push_with(&mut entries, "water", fluid_schema(), fluid_defaults);
-        push_with(&mut entries, "lava", fluid_schema(), fluid_defaults);
-        push_plain(&mut entries, "sand");
-        push_plain(&mut entries, "red_sand");
-        push_plain(&mut entries, "gravel");
-        push_plain(&mut entries, "coarse_dirt");
-        push_plain(&mut entries, "rooted_dirt");
-        push_with(&mut entries, "podzol", vec![PropertySchema::bool("snowy")], &[("snowy", "false")]);
-        push_with(&mut entries, "mycelium", vec![PropertySchema::bool("snowy")], &[("snowy", "false")]);
-        push_plain(&mut entries, "dirt_path");
-        push_with(&mut entries, "farmland", vec![PropertySchema::int("moisture", 0, 7)], &[("moisture", "0")]);
-        push_plain(&mut entries, "mud");
-        push_plain(&mut entries, "clay");
-        push_plain(&mut entries, "granite");
-        push_plain(&mut entries, "diorite");
-        push_plain(&mut entries, "andesite");
-        push_with(&mut entries, "deepslate", axis_schema(), axis_defaults);
-        push_plain(&mut entries, "tuff");
-        push_plain(&mut entries, "calcite");
-        push_plain(&mut entries, "dripstone_block");
-        push_plain(&mut entries, "obsidian");
-        push_plain(&mut entries, "crying_obsidian");
-        push_plain(&mut entries, "netherrack");
-        push_plain(&mut entries, "soul_sand");
-        push_plain(&mut entries, "soul_soil");
-        push_with(&mut entries, "basalt", axis_schema(), axis_defaults);
-        push_plain(&mut entries, "blackstone");
-        push_plain(&mut entries, "magma_block");
-        push_plain(&mut entries, "end_stone");
-        push_plain(&mut entries, "ice");
-        push_plain(&mut entries, "packed_ice");
-        push_plain(&mut entries, "blue_ice");
-        push_plain(&mut entries, "snow_block");
-        push_with(&mut entries, "snow", vec![PropertySchema::int("layers", 1, 8)], &[("layers", "1")]);
-        push_plain(&mut entries, "moss_block");
-        push_plain(&mut entries, "amethyst_block");
-        push_with(&mut entries, "hay_block", axis_schema(), axis_defaults);
-
-        // Ores
-        for ore in [
-            "coal_ore",
-            "iron_ore",
-            "copper_ore",
-            "gold_ore",
-            "redstone_ore",
-            "lapis_ore",
-            "diamond_ore",
-            "emerald_ore",
-            "deepslate_coal_ore",
-            "deepslate_iron_ore",
-            "deepslate_gold_ore",
-            "deepslate_redstone_ore",
-            "deepslate_diamond_ore",
-        ] {
-            push_plain(&mut entries, ore);
+        for id in ["dirt", "sand", "cornflower"] {
+            push_plain(&mut entries, id);
         }
-
-        // Logs & leaves
-        for log in [
+        push_with(
+            &mut entries,
             "oak_log",
-            "spruce_log",
-            "birch_log",
-            "jungle_log",
-            "acacia_log",
-            "dark_oak_log",
-            "mangrove_log",
-            "cherry_log",
-            "stripped_oak_log",
-            "stripped_spruce_log",
-            "stripped_birch_log",
-            "stripped_dark_oak_log",
-        ] {
-            push_with(&mut entries, log, axis_schema(), axis_defaults);
-        }
-        for leaves in [
-            "oak_leaves",
-            "spruce_leaves",
-            "birch_leaves",
-            "jungle_leaves",
-            "acacia_leaves",
-            "dark_oak_leaves",
-            "cherry_leaves",
-            "azalea_leaves",
-        ] {
-            push_with(&mut entries, leaves, leaves_schema(), leaves_defaults);
-        }
-        for sap in ["spruce_sapling", "birch_sapling", "cherry_sapling"] {
-            push_with(&mut entries, sap, vec![PropertySchema::int("stage", 0, 1)], &[("stage", "0")]);
-        }
-
-        // Flora & plants
-        for flora in [
-            "short_grass",
-            "tall_grass",
-            "fern",
-            "dandelion",
-            "poppy",
-            "blue_orchid",
-            "allium",
-            "azure_bluet",
-            "red_tulip",
-            "oxeye_daisy",
-            "cornflower",
-            "lily_of_the_valley",
-            "sunflower",
-            "rose_bush",
-            "dead_bush",
-            "lily_pad",
-            "brown_mushroom",
-            "red_mushroom",
-            "pumpkin",
-            "melon",
-        ] {
-            push_plain(&mut entries, flora);
-        }
-        push_with(&mut entries, "cactus", vec![PropertySchema::int("age", 0, 15)], &[("age", "0")]);
-        push_with(&mut entries, "sugar_cane", vec![PropertySchema::int("age", 0, 15)], &[("age", "0")]);
-        push_with(&mut entries, 
-            "bamboo",
-            vec![
-                PropertySchema::int("age", 0, 1),
-                PropertySchema::enum_values("leaves", &["none", "small", "large"]),
-                PropertySchema::int("stage", 0, 1),
-            ],
-            &[("age", "0"), ("leaves", "none"), ("stage", "0")],
+            vec![PropertySchema::enum_values("axis", &["x", "y", "z"])],
+            &[("axis", "y")],
         );
-        push_with(&mut entries, 
-            "vine",
-            vec![
-                PropertySchema::bool("east"),
-                PropertySchema::bool("north"),
-                PropertySchema::bool("south"),
-                PropertySchema::bool("up"),
-                PropertySchema::bool("west"),
-            ],
-            &[
-                ("east", "false"),
-                ("north", "false"),
-                ("south", "false"),
-                ("up", "false"),
-                ("west", "false"),
-            ],
+        push_with(
+            &mut entries,
+            "water",
+            vec![PropertySchema::int("level", 0, 15)],
+            &[("level", "0")],
         );
 
-        // 2. Building blocks: planks, stone/brick variants, metals, stairs, slabs, doors, fences
-        for building in [
-            "spruce_planks",
-            "birch_planks",
-            "jungle_planks",
-            "acacia_planks",
-            "dark_oak_planks",
-            "mangrove_planks",
-            "cherry_planks",
-            "bamboo_planks",
-            "crimson_planks",
-            "warped_planks",
-            "mossy_cobblestone",
-            "smooth_stone",
-            "stone_bricks",
-            "mossy_stone_bricks",
-            "cracked_stone_bricks",
-            "chiseled_stone_bricks",
-            "polished_granite",
-            "polished_diorite",
-            "polished_andesite",
-            "cobbled_deepslate",
-            "polished_deepslate",
-            "deepslate_bricks",
-            "deepslate_tiles",
-            "bricks",
-            "mud_bricks",
-            "sandstone",
-            "smooth_sandstone",
-            "chiseled_sandstone",
-            "cut_sandstone",
-            "red_sandstone",
-            "prismarine",
-            "dark_prismarine",
-            "quartz_block",
-            "smooth_quartz",
-            "nether_bricks",
-            "polished_blackstone_bricks",
-            "end_stone_bricks",
-            "purpur_block",
-            "copper_block",
-            "cut_copper",
-            "oxidized_copper",
-            "iron_block",
-            "gold_block",
-            "diamond_block",
-            "emerald_block",
-            "netherite_block",
-        ] {
-            push_plain(&mut entries, building);
-        }
-        push_with(&mut entries, "quartz_pillar", axis_schema(), axis_defaults);
-        push_with(&mut entries, "chain", axis_schema(), axis_defaults);
-
-        for stairs in [
-            "oak_stairs",
-            "spruce_stairs",
-            "birch_stairs",
-            "dark_oak_stairs",
-            "cherry_stairs",
-            "cobblestone_stairs",
-            "stone_brick_stairs",
-            "brick_stairs",
-            "sandstone_stairs",
-            "quartz_stairs",
-            "deepslate_brick_stairs",
-        ] {
-            push_with(&mut entries, stairs, stairs_schema(), stairs_defaults);
-        }
-        for slab in [
-            "oak_slab",
-            "spruce_slab",
-            "birch_slab",
-            "dark_oak_slab",
-            "cobblestone_slab",
-            "stone_brick_slab",
-            "smooth_stone_slab",
-            "brick_slab",
-            "sandstone_slab",
-            "quartz_slab",
-        ] {
-            push_with(&mut entries, slab, slab_schema(), slab_defaults);
-        }
-        for fence in ["oak_fence", "spruce_fence", "birch_fence", "nether_brick_fence"] {
-            push_with(&mut entries, fence, fence_schema(), fence_defaults);
-        }
-        for gate in ["oak_fence_gate", "spruce_fence_gate", "birch_fence_gate"] {
-            push_with(&mut entries, gate, fence_gate_schema(), fence_gate_defaults);
-        }
-        for wall in [
-            "cobblestone_wall",
-            "stone_brick_wall",
-            "deepslate_brick_wall",
-            "sandstone_wall",
-        ] {
-            push_with(&mut entries, wall, wall_schema(), wall_defaults);
-        }
-        push_with(&mut entries, "iron_bars", fence_schema(), fence_defaults);
-        for door in ["oak_door", "spruce_door", "birch_door", "iron_door"] {
-            push_with(&mut entries, door, door_schema(), door_defaults);
-        }
-        for trapdoor in [
-            "oak_trapdoor",
-            "spruce_trapdoor",
-            "birch_trapdoor",
-            "iron_trapdoor",
-        ] {
-            push_with(&mut entries, trapdoor, trapdoor_schema(), trapdoor_defaults);
-        }
-
-        // 3. Colored blocks (wool, concrete, terracotta, glass, candles, beds)
-        const COLORS: [&str; 16] = [
-            "white",
-            "light_gray",
-            "gray",
-            "black",
-            "brown",
-            "red",
-            "orange",
-            "yellow",
-            "lime",
-            "green",
-            "cyan",
-            "light_blue",
-            "blue",
-            "purple",
-            "magenta",
-            "pink",
-        ];
-        for color in COLORS {
-            push_plain(&mut entries, &format!("{color}_wool"));
-        }
-        for color in [
-            "white", "light_gray", "gray", "black", "brown", "red", "orange", "yellow", "lime",
-            "green", "cyan", "light_blue", "blue", "purple", "magenta", "pink",
-        ] {
-            push_plain(&mut entries, &format!("{color}_concrete"));
-        }
-        push_plain(&mut entries, "terracotta");
-        for color in ["white", "red", "orange", "yellow", "cyan", "blue", "brown"] {
-            push_plain(&mut entries, &format!("{color}_terracotta"));
-        }
-        push_plain(&mut entries, "glass");
-        push_with(&mut entries, "glass_pane", fence_schema(), fence_defaults);
-        push_plain(&mut entries, "tinted_glass");
-        for color in ["white", "red", "orange", "yellow", "lime", "cyan", "blue", "purple", "black"]
-        {
-            push_plain(&mut entries, &format!("{color}_stained_glass"));
-        }
-        for color in ["white", "red", "blue", "green"] {
-            push_plain(&mut entries, &format!("{color}_carpet"));
-        }
-        for bed in ["red_bed", "white_bed", "blue_bed"] {
-            push_with(&mut entries, 
-                bed,
-                vec![
-                    PropertySchema::enum_values("facing", &["north", "south", "west", "east"]),
-                    PropertySchema::bool("occupied"),
-                    PropertySchema::enum_values("part", &["head", "foot"]),
-                ],
-                &[("facing", "north"), ("occupied", "false"), ("part", "foot")],
-            );
-        }
-        push_with(&mut entries, 
-            "candle",
-            vec![
-                PropertySchema::int("candles", 1, 4),
-                PropertySchema::bool("lit"),
-                PropertySchema::bool("waterlogged"),
-            ],
-            &[("candles", "1"), ("lit", "false"), ("waterlogged", "false")],
-        );
-
-        // 4. Functional blocks (workstations, lighting, storage, utilities)
+        // Functional (3)
         push_plain(&mut entries, "crafting_table");
-        push_with(&mut entries, "furnace", furnace_schema(), furnace_defaults);
-        push_with(&mut entries, "blast_furnace", furnace_schema(), furnace_defaults);
-        push_with(&mut entries, "smoker", furnace_schema(), furnace_defaults);
-        push_with(&mut entries, 
-            "chest",
-            vec![
-                PropertySchema::enum_values("facing", &["north", "south", "west", "east"]),
-                PropertySchema::enum_values("type", &["single", "left", "right"]),
-                PropertySchema::bool("waterlogged"),
-            ],
-            &[
-                ("facing", "north"),
-                ("type", "single"),
-                ("waterlogged", "false"),
-            ],
-        );
-        push_with(&mut entries, 
-            "barrel",
-            vec![
-                PropertySchema::enum_values(
-                    "facing",
-                    &["north", "east", "south", "west", "up", "down"],
-                ),
-                PropertySchema::bool("open"),
-            ],
-            &[("facing", "up"), ("open", "false")],
-        );
-        push_with(&mut entries, 
-            "ender_chest",
-            vec![
-                PropertySchema::enum_values("facing", &["north", "south", "west", "east"]),
-                PropertySchema::bool("waterlogged"),
-            ],
-            &[("facing", "north"), ("waterlogged", "false")],
-        );
-        push_with(&mut entries, "shulker_box", all_facing_schema(), &[("facing", "up")]);
-        push_with(&mut entries, "anvil", horizontal_facing_schema(), facing_north);
-        push_plain(&mut entries, "smithing_table");
-        push_with(&mut entries, "stonecutter", horizontal_facing_schema(), facing_north);
-        push_with(&mut entries, "loom", horizontal_facing_schema(), facing_north);
-        push_plain(&mut entries, "cartography_table");
-        push_plain(&mut entries, "fletching_table");
-        push_plain(&mut entries, "enchanting_table");
-        push_plain(&mut entries, "bookshelf");
-        push_with(&mut entries, 
-            "lectern",
-            vec![
-                PropertySchema::enum_values("facing", &["north", "south", "west", "east"]),
-                PropertySchema::bool("has_book"),
-                PropertySchema::bool("powered"),
-            ],
-            &[
-                ("facing", "north"),
-                ("has_book", "false"),
-                ("powered", "false"),
-            ],
-        );
-        push_plain(&mut entries, "jukebox");
-        push_plain(&mut entries, "beacon");
-        push_plain(&mut entries, "cauldron");
-        push_plain(&mut entries, "glowstone");
-        push_plain(&mut entries, "sea_lantern");
-        push_plain(&mut entries, "torch");
-        push_plain(&mut entries, "soul_torch");
-        push_with(&mut entries, "lantern", lantern_schema(), lantern_defaults);
-        push_with(&mut entries, "soul_lantern", lantern_schema(), lantern_defaults);
-        push_with(&mut entries, 
-            "campfire",
+        push_with(
+            &mut entries,
+            "furnace",
             vec![
                 PropertySchema::enum_values("facing", &["north", "south", "west", "east"]),
                 PropertySchema::bool("lit"),
-                PropertySchema::bool("signal_fire"),
-                PropertySchema::bool("waterlogged"),
             ],
-            &[
-                ("facing", "north"),
-                ("lit", "true"),
-                ("signal_fire", "false"),
-                ("waterlogged", "false"),
-            ],
+            &[("facing", "north"), ("lit", "false")],
         );
-        push_with(&mut entries, 
-            "ladder",
+        push_with(
+            &mut entries,
+            "lantern",
             vec![
-                PropertySchema::enum_values("facing", &["north", "south", "west", "east"]),
+                PropertySchema::bool("hanging"),
                 PropertySchema::bool("waterlogged"),
             ],
-            &[("facing", "north"), ("waterlogged", "false")],
+            &[("hanging", "false"), ("waterlogged", "false")],
         );
-        push_plain(&mut entries, "flower_pot");
-        push_with(&mut entries, "composter", vec![PropertySchema::int("level", 0, 8)], &[("level", "0")]);
-        push_plain(&mut entries, "sponge");
-        push_plain(&mut entries, "lodestone");
 
-        // 5. Redstone & mechanisms
-        push_with(&mut entries, 
+        // Redstone (3)
+        push_with(
+            &mut entries,
             "redstone_wire",
-            vec![
-                PropertySchema::enum_values("east", &["up", "side", "none"]),
-                PropertySchema::enum_values("north", &["up", "side", "none"]),
-                PropertySchema::int("power", 0, 15),
-                PropertySchema::enum_values("south", &["up", "side", "none"]),
-                PropertySchema::enum_values("west", &["up", "side", "none"]),
-            ],
-            &[
-                ("east", "none"),
-                ("north", "none"),
-                ("power", "0"),
-                ("south", "none"),
-                ("west", "none"),
-            ],
+            vec![PropertySchema::int("power", 0, 15)],
+            &[("power", "0")],
         );
-        push_plain(&mut entries, "redstone_block");
-        push_with(&mut entries, 
-            "redstone_torch",
-            vec![PropertySchema::bool("lit")],
-            &[("lit", "true")],
-        );
-        push_with(&mut entries, 
+        push_with(
+            &mut entries,
             "redstone_lamp",
             vec![PropertySchema::bool("lit")],
             &[("lit", "false")],
         );
-        push_with(&mut entries, 
-            "repeater",
+        push_with(
+            &mut entries,
+            "piston",
             vec![
-                PropertySchema::int("delay", 1, 4),
-                PropertySchema::enum_values("facing", &["north", "south", "west", "east"]),
-                PropertySchema::bool("locked"),
-                PropertySchema::bool("powered"),
-            ],
-            &[
-                ("delay", "1"),
-                ("facing", "north"),
-                ("locked", "false"),
-                ("powered", "false"),
-            ],
-        );
-        push_with(&mut entries, 
-            "comparator",
-            vec![
-                PropertySchema::enum_values("facing", &["north", "south", "west", "east"]),
-                PropertySchema::enum_values("mode", &["compare", "subtract"]),
-                PropertySchema::bool("powered"),
-            ],
-            &[
-                ("facing", "north"),
-                ("mode", "compare"),
-                ("powered", "false"),
-            ],
-        );
-        for piston in ["piston", "sticky_piston"] {
-            push_with(&mut entries, 
-                piston,
-                vec![
-                    PropertySchema::bool("extended"),
-                    PropertySchema::enum_values(
-                        "facing",
-                        &["north", "east", "south", "west", "up", "down"],
-                    ),
-                ],
-                &[("extended", "false"), ("facing", "north")],
-            );
-        }
-        push_with(&mut entries, 
-            "observer",
-            vec![
+                PropertySchema::bool("extended"),
                 PropertySchema::enum_values(
                     "facing",
                     &["north", "east", "south", "west", "up", "down"],
                 ),
-                PropertySchema::bool("powered"),
             ],
-            &[("facing", "south"), ("powered", "false")],
+            &[("extended", "false"), ("facing", "north")],
         );
-        for disp in ["dispenser", "dropper"] {
-            push_with(&mut entries, 
-                disp,
-                vec![
-                    PropertySchema::enum_values(
-                        "facing",
-                        &["north", "east", "south", "west", "up", "down"],
-                    ),
-                    PropertySchema::bool("triggered"),
-                ],
-                &[("facing", "north"), ("triggered", "false")],
-            );
-        }
-        push_with(&mut entries, 
-            "hopper",
-            vec![
-                PropertySchema::bool("enabled"),
-                PropertySchema::enum_values("facing", &["down", "north", "south", "west", "east"]),
-            ],
-            &[("enabled", "true"), ("facing", "down")],
-        );
-        push_with(&mut entries, "lever", button_schema(), button_defaults);
-        push_with(&mut entries, "oak_button", button_schema(), button_defaults);
-        push_with(&mut entries, "stone_button", button_schema(), button_defaults);
-        push_with(&mut entries, 
-            "oak_pressure_plate",
-            vec![PropertySchema::bool("powered")],
-            &[("powered", "false")],
-        );
-        push_with(&mut entries, 
-            "stone_pressure_plate",
-            vec![PropertySchema::bool("powered")],
-            &[("powered", "false")],
-        );
-        push_with(&mut entries, 
-            "daylight_detector",
-            vec![
-                PropertySchema::bool("inverted"),
-                PropertySchema::int("power", 0, 15),
-            ],
-            &[("inverted", "false"), ("power", "0")],
-        );
-        push_with(&mut entries, "target", vec![PropertySchema::int("power", 0, 15)], &[("power", "0")]);
-        push_with(&mut entries, 
-            "note_block",
-            vec![
-                PropertySchema::int("note", 0, 24),
-                PropertySchema::bool("powered"),
-            ],
-            &[("note", "0"), ("powered", "false")],
-        );
-        push_with(&mut entries, "tnt", vec![PropertySchema::bool("unstable")], &[("unstable", "false")]);
-        push_with(&mut entries, 
-            "rail",
-            vec![
-                PropertySchema::enum_values(
-                    "shape",
-                    &[
-                        "north_south",
-                        "east_west",
-                        "ascending_east",
-                        "ascending_west",
-                        "ascending_north",
-                        "ascending_south",
-                        "south_east",
-                        "south_west",
-                        "north_west",
-                        "north_east",
-                    ],
-                ),
-                PropertySchema::bool("waterlogged"),
-            ],
-            &[("shape", "north_south"), ("waterlogged", "false")],
-        );
-        push_with(&mut entries, 
-            "powered_rail",
-            vec![
-                PropertySchema::bool("powered"),
-                PropertySchema::enum_values(
-                    "shape",
-                    &[
-                        "north_south",
-                        "east_west",
-                        "ascending_east",
-                        "ascending_west",
-                        "ascending_north",
-                        "ascending_south",
-                    ],
-                ),
-                PropertySchema::bool("waterlogged"),
-            ],
-            &[
-                ("powered", "false"),
-                ("shape", "north_south"),
-                ("waterlogged", "false"),
-            ],
-        );
-        push_plain(&mut entries, "slime_block");
-        push_plain(&mut entries, "honey_block");
 
         Self { entries }
     }

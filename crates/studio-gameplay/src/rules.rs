@@ -540,6 +540,67 @@ impl GameRules {
         }
     }
 
+    /// Translates these Studio [`GameRules`] directly into authentic Minecraft 26.3 / Horizon
+    /// `/gamemode`, `/difficulty`, `/gamerule`, and `/attribute` commands.
+    pub fn to_horizon_commands(&self) -> Vec<String> {
+        let gamemode = if self.fly_allowed && self.instant_break {
+            "creative"
+        } else if !self.can_break && !self.can_place {
+            "adventure"
+        } else {
+            "survival"
+        };
+
+        let difficulty = match self.difficulty.clamp(0, 3) {
+            0 => "peaceful",
+            1 => "easy",
+            2 => "normal",
+            _ => "hard",
+        };
+
+        // Map Studio physical units onto authentic Minecraft 26.3 player base attributes.
+        let vanilla_movement_speed = (0.1 * (self.walk_speed / def_walk_speed())).clamp(0.01, 1.0);
+        let vanilla_gravity = (0.08 * (self.gravity / def_gravity())).clamp(0.0, 1.0);
+        let vanilla_jump_strength =
+            (0.42 * (self.jump_height / def_jump_height()).max(0.0).sqrt()).clamp(0.0, 2.0);
+
+        vec![
+            format!("/gamemode {gamemode} @p"),
+            format!("/difficulty {difficulty}"),
+            format!("/gamerule keep_inventory {}", self.keep_inventory),
+            format!("/gamerule fall_damage {}", self.fall_damage),
+            format!(
+                "/gamerule natural_health_regeneration {}",
+                self.natural_regen
+            ),
+            format!("/gamerule advance_time {}", self.daylight_cycle),
+            format!(
+                "/attribute @p minecraft:max_health base set {:.2}",
+                self.max_health
+            ),
+            format!(
+                "/attribute @p minecraft:movement_speed base set {:.4}",
+                vanilla_movement_speed
+            ),
+            format!(
+                "/attribute @p minecraft:gravity base set {:.4}",
+                vanilla_gravity
+            ),
+            format!(
+                "/attribute @p minecraft:jump_strength base set {:.4}",
+                vanilla_jump_strength
+            ),
+            format!(
+                "/attribute @p minecraft:safe_fall_distance base set {:.2}",
+                self.fall_damage_threshold
+            ),
+            format!(
+                "/attribute @p minecraft:block_interaction_range base set {:.2}",
+                self.reach
+            ),
+        ]
+    }
+
     pub fn to_value(&self) -> serde_json::Value {
         serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
     }

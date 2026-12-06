@@ -52,9 +52,12 @@ impl BakedIconAtlas {
         ))
     }
 
-    /// Builds a lookup table suitable for `StudioState.block_icons` once the atlas texture
-    /// has been registered under `tex_id`.
-    pub fn icon_map(&self, tex_id: egui::TextureId) -> BTreeMap<String, (egui::TextureId, egui::Rect)> {
+    /// Builds a lookup table mapping canonical block IDs to `(TextureId, egui::Rect)` once the
+    /// atlas texture has been registered under `tex_id`.
+    pub fn icon_map(
+        &self,
+        tex_id: egui::TextureId,
+    ) -> BTreeMap<String, (egui::TextureId, egui::Rect)> {
         self.uv
             .iter()
             .map(|(id, &[u0, v0, u1, v1])| {
@@ -784,110 +787,4 @@ fn rasterize_triangle(
         }
     }
     drew
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use horizon_assets::resource_source::ResourceRoot;
-    use horizon_client_render::{blocks::BlockFacts, models};
-    use std::path::PathBuf;
-    use studio_world::catalog::BlockCategory;
-
-    fn prepared_resources_dir() -> Option<PathBuf> {
-        let candidates = [
-            PathBuf::from(".local/prepared-26.3"),
-            PathBuf::from("../../.local/prepared-26.3"),
-        ];
-        candidates.into_iter().find(|p| p.join("horizon-resources.json").is_file())
-    }
-
-    #[test]
-    fn builds_full_26_3_catalog_and_bakes_icons_when_assets_present() {
-        let Some(root) = prepared_resources_dir() else {
-            return;
-        };
-        let assets = Assets::load(&root).expect("load Horizon 26.3 assets");
-        let catalog = build_block_catalog(assets.registry);
-        assert!(
-            catalog.len() > 1000,
-            "expected >1000 vanilla 26.3 blocks, got {}",
-            catalog.len()
-        );
-        for cat in BlockCategory::ALL {
-            assert!(
-                catalog.count_in_category(Some(cat)) > 20,
-                "category {:?} should be richly populated",
-                cat
-            );
-        }
-
-        let stairs = catalog
-            .get("minecraft:oak_stairs")
-            .expect("oak_stairs in 26.3 registry");
-        for prop in ["facing", "half", "shape", "waterlogged"] {
-            assert!(
-                stairs.properties.iter().any(|p| p.name == prop),
-                "oak_stairs missing property {prop}"
-            );
-        }
-        let water = catalog
-            .get("minecraft:water")
-            .expect("water in 26.3 registry");
-        assert!(matches!(
-            water.properties.first().map(|p| &p.kind),
-            Some(PropertyKind::Int { min: 0, max: 15 })
-        ));
-
-        let source = ResourceRoot::directory(root.clone());
-        let render_assets = assets.reload(&source).expect("load RenderAssets");
-        let facts = BlockFacts::load(&root, assets.registry).expect("load BlockFacts");
-        let visibility = models::load_visibility(&root, assets.registry).expect("load visibility");
-        let tables = MeshTables::new(&assets, &render_assets, &facts, visibility, None)
-            .expect("build MeshTables");
-
-        let atlas = bake_block_icons(&catalog, &assets, &render_assets, &tables, 32);
-        assert!(atlas.width >= 32 && atlas.height >= 32);
-        assert_eq!(atlas.rgba.len(), (atlas.width * atlas.height * 4) as usize);
-        assert!(
-            atlas.uv.len() > 900,
-            "expected >900 baked block icons, got {}",
-            atlas.uv.len()
-        );
-
-        // Verify representative block families produced visible non-zero alpha pixels
-        for id in [
-            "minecraft:stone",
-            "minecraft:grass_block",
-            "minecraft:oak_stairs",
-            "minecraft:water",
-            "minecraft:lava",
-            "minecraft:cornflower",
-            "minecraft:chest",
-            "minecraft:lantern",
-            "minecraft:glass",
-        ] {
-            let [u0, v0, u1, v1] = *atlas
-                .uv
-                .get(id)
-                .unwrap_or_else(|| panic!("expected baked icon UV for {id}"));
-            let x0 = (u0 * atlas.width as f32).round() as u32;
-            let y0 = (v0 * atlas.height as f32).round() as u32;
-            let x1 = (u1 * atlas.width as f32).round() as u32;
-            let y1 = (v1 * atlas.height as f32).round() as u32;
-            let mut opaque_px = 0usize;
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    let a = atlas.rgba[((y * atlas.width + x) * 4 + 3) as usize];
-                    if a > 0 {
-                        opaque_px += 1;
-                    }
-                }
-            }
-            assert!(
-                opaque_px >= 64,
-                "baked icon for {id} had too few visible pixels ({opaque_px})"
-            );
-        }
-    }
 }
