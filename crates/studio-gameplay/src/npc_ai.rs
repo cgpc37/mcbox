@@ -31,6 +31,26 @@ fn default_interact_radius() -> f32 {
     3.0
 }
 
+fn default_cutscene_duration() -> f32 {
+    4.0
+}
+
+fn default_transition_duration() -> f32 {
+    2.5
+}
+
+fn default_overlay_duration() -> f32 {
+    3.0
+}
+
+fn default_impulse_radius() -> f32 {
+    6.0
+}
+
+fn default_impulse_strength() -> f32 {
+    12.0
+}
+
 /// Default gizmo wireframe color (RGB) for [`WorldInteraction`] spheres in the 3D Editor viewport.
 pub const DEFAULT_INTERACTION_COLOR_RGB: [u8; 3] = [64, 224, 128];
 
@@ -310,8 +330,90 @@ impl InteractionKind {
     }
 }
 
-/// Interactive point, pickup, NPC talk handle, or spatial trigger volume.
+/// Declarative side-effecting action executed when a [`WorldInteraction`] trigger fires.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum TriggerAction {
+    RunMcCommand {
+        #[serde(default)]
+        command: String,
+    },
+    RunRhai {
+        #[serde(default)]
+        snippet: String,
+    },
+    StartDialogueTree {
+        #[serde(default)]
+        passage_title: String,
+    },
+    PlayCutscene {
+        #[serde(default)]
+        sequence_name: String,
+        #[serde(default = "default_true")]
+        lock_camera: bool,
+        #[serde(default = "default_cutscene_duration")]
+        duration_s: f32,
+    },
+    TransitionPostFx {
+        #[serde(default)]
+        preset: String,
+        #[serde(default = "default_transition_duration")]
+        duration_s: f32,
+    },
+    TransitionTimeOfDay {
+        #[serde(default)]
+        target_ticks: i64,
+        #[serde(default = "default_transition_duration")]
+        duration_s: f32,
+    },
+    ShowOverlayText {
+        #[serde(default)]
+        text: String,
+        #[serde(default = "default_overlay_duration")]
+        duration_s: f32,
+    },
+    TriggerPhysicsImpulse {
+        #[serde(default = "default_impulse_radius")]
+        radius: f32,
+        #[serde(default = "default_impulse_strength")]
+        strength: f32,
+    },
+    PasteSchematic {
+        #[serde(default)]
+        schematic_name: String,
+        #[serde(default)]
+        offset: [i32; 3],
+    },
+    PlayAnimation {
+        #[serde(default)]
+        sequence_name: String,
+    },
+}
+
+impl TriggerAction {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::RunMcCommand { .. } => "MC Command",
+            Self::RunRhai { .. } => "Rhai Script",
+            Self::StartDialogueTree { .. } => "Start Dialogue Tree",
+            Self::PlayCutscene {
+                lock_camera: true, ..
+            } => "Cutscene (Locked Cam)",
+            Self::PlayCutscene {
+                lock_camera: false, ..
+            } => "Cutscene (Free Cam)",
+            Self::TransitionPostFx { .. } => "PostFX Transition",
+            Self::TransitionTimeOfDay { .. } => "Time of Day Transition",
+            Self::ShowOverlayText { .. } => "Show Overlay Text",
+            Self::TriggerPhysicsImpulse { .. } => "Physics Impulse",
+            Self::PasteSchematic { .. } => "Paste Schematic",
+            Self::PlayAnimation { .. } => "Play Animation",
+        }
+    }
+}
+
+/// Interactive point, pickup, NPC talk handle, or spatial trigger volume.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorldInteraction {
     pub id: String,
     pub label: String,
@@ -321,6 +423,10 @@ pub struct WorldInteraction {
     pub position: Vec3,
     #[serde(default = "default_interact_radius")]
     pub radius: f32,
+    /// Optional rectangular AABB volume extents `(width_x, height_y, depth_z)` centered at `position`.
+    /// When `Some`, `contains_point` and trigger polling test the box volume instead of a sphere `radius`.
+    #[serde(default)]
+    pub box_size: Option<Vec3>,
     #[serde(default)]
     pub event_name: String,
     #[serde(default)]
@@ -337,6 +443,38 @@ pub struct WorldInteraction {
     /// Custom gizmo wireframe RGB color in the 3D Editor viewport (default `[64, 224, 128]`).
     #[serde(default = "default_interaction_color_rgb")]
     pub color_rgb: [u8; 3],
+    /// When `true` (default), this trigger's wireframe/gizmo is hidden during live Play mode.
+    #[serde(default = "default_true")]
+    pub invisible_in_play: bool,
+    /// When `true` and `!one_shot`, re-arms after the player exits `radius + 1.5` blocks.
+    #[serde(default)]
+    pub repeatable: bool,
+    /// Transient edge-detection state preventing repeated firing every frame while standing inside.
+    #[serde(skip)]
+    pub inside_last_frame: bool,
+    /// Ordered list of declarative actions dispatched when this trigger activates.
+    #[serde(default)]
+    pub actions: Vec<TriggerAction>,
+}
+
+impl PartialEq for WorldInteraction {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.label == other.label
+            && self.kind == other.kind
+            && self.position == other.position
+            && self.radius == other.radius
+            && self.box_size == other.box_size
+            && self.event_name == other.event_name
+            && self.one_shot == other.one_shot
+            && self.triggered == other.triggered
+            && self.mc_command == other.mc_command
+            && self.rhai_snippet == other.rhai_snippet
+            && self.color_rgb == other.color_rgb
+            && self.invisible_in_play == other.invisible_in_play
+            && self.repeatable == other.repeatable
+            && self.actions == other.actions
+    }
 }
 
 impl Default for WorldInteraction {
@@ -347,23 +485,40 @@ impl Default for WorldInteraction {
             kind: InteractionKind::default(),
             position: Vec3::ZERO,
             radius: default_interact_radius(),
+            box_size: None,
             event_name: String::new(),
             one_shot: false,
             triggered: false,
             mc_command: String::new(),
             rhai_snippet: String::new(),
             color_rgb: default_interaction_color_rgb(),
+            invisible_in_play: true,
+            repeatable: false,
+            inside_last_frame: false,
+            actions: Vec::new(),
         }
     }
 }
 
 impl WorldInteraction {
-    /// Returns true if `player_pos` lies inside this interaction's spherical radius and it can still trigger.
+    /// Returns `true` if `pos` lies inside this interaction's AABB volume (`box_size`, when `Some`)
+    /// or its spherical `radius` (when `box_size` is `None`).
+    pub fn contains_point(&self, pos: Vec3) -> bool {
+        if let Some(size) = self.box_size {
+            let half = size.max(Vec3::splat(0.25)) * 0.5;
+            let delta = (pos - self.position).abs();
+            delta.x <= half.x && delta.y <= half.y && delta.z <= half.z
+        } else {
+            self.position.distance(pos) <= self.radius.max(0.25)
+        }
+    }
+
+    /// Returns true if `player_pos` lies inside this interaction's volume and it can still trigger.
     pub fn is_in_range(&self, player_pos: Vec3) -> bool {
         if self.one_shot && self.triggered {
             return false;
         }
-        self.position.distance(player_pos) <= self.radius.max(0.25)
+        self.contains_point(player_pos)
     }
 
     /// Returns `true` when this interaction defines a non-empty Minecraft command to execute.
@@ -374,6 +529,11 @@ impl WorldInteraction {
     /// Returns `true` when this interaction defines a non-empty inline Rhai snippet to execute.
     pub fn has_rhai_snippet(&self) -> bool {
         !self.rhai_snippet.trim().is_empty()
+    }
+
+    /// Returns `true` when this interaction carries one or more [`TriggerAction`] entries.
+    pub fn has_actions(&self) -> bool {
+        !self.actions.is_empty()
     }
 }
 
@@ -414,15 +574,53 @@ impl NpcWorldState {
     }
 
     /// Evaluates all auto-trigger interactions (`ZoneTrigger` and `CommandTrigger { auto_trigger: true }`)
-    /// and returns every trigger entered by `player_pos`, marking `one_shot` triggers as consumed.
+    /// and returns every trigger freshly entered by `player_pos`.
+    ///
+    /// - `one_shot` triggers fire once and remain consumed until [`Self::reset_triggers`].
+    /// - `repeatable` (non-`one_shot`) triggers are enter-edge-triggered (no per-frame spam while
+    ///   standing inside) and automatically re-arm once the player moves beyond `radius + 1.5`.
     pub fn poll_zone_triggers(&mut self, player_pos: Vec3) -> Vec<WorldInteraction> {
         let mut fired = Vec::new();
         for inter in &mut self.interactions {
-            if inter.kind.is_auto_trigger() && inter.is_in_range(player_pos) {
-                if inter.one_shot {
+            if !inter.kind.is_auto_trigger() {
+                continue;
+            }
+            let inside = inter.contains_point(player_pos);
+            let outside_hysteresis = if let Some(size) = inter.box_size {
+                let half = size.max(Vec3::splat(0.25)) * 0.5 + Vec3::splat(1.5);
+                let delta = (player_pos - inter.position).abs();
+                delta.x > half.x || delta.y > half.y || delta.z > half.z
+            } else {
+                inter.position.distance(player_pos) > inter.radius.max(0.25) + 1.5
+            };
+
+            if inter.one_shot {
+                if inside && !inter.triggered {
                     inter.triggered = true;
+                    inter.inside_last_frame = true;
+                    fired.push(inter.clone());
+                } else if outside_hysteresis {
+                    inter.inside_last_frame = false;
                 }
-                fired.push(inter.clone());
+            } else if inter.repeatable {
+                if inside {
+                    if !inter.inside_last_frame {
+                        inter.inside_last_frame = true;
+                        inter.triggered = true;
+                        fired.push(inter.clone());
+                    }
+                } else if outside_hysteresis {
+                    inter.inside_last_frame = false;
+                    inter.triggered = false;
+                }
+            } else if inside {
+                if !inter.inside_last_frame {
+                    inter.inside_last_frame = true;
+                    inter.triggered = true;
+                    fired.push(inter.clone());
+                }
+            } else if outside_hysteresis {
+                inter.inside_last_frame = false;
             }
         }
         fired
@@ -446,10 +644,11 @@ impl NpcWorldState {
         }
     }
 
-    /// Resets `triggered = false` on all interactions (useful when restarting play mode).
+    /// Resets `triggered = false` and edge-detection state on all interactions (useful when restarting play mode).
     pub fn reset_triggers(&mut self) {
         for inter in &mut self.interactions {
             inter.triggered = false;
+            inter.inside_last_frame = false;
         }
     }
 
@@ -461,5 +660,213 @@ impl NpcWorldState {
     /// Deserializes from `Sequence.extensions["npc_world"]`.
     pub fn from_value(value: &serde_json::Value) -> Result<Self, serde_json::Error> {
         serde_json::from_value(value.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeatable_zone_trigger_edge_fires_and_rearms_with_hysteresis() {
+        let mut world = NpcWorldState {
+            agents: Vec::new(),
+            interactions: vec![
+                WorldInteraction {
+                    id: "repeatable_noir_gate".into(),
+                    label: "Noir Mood Gate".into(),
+                    kind: InteractionKind::ZoneTrigger,
+                    position: Vec3::new(0.0, 64.0, 0.0),
+                    radius: 2.0,
+                    event_name: "noir_gate".into(),
+                    one_shot: false,
+                    repeatable: true,
+                    invisible_in_play: true,
+                    actions: vec![
+                        TriggerAction::TransitionPostFx {
+                            preset: "noir".into(),
+                            duration_s: 1.5,
+                        },
+                        TriggerAction::TransitionTimeOfDay {
+                            target_ticks: 18000,
+                            duration_s: 3.5,
+                        },
+                    ],
+                    ..WorldInteraction::default()
+                },
+                WorldInteraction {
+                    id: "oneshot_cutscene".into(),
+                    label: "Cave Reveal".into(),
+                    kind: InteractionKind::ZoneTrigger,
+                    position: Vec3::new(0.0, 64.0, 0.0),
+                    radius: 2.0,
+                    event_name: "cave_reveal".into(),
+                    one_shot: true,
+                    repeatable: false,
+                    actions: vec![TriggerAction::PlayCutscene {
+                        sequence_name: "Cave_Intro".into(),
+                        lock_camera: true,
+                        duration_s: 4.0,
+                    }],
+                    ..WorldInteraction::default()
+                },
+            ],
+        };
+
+        // 1. Entering fires both triggers once
+        let first = world.poll_zone_triggers(Vec3::new(0.5, 64.0, 0.0));
+        assert_eq!(first.len(), 2);
+        assert!(world.interactions[0].inside_last_frame);
+        assert!(world.interactions[1].triggered);
+
+        // 2. Staying inside must NOT spam either trigger
+        assert!(world.poll_zone_triggers(Vec3::new(0.6, 64.0, 0.0)).is_empty());
+        assert!(world.poll_zone_triggers(Vec3::new(1.5, 64.0, 0.0)).is_empty());
+
+        // 3. Stepping slightly outside radius (within hysteresis radius + 1.5 = 3.5) does NOT re-arm
+        assert!(world.poll_zone_triggers(Vec3::new(3.0, 64.0, 0.0)).is_empty());
+        assert!(world.interactions[0].inside_last_frame);
+        assert!(world.poll_zone_triggers(Vec3::new(1.0, 64.0, 0.0)).is_empty());
+
+        // 4. Exiting beyond radius + 1.5 (> 3.5) re-arms ONLY the repeatable trigger
+        assert!(world.poll_zone_triggers(Vec3::new(4.0, 64.0, 0.0)).is_empty());
+        assert!(!world.interactions[0].inside_last_frame);
+        assert!(!world.interactions[0].triggered);
+        assert!(world.interactions[1].triggered);
+
+        // 5. Re-entering fires ONLY the repeatable trigger again
+        let second = world.poll_zone_triggers(Vec3::new(0.2, 64.0, 0.0));
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].id, "repeatable_noir_gate");
+        assert!(world.poll_zone_triggers(Vec3::new(0.2, 64.0, 0.0)).is_empty());
+
+        // 6. reset_triggers re-arms both
+        world.reset_triggers();
+        let after_reset = world.poll_zone_triggers(Vec3::new(0.2, 64.0, 0.0));
+        assert_eq!(after_reset.len(), 2);
+    }
+
+    #[test]
+    fn trigger_actions_serde_roundtrip_and_legacy_backwards_compat() {
+        let all_actions = vec![
+            TriggerAction::RunMcCommand {
+                command: "/time set night".into(),
+            },
+            TriggerAction::RunRhai {
+                snippet: "log(\"entered\");".into(),
+            },
+            TriggerAction::StartDialogueTree {
+                passage_title: "Ridge Arrival".into(),
+            },
+            TriggerAction::PlayCutscene {
+                sequence_name: "Intro_Locked".into(),
+                lock_camera: true,
+                duration_s: 4.5,
+            },
+            TriggerAction::TransitionPostFx {
+                preset: "noir".into(),
+                duration_s: 1.8,
+            },
+            TriggerAction::TransitionTimeOfDay {
+                target_ticks: 18000,
+                duration_s: 3.5,
+            },
+            TriggerAction::ShowOverlayText {
+                text: "Midnight approaches".into(),
+                duration_s: 2.5,
+            },
+            TriggerAction::TriggerPhysicsImpulse {
+                radius: 8.0,
+                strength: 18.0,
+            },
+            TriggerAction::PasteSchematic {
+                schematic_name: "Stone Archway".into(),
+                offset: [0, 0, -4],
+            },
+            TriggerAction::PlayAnimation {
+                sequence_name: "Hero_Wave".into(),
+            },
+        ];
+
+        for act in &all_actions {
+            assert!(!act.label().is_empty());
+        }
+
+        let interaction = WorldInteraction {
+            id: "full_zone".into(),
+            label: "Full Action Zone".into(),
+            kind: InteractionKind::ZoneTrigger,
+            position: Vec3::new(4.0, 64.0, -3.0),
+            radius: 3.0,
+            event_name: "full_zone".into(),
+            one_shot: false,
+            repeatable: true,
+            invisible_in_play: true,
+            actions: all_actions,
+            ..WorldInteraction::default()
+        };
+        assert!(interaction.has_actions());
+
+        let state = NpcWorldState {
+            agents: Vec::new(),
+            interactions: vec![interaction],
+        };
+        let val = state.to_value();
+        let back = NpcWorldState::from_value(&val).expect("roundtrip NpcWorldState");
+        assert_eq!(back, state);
+
+        // Legacy JSON missing new fields deserializes cleanly with expected defaults
+        let legacy = serde_json::json!({
+            "agents": [],
+            "interactions": [{
+                "id": "legacy_zone",
+                "label": "Old Zone",
+                "kind": { "type": "ZoneTrigger" },
+                "position": [0.0, 64.0, 0.0],
+                "radius": 2.5,
+                "event_name": "old",
+                "one_shot": true,
+                "triggered": false
+            }]
+        });
+        let loaded = NpcWorldState::from_value(&legacy).expect("legacy json loads");
+        let z = &loaded.interactions[0];
+        assert!(z.invisible_in_play);
+        assert!(!z.repeatable);
+        assert!(!z.inside_last_frame);
+        assert!(z.box_size.is_none());
+        assert!(z.actions.is_empty());
+    }
+
+    #[test]
+    fn box_volume_contains_point_and_triggers_cleanly() {
+        let mut world = NpcWorldState {
+            agents: Vec::new(),
+            interactions: vec![WorldInteraction {
+                id: "bridge_box".into(),
+                label: "Bridge Trigger Box".into(),
+                kind: InteractionKind::ZoneTrigger,
+                position: Vec3::new(10.0, 65.0, 0.0),
+                radius: 1.0,
+                box_size: Some(Vec3::new(6.0, 4.0, 2.0)),
+                repeatable: true,
+                ..WorldInteraction::default()
+            }],
+        };
+
+        // Inside box along X (+2.5 <= 3.0), outside sphere radius (1.0)
+        assert!(world.interactions[0].contains_point(Vec3::new(12.5, 65.0, 0.5)));
+        // Outside box along Z (1.2 > 1.0)
+        assert!(!world.interactions[0].contains_point(Vec3::new(10.0, 65.0, 1.2)));
+
+        let fired = world.poll_zone_triggers(Vec3::new(12.5, 65.0, 0.5));
+        assert_eq!(fired.len(), 1);
+        // Staying inside doesn't spam
+        assert!(world.poll_zone_triggers(Vec3::new(10.0, 65.0, 0.0)).is_empty());
+        // Exiting beyond box half-extent + 1.5 (Z > 2.5) re-arms
+        assert!(world.poll_zone_triggers(Vec3::new(10.0, 65.0, 3.0)).is_empty());
+        assert!(!world.interactions[0].inside_last_frame);
+        // Re-entering fires again
+        assert_eq!(world.poll_zone_triggers(Vec3::new(7.5, 66.5, -0.5)).len(), 1);
     }
 }

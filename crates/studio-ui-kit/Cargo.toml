@@ -1,0 +1,12 @@
+[package]
+name = "studio-ui-kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared Godot/UE5-grade dark neutral design tokens, responsive property widgets, and zero-tofu vector icons for MC Rust Studio"
+
+[dependencies]
+egui.workspace = true
+
+[lints]
+workspace = true

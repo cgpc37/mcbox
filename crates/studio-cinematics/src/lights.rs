@@ -17,10 +17,7 @@ pub enum LightKind {
         outer_angle_deg: f32,
     },
     /// Rectangular softbox area light.
-    Area {
-        size: [f32; 2],
-        direction: Vec3,
-    },
+    Area { size: [f32; 2], direction: Vec3 },
     /// Directional sun/moon override controlled by azimuth and elevation angles.
     SunOverride {
         azimuth_deg: f32,

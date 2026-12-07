@@ -10,3 +10,4 @@ egui.workspace = true
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+studio-ui-kit = { path = "../studio-ui-kit" }

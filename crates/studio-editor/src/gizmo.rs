@@ -1,6 +1,6 @@
 //! Interactive 3D Viewport Picking (OBB raycast) and Blender/Godot-style Transform Gizmos
-//! (Translate arrows & Rotate rings) rendered directly over any Perspective or Orthographic
-//! 3D Viewport pane via `egui::Painter`.
+//! (Translate arrows, Rotate rings & Scale handles) rendered directly over any Perspective
+//! or Orthographic 3D Viewport pane via `egui::Painter`.
 
 use crate::ui::{
     Selection, StudioCommand, StudioState, ViewportCameraBinding, ViewportId,
@@ -10,12 +10,56 @@ use glam::{Mat4, Quat, Vec3, Vec4};
 use std::collections::BTreeMap;
 use studio_cinematics::LightKind;
 use studio_gameplay::InteractionKind;
+use studio_rigging::{CustomBone, CustomModel};
 use studio_timeline::BoneId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GizmoMode {
     Translate,
     Rotate,
+    Scale,
+}
+
+impl GizmoMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Translate => "Move",
+            Self::Rotate => "Rotate",
+            Self::Scale => "Scale",
+        }
+    }
+}
+
+/// Reference coordinate space for 3D gizmo axes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GizmoSpace {
+    #[default]
+    World,
+    Local,
+}
+
+impl GizmoSpace {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::World => "World",
+            Self::Local => "Local",
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::World => Self::Local,
+            Self::Local => Self::World,
+        }
+    }
+}
+
+/// Lifecycle events emitted by [`GizmoInteraction`] at drag boundaries so undo history
+/// can capture clean before/after transactions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GizmoDragEvent {
+    Began(String),
+    Committed(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,12 +145,62 @@ impl SnapStep {
 pub struct GizmoInteraction {
     pub hovered_axis: Option<GizmoAxis>,
     pub dragging: Option<ActiveDrag>,
+    pub space: GizmoSpace,
+    pub surface_snap_enabled: bool,
+    /// Optional Blender-style active axis constraint (`X` / `Y` / `Z`).
+    pub axis_lock: Option<GizmoAxis>,
+    drag_events: Vec<GizmoDragEvent>,
+}
+
+impl GizmoInteraction {
+    /// Toggles a Blender-style axis constraint (`X` / `Y` / `Z`). Pressing the same axis again clears it.
+    pub fn toggle_axis_lock(&mut self, axis: GizmoAxis) {
+        if self.axis_lock == Some(axis) {
+            self.axis_lock = None;
+        } else {
+            self.axis_lock = Some(axis);
+            if let Some(drag) = &mut self.dragging {
+                drag.axis = axis;
+                drag.axis_world = axis.vec();
+            }
+        }
+    }
+
+    /// Clears any active axis constraint.
+    pub fn clear_axis_lock(&mut self) {
+        self.axis_lock = None;
+    }
+
+    /// Drains and returns all pending [`GizmoDragEvent`]s emitted since the last call.
+    pub fn take_drag_events(&mut self) -> Vec<GizmoDragEvent> {
+        std::mem::take(&mut self.drag_events)
+    }
+
+    /// Starts an active gizmo drag and records [`GizmoDragEvent::Began`].
+    pub fn begin_drag(&mut self, drag: ActiveDrag) {
+        if let Some(prev) = self.dragging.take() {
+            self.drag_events.push(GizmoDragEvent::Committed(prev.label));
+        }
+        self.drag_events
+            .push(GizmoDragEvent::Began(drag.label.clone()));
+        self.dragging = Some(drag);
+    }
+
+    /// Completes the active gizmo drag (if any) and records [`GizmoDragEvent::Committed`].
+    pub fn finish_drag(&mut self) -> Option<ActiveDrag> {
+        let finished = self.dragging.take()?;
+        self.axis_lock = None;
+        self.drag_events
+            .push(GizmoDragEvent::Committed(finished.label.clone()));
+        Some(finished)
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct ActiveDrag {
     pub viewport_id: ViewportId,
     pub axis: GizmoAxis,
+    pub axis_world: Vec3,
     pub mode: GizmoMode,
     pub origin_world: Vec3,
     pub start_mouse: Pos2,
@@ -114,6 +208,20 @@ pub struct ActiveDrag {
     pub start_axis_t: f32,
     pub start_angle_rad: f32,
     pub last_delta_display: String,
+    pub label: String,
+}
+
+/// Snaps `pos` onto a raycast surface `hit`, offsetting along `normal` (or `+Y` if omitted)
+/// by `half_height`. Returns `pos` unchanged when `hit` is `None`.
+pub fn surface_snap(pos: Vec3, hit: Option<Vec3>, normal: Option<Vec3>, half_height: f32) -> Vec3 {
+    let Some(hit_pos) = hit else {
+        return pos;
+    };
+    let dir = normal
+        .map(Vec3::normalize_or_zero)
+        .filter(|n| n.length_squared() > 1e-6)
+        .unwrap_or(Vec3::Y);
+    hit_pos + dir * half_height.max(0.0)
 }
 
 /// Projects a 3D world point to 2D viewport pixel coordinates (returns `None` if behind camera).
@@ -289,7 +397,7 @@ pub fn draw_and_interact_gizmos_ex(
     let ik_handles = draw_scene_handles(state, &painter, view_proj, rect, t);
 
     // 2. Determine active gizmo pivot & supported mode for current Selection
-    let Some((pivot_world, allowed_mode, current_value)) =
+    let Some((pivot_world, allowed_modes, current_value)) =
         active_gizmo_target(state, t, is_director)
     else {
         if allow_click_pick {
@@ -298,11 +406,10 @@ pub fn draw_and_interact_gizmos_ex(
         return false;
     };
 
-    let effective_mode = match allowed_mode {
-        AllowedMode::TranslateOnly => GizmoMode::Translate,
-        AllowedMode::RotateOnly => GizmoMode::Rotate,
-        AllowedMode::Both => state.gizmo_mode,
-    };
+    let effective_mode = allowed_modes.resolve(state.gizmo_mode);
+    let local_rot = selection_local_rotation(state, t);
+    let gizmo_space = state.gizmo.space;
+    let axis_lock = state.gizmo.axis_lock;
 
     let gizmo_world_len = if camera_binding.is_ortho() {
         (ortho_half_height * 0.24).max(0.6)
@@ -310,7 +417,21 @@ pub fn draw_and_interact_gizmos_ex(
         (pivot_world - eye_pos).length().max(0.8) * 0.16
     };
 
-    // 3. Draw Translate arrows or Rotate rings & perform hit-testing
+    // Draw subtle Blender-style full axis guide line when an axis constraint (`X` / `Y` / `Z`) is active
+    if let Some(locked) = axis_lock {
+        let dir = axis_world_dir(locked, gizmo_space, local_rot);
+        let span = gizmo_world_len * 18.0;
+        if let (Some(a), Some(b)) = (
+            project_world_to_screen(view_proj, rect, pivot_world - dir * span),
+            project_world_to_screen(view_proj, rect, pivot_world + dir * span),
+        ) {
+            let c = locked.color(false);
+            let guide_col = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 155);
+            painter.line_segment([a, b], Stroke::new(1.5, guide_col));
+        }
+    }
+
+    // 3. Draw Translate arrows, Rotate rings, or Scale handles & perform hit-testing
     let mouse_pos = if response.hovered()
         || state
             .gizmo
@@ -334,7 +455,8 @@ pub fn draw_and_interact_gizmos_ex(
             GizmoMode::Translate => {
                 let mut best_dist = 13.0f32;
                 for axis in GizmoAxis::ALL {
-                    let tip_world = pivot_world + axis.vec() * gizmo_world_len;
+                    let axis_dir = axis_world_dir(axis, gizmo_space, local_rot);
+                    let tip_world = pivot_world + axis_dir * gizmo_world_len;
                     if let Some(tip_screen) = project_world_to_screen(view_proj, rect, tip_world) {
                         // Skip degenerate axes pointing straight out of an ortho view plane
                         if pivot_screen.distance(tip_screen) < 4.0 {
@@ -348,8 +470,16 @@ pub fn draw_and_interact_gizmos_ex(
                             }
                         }
                         let active = drag_in_this_vp.is_some_and(|d| d.axis == axis)
-                            || (drag_in_this_vp.is_none() && hovered_axis == Some(axis));
-                        let col = axis.color(active);
+                            || axis_lock == Some(axis)
+                            || (drag_in_this_vp.is_none()
+                                && axis_lock.is_none()
+                                && hovered_axis == Some(axis));
+                        let dimmed = axis_lock.is_some_and(|l| l != axis);
+                        let col = if dimmed {
+                            axis.color(false).gamma_multiply(0.35)
+                        } else {
+                            axis.color(active)
+                        };
                         let stroke_w = if active { 3.5 } else { 2.5 };
                         painter.line_segment([pivot_screen, tip_screen], Stroke::new(stroke_w, col));
 
@@ -387,10 +517,17 @@ pub fn draw_and_interact_gizmos_ex(
                 ];
 
                 for (axis, pts) in &mut rings {
-                    let (u_vec, v_vec) = match axis {
+                    let (u_base, v_base) = match axis {
                         GizmoAxis::X => (Vec3::Y, Vec3::Z),
                         GizmoAxis::Y => (Vec3::X, Vec3::Z),
                         GizmoAxis::Z => (Vec3::X, Vec3::Y),
+                    };
+                    let (u_vec, v_vec) = match gizmo_space {
+                        GizmoSpace::World => (u_base, v_base),
+                        GizmoSpace::Local => (
+                            (local_rot * u_base).normalize_or_zero(),
+                            (local_rot * v_base).normalize_or_zero(),
+                        ),
                     };
                     for i in 0..=segments {
                         let a = (i as f32 / segments as f32) * std::f32::consts::TAU;
@@ -415,12 +552,79 @@ pub fn draw_and_interact_gizmos_ex(
                         continue;
                     }
                     let active = drag_in_this_vp.is_some_and(|d| d.axis == axis)
-                        || (drag_in_this_vp.is_none() && hovered_axis == Some(axis));
-                    let col = axis.color(active);
+                        || axis_lock == Some(axis)
+                        || (drag_in_this_vp.is_none()
+                            && axis_lock.is_none()
+                            && hovered_axis == Some(axis));
+                    let dimmed = axis_lock.is_some_and(|l| l != axis);
+                    let col = if dimmed {
+                        axis.color(false).gamma_multiply(0.35)
+                    } else {
+                        axis.color(active)
+                    };
                     let stroke_w = if active { 3.2 } else { 2.0 };
                     painter.add(egui::Shape::line(pts, Stroke::new(stroke_w, col)));
                 }
                 painter.circle_filled(pivot_screen, 3.5, Color32::WHITE);
+            }
+            GizmoMode::Scale => {
+                let mut best_dist = 13.0f32;
+                for axis in GizmoAxis::ALL {
+                    let axis_dir = axis_world_dir(axis, gizmo_space, local_rot);
+                    let tip_world = pivot_world + axis_dir * gizmo_world_len;
+                    if let Some(tip_screen) = project_world_to_screen(view_proj, rect, tip_world) {
+                        if pivot_screen.distance(tip_screen) < 4.0 {
+                            continue;
+                        }
+                        if let Some(mp) = mouse_pos {
+                            let d = dist_point_to_segment(mp, pivot_screen, tip_screen);
+                            if d < best_dist {
+                                best_dist = d;
+                                hovered_axis = Some(axis);
+                            }
+                        }
+                        let active = drag_in_this_vp.is_some_and(|d| d.axis == axis)
+                            || axis_lock == Some(axis)
+                            || (drag_in_this_vp.is_none()
+                                && axis_lock.is_none()
+                                && hovered_axis == Some(axis));
+                        let dimmed = axis_lock.is_some_and(|l| l != axis);
+                        let col = if dimmed {
+                            axis.color(false).gamma_multiply(0.35)
+                        } else {
+                            axis.color(active)
+                        };
+                        let stroke_w = if active { 3.5 } else { 2.5 };
+                        painter.line_segment([pivot_screen, tip_screen], Stroke::new(stroke_w, col));
+
+                        let box_size = if active { 10.5 } else { 8.5 };
+                        let handle_rect =
+                            Rect::from_center_size(tip_screen, Vec2::splat(box_size));
+                        painter.rect_filled(handle_rect, 1.5, col);
+                        painter.rect_stroke(
+                            handle_rect,
+                            1.5,
+                            Stroke::new(1.0, Color32::BLACK),
+                            egui::StrokeKind::Outside,
+                        );
+                        let dir = (tip_screen - pivot_screen).normalized();
+                        painter.text(
+                            tip_screen + dir * 11.0,
+                            egui::Align2::CENTER_CENTER,
+                            axis.label(),
+                            egui::FontId::monospace(11.0),
+                            col,
+                        );
+                    }
+                }
+                let center_rect = Rect::from_center_size(pivot_screen, Vec2::splat(7.0));
+                painter.rect_filled(center_rect, 1.0, Color32::WHITE);
+                painter.rect_stroke(
+                    center_rect,
+                    1.0,
+                    Stroke::new(1.0, Color32::BLACK),
+                    egui::StrokeKind::Outside,
+                );
             }
         }
     }
@@ -433,18 +637,23 @@ pub fn draw_and_interact_gizmos_ex(
     let primary_pressed = ui.input(|i| i.pointer.primary_pressed());
     let primary_down = ui.input(|i| i.pointer.primary_down());
 
+    let start_axis = axis_lock.or(hovered_axis);
     if primary_pressed
         && response.hovered()
-        && let Some(axis) = hovered_axis
+        && let Some(axis) = start_axis
+        && (hovered_axis.is_some() || axis_lock.is_some())
         && let Some(mp) = mouse_pos
     {
+        let axis_world = axis_world_dir(axis, gizmo_space, local_rot);
         let (ro, rd) = screen_to_world_ray(view_proj, rect, mp);
-        let start_axis_t = closest_point_on_axis(pivot_world, axis.vec(), ro, rd).unwrap_or(0.0);
+        let start_axis_t = closest_point_on_axis(pivot_world, axis_world, ro, rd).unwrap_or(0.0);
         let pivot_sp = project_world_to_screen(view_proj, rect, pivot_world).unwrap_or(mp);
         let start_angle_rad = (mp.y - pivot_sp.y).atan2(mp.x - pivot_sp.x);
-        state.gizmo.dragging = Some(ActiveDrag {
+        let drag_label = gizmo_drag_label(state, effective_mode);
+        state.gizmo.begin_drag(ActiveDrag {
             viewport_id: vp_id,
             axis,
+            axis_world,
             mode: effective_mode,
             origin_world: pivot_world,
             start_mouse: mp,
@@ -452,13 +661,14 @@ pub fn draw_and_interact_gizmos_ex(
             start_axis_t,
             start_angle_rad,
             last_delta_display: String::new(),
+            label: drag_label,
         });
         state.sequence.playing = false;
         return true;
     }
 
     if !primary_down && state.gizmo.dragging.is_some() {
-        state.gizmo.dragging = None;
+        state.gizmo.finish_drag();
     }
 
     if let Some(mut drag) = state
@@ -472,13 +682,30 @@ pub fn draw_and_interact_gizmos_ex(
                 GizmoMode::Translate => {
                     let (ro, rd) = screen_to_world_ray(view_proj, rect, mp);
                     if let Some(cur_t) =
-                        closest_point_on_axis(drag.origin_world, drag.axis.vec(), ro, rd)
+                        closest_point_on_axis(drag.origin_world, drag.axis_world, ro, rd)
                     {
                         let raw_delta = cur_t - drag.start_axis_t;
                         let delta = state.snap_step.snap_val(raw_delta);
-                        let new_pos = drag.start_value + drag.axis.vec() * delta;
+                        let mut new_pos = drag.start_value + drag.axis_world * delta;
+                        let mut snapped_surface = false;
+                        if state.gizmo.surface_snap_enabled && state.last_raycast_world_pos.is_some()
+                        {
+                            let normal = state
+                                .voxel
+                                .hovered
+                                .map(|h| h.normal.as_vec3())
+                                .or(Some(Vec3::Y));
+                            let hh = selection_half_height(state.selection);
+                            new_pos =
+                                surface_snap(new_pos, state.last_raycast_world_pos, normal, hh);
+                            snapped_surface = true;
+                        }
                         apply_gizmo_value(state, t, GizmoMode::Translate, new_pos);
-                        drag.last_delta_display = format!("{}: {:+.2} blk", drag.axis.label(), delta);
+                        drag.last_delta_display = if snapped_surface {
+                            format!("{}: {:+.2} blk [Snap]", drag.axis.label(), delta)
+                        } else {
+                            format!("{}: {:+.2} blk", drag.axis.label(), delta)
+                        };
                     }
                 }
                 GizmoMode::Rotate => {
@@ -496,11 +723,25 @@ pub fn draw_and_interact_gizmos_ex(
                         state.selection,
                         drag.start_value,
                         drag.axis,
+                        drag.axis_world,
                         delta_deg,
                     );
                     apply_gizmo_value(state, t, GizmoMode::Rotate, new_rot);
                     drag.last_delta_display =
                         format!("Rot {}: {:+.1}°", drag.axis.label(), delta_deg);
+                }
+                GizmoMode::Scale => {
+                    let (ro, rd) = screen_to_world_ray(view_proj, rect, mp);
+                    if let Some(cur_t) =
+                        closest_point_on_axis(drag.origin_world, drag.axis_world, ro, rd)
+                    {
+                        let raw_delta = cur_t - drag.start_axis_t;
+                        let delta = state.snap_step.snap_val(raw_delta);
+                        let new_scale = drag.start_value + drag.axis.vec() * delta;
+                        apply_gizmo_value(state, t, GizmoMode::Scale, new_scale);
+                        drag.last_delta_display =
+                            format!("Scale {}: {:+.2}", drag.axis.label(), delta);
+                    }
                 }
             }
             painter.text(
@@ -684,30 +925,59 @@ fn draw_scene_handles(
         painter.circle_filled(sp, 2.8, base_col);
 
         if is_sel {
-            // Draw wireframe horizontal radius circle in world space
-            let segs = 32usize;
-            let mut ring_pts = Vec::with_capacity(segs + 1);
-            let rad = inter.radius.max(0.25);
-            for i in 0..=segs {
-                let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
-                let wp = inter.position + Vec3::new(a.cos() * rad, 0.0, a.sin() * rad);
-                if let Some(p2) = project_world_to_screen(view_proj, rect, wp) {
-                    ring_pts.push(p2);
+            let wire_col = Color32::from_rgba_unmultiplied(
+                base_col.r(),
+                base_col.g(),
+                base_col.b(),
+                195,
+            );
+            if let Some(box_sz) = inter.box_size {
+                let h = box_sz.max(Vec3::splat(0.5)) * 0.5;
+                let corners = [
+                    inter.position + Vec3::new(-h.x, -h.y, -h.z),
+                    inter.position + Vec3::new(h.x, -h.y, -h.z),
+                    inter.position + Vec3::new(h.x, -h.y, h.z),
+                    inter.position + Vec3::new(-h.x, -h.y, h.z),
+                    inter.position + Vec3::new(-h.x, h.y, -h.z),
+                    inter.position + Vec3::new(h.x, h.y, -h.z),
+                    inter.position + Vec3::new(h.x, h.y, h.z),
+                    inter.position + Vec3::new(-h.x, h.y, h.z),
+                ];
+                let proj: [Option<Pos2>; 8] =
+                    corners.map(|c| project_world_to_screen(view_proj, rect, c));
+                for &(a, b) in &[
+                    (0, 1),
+                    (1, 2),
+                    (2, 3),
+                    (3, 0),
+                    (4, 5),
+                    (5, 6),
+                    (6, 7),
+                    (7, 4),
+                    (0, 4),
+                    (1, 5),
+                    (2, 6),
+                    (3, 7),
+                ] {
+                    if let (Some(pa), Some(pb)) = (proj[a], proj[b]) {
+                        painter.line_segment([pa, pb], Stroke::new(1.5, wire_col));
+                    }
                 }
-            }
-            if ring_pts.len() >= 2 {
-                painter.add(egui::Shape::line(
-                    ring_pts,
-                    Stroke::new(
-                        1.5,
-                        Color32::from_rgba_unmultiplied(
-                            base_col.r(),
-                            base_col.g(),
-                            base_col.b(),
-                            190,
-                        ),
-                    ),
-                ));
+            } else {
+                // Draw wireframe horizontal radius circle in world space
+                let segs = 32usize;
+                let mut ring_pts = Vec::with_capacity(segs + 1);
+                let rad = inter.radius.max(0.25);
+                for i in 0..=segs {
+                    let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                    let wp = inter.position + Vec3::new(a.cos() * rad, 0.0, a.sin() * rad);
+                    if let Some(p2) = project_world_to_screen(view_proj, rect, wp) {
+                        ring_pts.push(p2);
+                    }
+                }
+                if ring_pts.len() >= 2 {
+                    painter.add(egui::Shape::line(ring_pts, Stroke::new(1.5, wire_col)));
+                }
             }
             painter.text(
                 sp + Vec2::new(11.0, -9.0),
@@ -732,10 +1002,126 @@ fn draw_diamond(painter: &egui::Painter, center: Pos2, r: f32, fill: Color32, st
     painter.add(egui::Shape::convex_polygon(diamond, fill, stroke));
 }
 
+fn selection_half_height(selection: Selection) -> f32 {
+    match selection {
+        Selection::SceneLight(_) => 0.5,
+        Selection::ParticleEmitter(_) => 0.35,
+        _ => 0.0,
+    }
+}
+
+fn selection_local_rotation(state: &StudioState, t: f64) -> Quat {
+    match state.selection {
+        Selection::CustomModel(idx) => state
+            .custom_models
+            .get(idx)
+            .map(|m| {
+                Quat::from_euler(
+                    glam::EulerRot::ZYX,
+                    m.rotation_deg.z.to_radians(),
+                    m.rotation_deg.y.to_radians(),
+                    m.rotation_deg.x.to_radians(),
+                )
+            })
+            .unwrap_or(Quat::IDENTITY),
+        Selection::ActorBone { actor, bone } => state
+            .sequence
+            .actors
+            .get(actor)
+            .and_then(|rig| {
+                let (_, bones) = rig.evaluate_full(t);
+                bones
+                    .into_iter()
+                    .find(|b| b.id == bone)
+                    .map(|b| Quat::from_mat4(&b.world_matrix).normalize())
+            })
+            .unwrap_or(Quat::IDENTITY),
+        Selection::LiveEntity(id) => state
+            .telemetry
+            .entities
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| Quat::from_rotation_y(-e.yaw.to_radians()))
+            .unwrap_or(Quat::IDENTITY),
+        Selection::SceneLight(idx) => state
+            .cinematics
+            .lighting
+            .lights
+            .get(idx)
+            .and_then(|l| l.kind.normalized_direction())
+            .map(|dir| Quat::from_rotation_arc(-Vec3::Y, dir))
+            .unwrap_or(Quat::IDENTITY),
+        _ => Quat::IDENTITY,
+    }
+}
+
+fn axis_world_dir(axis: GizmoAxis, space: GizmoSpace, local_rot: Quat) -> Vec3 {
+    match space {
+        GizmoSpace::World => axis.vec(),
+        GizmoSpace::Local => {
+            let v = (local_rot * axis.vec()).normalize_or_zero();
+            if v.length_squared() < 1e-6 {
+                axis.vec()
+            } else {
+                v
+            }
+        }
+    }
+}
+
+fn gizmo_drag_label(state: &StudioState, mode: GizmoMode) -> String {
+    let verb = mode.label();
+    let target = match state.selection {
+        Selection::WorldStage => "World".to_string(),
+        Selection::DirectorCamera => "Director Camera".to_string(),
+        Selection::TriggerZone => state.sequence.trigger.name.clone(),
+        Selection::SceneLight(idx) => state
+            .cinematics
+            .lighting
+            .lights
+            .get(idx)
+            .map(|l| l.name.clone())
+            .unwrap_or_else(|| format!("Light #{idx}")),
+        Selection::ParticleEmitter(idx) => state
+            .cinematics
+            .lighting
+            .emitters
+            .get(idx)
+            .map(|e| e.name.clone())
+            .unwrap_or_else(|| format!("Emitter #{idx}")),
+        Selection::Interaction(idx) => state
+            .npc_world
+            .interactions
+            .get(idx)
+            .map(|i| i.label.clone())
+            .unwrap_or_else(|| format!("Interaction #{idx}")),
+        Selection::CustomModel(idx) => state
+            .custom_models
+            .get(idx)
+            .map(|m| m.model.name.clone())
+            .unwrap_or_else(|| format!("Model #{idx}")),
+        Selection::LiveEntity(id) => format!("Entity #{id}"),
+        Selection::IkTarget { actor, bone } => state
+            .sequence
+            .actors
+            .get(actor)
+            .map(|r| format!("{} IK {}", r.name, bone.label()))
+            .unwrap_or_else(|| format!("IK {}", bone.label())),
+        Selection::ActorBone { actor, bone } => state
+            .sequence
+            .actors
+            .get(actor)
+            .map(|r| format!("{} {}", r.name, bone.label()))
+            .unwrap_or_else(|| bone.label().to_string()),
+    };
+    format!("{verb} {target}")
+}
+
 fn compute_rotated_value(
     selection: Selection,
     start_value: Vec3,
     axis: GizmoAxis,
+    axis_world: Vec3,
     delta_deg: f32,
 ) -> Vec3 {
     if matches!(selection, Selection::SceneLight(_)) {
@@ -745,7 +1131,12 @@ fn compute_rotated_value(
         } else {
             start_dir
         };
-        let q = Quat::from_axis_angle(axis.vec(), delta_deg.to_radians());
+        let rot_axis = if axis_world.length_squared() > 1e-6 {
+            axis_world.normalize()
+        } else {
+            axis.vec()
+        };
+        let q = Quat::from_axis_angle(rot_axis, delta_deg.to_radians());
         let rotated = (q * base).normalize_or_zero();
         if rotated.length_squared() < 1e-6 {
             -Vec3::Y
@@ -769,8 +1160,9 @@ fn compute_rotated_value(
     }
 }
 
-/// Applies an incremental axis drag (in blocks for Translate or degrees for Rotate) to the active
-/// selection using `state.snap_step`, returning `true` when the selection has an active gizmo target.
+/// Applies an incremental axis drag (blocks for Translate, degrees for Rotate, units for Scale)
+/// to the active selection using `state.snap_step`, returning `true` when the selection has an
+/// active gizmo target. Emits [`GizmoDragEvent::Began`] and [`GizmoDragEvent::Committed`].
 pub fn drag_gizmo_axis_delta(
     state: &mut StudioState,
     t: f64,
@@ -780,26 +1172,45 @@ pub fn drag_gizmo_axis_delta(
 ) -> bool {
     let prev_mode = state.gizmo_mode;
     state.gizmo_mode = mode;
-    let Some((_, allowed, start_value)) = active_gizmo_target(state, t, false) else {
+    let Some((pivot_world, allowed, start_value)) = active_gizmo_target(state, t, false) else {
         state.gizmo_mode = prev_mode;
         return false;
     };
-    let effective_mode = match allowed {
-        AllowedMode::TranslateOnly => GizmoMode::Translate,
-        AllowedMode::RotateOnly => GizmoMode::Rotate,
-        AllowedMode::Both => mode,
-    };
+    let effective_mode = allowed.resolve(mode);
+    let local_rot = selection_local_rotation(state, t);
+    let axis_world = axis_world_dir(axis, state.gizmo.space, local_rot);
+    let drag_label = gizmo_drag_label(state, effective_mode);
+
+    state.gizmo.begin_drag(ActiveDrag {
+        viewport_id: state.active_viewport_id,
+        axis,
+        axis_world,
+        mode: effective_mode,
+        origin_world: pivot_world,
+        start_mouse: Pos2::ZERO,
+        start_value,
+        start_axis_t: 0.0,
+        start_angle_rad: 0.0,
+        last_delta_display: String::new(),
+        label: drag_label,
+    });
+
     let new_val = match effective_mode {
         GizmoMode::Translate => {
             let delta = state.snap_step.snap_val(raw_delta);
-            start_value + axis.vec() * delta
+            start_value + axis_world * delta
         }
         GizmoMode::Rotate => {
             let delta_deg = state.snap_step.snap_deg(raw_delta);
-            compute_rotated_value(state.selection, start_value, axis, delta_deg)
+            compute_rotated_value(state.selection, start_value, axis, axis_world, delta_deg)
+        }
+        GizmoMode::Scale => {
+            let delta = state.snap_step.snap_val(raw_delta);
+            start_value + axis.vec() * delta
         }
     };
     apply_gizmo_value(state, t, effective_mode, new_val);
+    state.gizmo.finish_drag();
     true
 }
 
@@ -913,8 +1324,18 @@ pub fn pick_in_viewport(
     }
 
     for (idx, inter) in state.npc_world.interactions.iter().enumerate() {
-        let hit_radius = inter.radius.clamp(0.55, 1.25);
-        if let Some(dist) = intersect_ray_sphere(ro, rd, inter.position, hit_radius)
+        let hit_dist = if let Some(box_sz) = inter.box_size {
+            intersect_ray_obb(
+                ro,
+                rd,
+                Mat4::from_translation(inter.position),
+                box_sz.clamp(Vec3::splat(0.6), Vec3::splat(8.0)),
+            )
+        } else {
+            let hit_radius = inter.radius.clamp(0.55, 1.25);
+            intersect_ray_sphere(ro, rd, inter.position, hit_radius)
+        };
+        if let Some(dist) = hit_dist
             && best_hit.as_ref().is_none_or(|(d, _, _)| dist < *d)
         {
             best_hit = Some((
@@ -1006,10 +1427,26 @@ pub fn pick_in_viewport(
             }
             _ => {}
         }
-        if matches!(sel, Selection::ActorBone { bone, .. } if bone != BoneId::Root) {
-            state.gizmo_mode = GizmoMode::Rotate;
-        } else {
-            state.gizmo_mode = GizmoMode::Translate;
+        // Keep the user's active gizmo mode whenever the selected object supports it
+        // (prevents trapping the user when switching Rotate <-> Move <-> Scale!).
+        let (can_move, can_rotate, can_scale) = allowed_modes_for_selection(state);
+        let current_supported = match state.gizmo_mode {
+            GizmoMode::Translate => can_move,
+            GizmoMode::Rotate => can_rotate,
+            GizmoMode::Scale => can_scale,
+        };
+        if !current_supported {
+            if matches!(sel, Selection::ActorBone { bone, .. } if bone != BoneId::Root)
+                && can_rotate
+            {
+                state.gizmo_mode = GizmoMode::Rotate;
+            } else if can_move {
+                state.gizmo_mode = GizmoMode::Translate;
+            } else if can_rotate {
+                state.gizmo_mode = GizmoMode::Rotate;
+            } else if can_scale {
+                state.gizmo_mode = GizmoMode::Scale;
+            }
         }
         state.status_message = format!("Selected in 3D: {label}");
         Some(sel)
@@ -1018,60 +1455,181 @@ pub fn pick_in_viewport(
     }
 }
 
-enum AllowedMode {
-    TranslateOnly,
-    RotateOnly,
-    Both,
+#[derive(Clone, Copy)]
+struct AllowedModes {
+    translate: bool,
+    rotate: bool,
+    scale: bool,
+}
+
+impl AllowedModes {
+    const TRANSLATE_ONLY: Self = Self {
+        translate: true,
+        rotate: false,
+        scale: false,
+    };
+    const TRANSLATE_ROTATE: Self = Self {
+        translate: true,
+        rotate: true,
+        scale: false,
+    };
+    const TRANSLATE_SCALE: Self = Self {
+        translate: true,
+        rotate: false,
+        scale: true,
+    };
+    const ALL: Self = Self {
+        translate: true,
+        rotate: true,
+        scale: true,
+    };
+
+    fn resolve(self, requested: GizmoMode) -> GizmoMode {
+        match requested {
+            GizmoMode::Translate if self.translate => GizmoMode::Translate,
+            GizmoMode::Rotate if self.rotate => GizmoMode::Rotate,
+            GizmoMode::Scale if self.scale => GizmoMode::Scale,
+            _ if self.translate => GizmoMode::Translate,
+            _ if self.rotate => GizmoMode::Rotate,
+            _ => GizmoMode::Scale,
+        }
+    }
+}
+
+/// Returns `(can_move, can_rotate, can_scale)` supported by `state.selection` so tool rails,
+/// headers, and gizmos stay 100% in sync without silently trapping transform mode switches.
+pub fn allowed_modes_for_selection(state: &StudioState) -> (bool, bool, bool) {
+    let modes = match state.selection {
+        Selection::WorldStage => return (false, false, false),
+        Selection::DirectorCamera => AllowedModes::TRANSLATE_ROTATE,
+        Selection::TriggerZone => AllowedModes::TRANSLATE_SCALE,
+        Selection::SceneLight(_) => AllowedModes::ALL,
+        Selection::ParticleEmitter(_) => AllowedModes::TRANSLATE_SCALE,
+        Selection::Interaction(_) => AllowedModes::TRANSLATE_SCALE,
+        Selection::CustomModel(_) => AllowedModes::ALL,
+        Selection::LiveEntity(_) => AllowedModes::TRANSLATE_ROTATE,
+        Selection::IkTarget { .. } => AllowedModes::TRANSLATE_ONLY,
+        Selection::ActorBone { .. } => AllowedModes::ALL,
+    };
+    (modes.translate, modes.rotate, modes.scale)
+}
+
+fn custom_model_extents(model: &CustomModel) -> Vec3 {
+    if model.cubes.is_empty() {
+        return Vec3::ONE;
+    }
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for cube in &model.cubes {
+        let half = cube.size * 0.5;
+        min = min.min(cube.center - half);
+        max = max.max(cube.center + half);
+    }
+    (max - min).max(Vec3::splat(0.1))
+}
+
+fn scale_custom_bone_origins(bone: &mut CustomBone, ratio: Vec3) {
+    bone.origin *= ratio;
+    for child in &mut bone.children {
+        scale_custom_bone_origins(child, ratio);
+    }
+}
+
+fn scale_custom_model_to_extents(model: &mut CustomModel, target_extents: Vec3) {
+    let cur = custom_model_extents(model);
+    let clamped = target_extents.clamp(Vec3::splat(0.1), Vec3::splat(64.0));
+    let ratio = clamped / cur.max(Vec3::splat(0.05));
+    for cube in &mut model.cubes {
+        cube.size = (cube.size * ratio).max(Vec3::splat(1.0 / 256.0));
+        cube.center *= ratio;
+        cube.origin *= ratio;
+    }
+    for bone in &mut model.root_bones {
+        scale_custom_bone_origins(bone, ratio);
+    }
+}
+
+fn extract_scalar_target(value: Vec3, current: f32) -> f32 {
+    if (value.x - value.y).abs() < 1e-4 && (value.y - value.z).abs() < 1e-4 {
+        return value.x;
+    }
+    let candidates = [value.x, value.y, value.z];
+    candidates
+        .into_iter()
+        .max_by(|a, b| (a - current).abs().total_cmp(&(b - current).abs()))
+        .unwrap_or(value.x)
 }
 
 fn active_gizmo_target(
     state: &StudioState,
     t: f64,
     is_director: bool,
-) -> Option<(Vec3, AllowedMode, Vec3)> {
+) -> Option<(Vec3, AllowedModes, Vec3)> {
     match state.selection {
         Selection::WorldStage => None,
         Selection::DirectorCamera => {
             if is_director {
                 return None;
             }
-            let p = state.sequence.camera.sample(t).position;
-            Some((p, AllowedMode::TranslateOnly, p))
+            let pose = state.sequence.camera.sample(t);
+            let val = if state.gizmo_mode == GizmoMode::Rotate {
+                let dir = (pose.target - pose.position).normalize_or(Vec3::NEG_Z);
+                let pitch_deg = dir.y.clamp(-0.999, 0.999).asin().to_degrees();
+                let yaw_deg = dir.x.atan2(dir.z).to_degrees();
+                Vec3::new(pitch_deg, yaw_deg, pose.roll_degrees)
+            } else {
+                pose.position
+            };
+            Some((pose.position, AllowedModes::TRANSLATE_ROTATE, val))
         }
-        Selection::TriggerZone => Some((
-            state.sequence.trigger.center,
-            AllowedMode::TranslateOnly,
-            state.sequence.trigger.center,
-        )),
+        Selection::TriggerZone => {
+            let val = if state.gizmo_mode == GizmoMode::Scale {
+                state.sequence.trigger.size
+            } else {
+                state.sequence.trigger.center
+            };
+            Some((
+                state.sequence.trigger.center,
+                AllowedModes::TRANSLATE_SCALE,
+                val,
+            ))
+        }
         Selection::SceneLight(idx) => {
             let light = state.cinematics.lighting.lights.get(idx)?;
-            if let Some(dir) = light.kind.normalized_direction() {
-                let val = if state.gizmo_mode == GizmoMode::Rotate {
-                    dir
-                } else {
-                    light.position
-                };
-                Some((light.position, AllowedMode::Both, val))
-            } else {
-                Some((light.position, AllowedMode::TranslateOnly, light.position))
-            }
+            let dir = light.kind.normalized_direction().unwrap_or(-Vec3::Y);
+            let val = match state.gizmo_mode {
+                GizmoMode::Rotate => dir,
+                GizmoMode::Scale => Vec3::splat(light.range),
+                GizmoMode::Translate => light.position,
+            };
+            Some((light.position, AllowedModes::ALL, val))
         }
         Selection::ParticleEmitter(idx) => {
             let emitter = state.cinematics.lighting.emitters.get(idx)?;
-            Some((emitter.position, AllowedMode::TranslateOnly, emitter.position))
+            let val = if state.gizmo_mode == GizmoMode::Scale {
+                Vec3::splat(emitter.spread)
+            } else {
+                emitter.position
+            };
+            Some((emitter.position, AllowedModes::TRANSLATE_SCALE, val))
         }
         Selection::Interaction(idx) => {
             let inter = state.npc_world.interactions.get(idx)?;
-            Some((inter.position, AllowedMode::TranslateOnly, inter.position))
+            let val = if state.gizmo_mode == GizmoMode::Scale {
+                inter.box_size.unwrap_or(Vec3::splat(inter.radius))
+            } else {
+                inter.position
+            };
+            Some((inter.position, AllowedModes::TRANSLATE_SCALE, val))
         }
         Selection::CustomModel(idx) => {
             let m = state.custom_models.get(idx)?;
-            let val = if state.gizmo_mode == GizmoMode::Rotate {
-                m.rotation_deg
-            } else {
-                m.position
+            let val = match state.gizmo_mode {
+                GizmoMode::Rotate => m.rotation_deg,
+                GizmoMode::Scale => custom_model_extents(&m.model),
+                GizmoMode::Translate => m.position,
             };
-            Some((m.position, AllowedMode::Both, val))
+            Some((m.position, AllowedModes::ALL, val))
         }
         Selection::LiveEntity(entity_id) => {
             let ent = state
@@ -1084,31 +1642,35 @@ fn active_gizmo_target(
             } else {
                 ent.pos
             };
-            Some((ent.pos + Vec3::new(0.0, 0.9, 0.0), AllowedMode::Both, val))
+            Some((
+                ent.pos + Vec3::new(0.0, 0.9, 0.0),
+                AllowedModes::TRANSLATE_ROTATE,
+                val,
+            ))
         }
         Selection::IkTarget { actor, bone } => {
             let rig = state.sequence.actors.get(actor)?;
             let target = rig.ik_target_at(bone, t);
-            Some((target, AllowedMode::TranslateOnly, target))
+            Some((target, AllowedModes::TRANSLATE_ONLY, target))
         }
         Selection::ActorBone { actor, bone } => {
             let rig = state.sequence.actors.get(actor)?;
             let (_, bones) = rig.evaluate_full(t);
             let eval = bones.iter().find(|b| b.id == bone)?;
-            if bone == BoneId::Root {
-                let val = if state.gizmo_mode == GizmoMode::Rotate {
-                    rig.bone_rotation_at(BoneId::Root, t)
-                } else {
-                    rig.root_position.sample(t, Vec3::ZERO)
-                };
-                Some((eval.world_pivot, AllowedMode::Both, val))
-            } else {
-                Some((
-                    eval.world_pivot,
-                    AllowedMode::RotateOnly,
-                    rig.bone_rotation_at(bone, t),
-                ))
-            }
+            let actor_scale = state
+                .cinematics
+                .actor_fx
+                .get(&rig.name)
+                .map(|fx| fx.scale)
+                .unwrap_or(1.0);
+            // Allow Move, Rotate, AND Scale on EVERY bone! Moving any child bone smoothly translates
+            // the actor's Root so switching Rotate <-> Move <-> Scale NEVER traps the user.
+            let val = match state.gizmo_mode {
+                GizmoMode::Translate => rig.root_position.sample(t, Vec3::ZERO),
+                GizmoMode::Rotate => rig.bone_rotation_at(bone, t),
+                GizmoMode::Scale => Vec3::splat(actor_scale),
+            };
+            Some((eval.world_pivot, AllowedModes::ALL, val))
         }
     }
 }
@@ -1127,18 +1689,49 @@ pub fn apply_gizmo_value(state: &mut StudioState, t: f64, mode: GizmoMode, value
                 .key_times()
                 .iter()
                 .any(|&kt| (kt - t).abs() <= eps);
-            if can_key(has_key) {
-                let mut pose = state.sequence.camera.sample(t);
-                pose.position = value;
-                state.sequence.camera.set_key(t, pose, interp);
-            } else {
-                state.status_message =
-                    "Auto-Key OFF — enable Auto-Key or press I to insert camera key".to_string();
+            match mode {
+                GizmoMode::Translate => {
+                    if can_key(has_key) {
+                        let mut pose = state.sequence.camera.sample(t);
+                        pose.position = value;
+                        state.sequence.camera.set_key(t, pose, interp);
+                    } else {
+                        state.status_message =
+                            "Auto-Key OFF — enable Auto-Key or press I to insert camera key"
+                                .to_string();
+                    }
+                }
+                GizmoMode::Rotate => {
+                    if can_key(has_key) {
+                        let mut pose = state.sequence.camera.sample(t);
+                        let dist = (pose.target - pose.position).length().max(1.0);
+                        let pitch = value.x.clamp(-88.0, 88.0).to_radians();
+                        let yaw = value.y.to_radians();
+                        let dir = Vec3::new(
+                            pitch.cos() * yaw.sin(),
+                            pitch.sin(),
+                            pitch.cos() * yaw.cos(),
+                        )
+                        .normalize_or(Vec3::NEG_Z);
+                        pose.target = pose.position + dir * dist;
+                        pose.roll_degrees = value.z.clamp(-180.0, 180.0);
+                        state.sequence.camera.set_key(t, pose, interp);
+                    } else {
+                        state.status_message =
+                            "Auto-Key OFF — enable Auto-Key or press I to insert camera key"
+                                .to_string();
+                    }
+                }
+                GizmoMode::Scale => {}
             }
         }
-        Selection::TriggerZone => {
-            state.sequence.trigger.center = value;
-        }
+        Selection::TriggerZone => match mode {
+            GizmoMode::Translate => state.sequence.trigger.center = value,
+            GizmoMode::Scale => {
+                state.sequence.trigger.size = value.clamp(Vec3::splat(0.25), Vec3::splat(128.0));
+            }
+            GizmoMode::Rotate => {}
+        },
         Selection::SceneLight(idx) => {
             let mut updated = false;
             if let Some(light) = state.cinematics.lighting.lights.get_mut(idx) {
@@ -1160,30 +1753,72 @@ pub fn apply_gizmo_value(state: &mut StudioState, t: f64, mode: GizmoMode, value
                                 *direction = safe_dir;
                                 updated = true;
                             }
-                            _ => {}
+                            LightKind::Point => {
+                                light.kind = LightKind::Spot {
+                                    direction: safe_dir,
+                                    inner_angle_deg: 20.0,
+                                    outer_angle_deg: 38.0,
+                                };
+                                updated = true;
+                            }
+                            LightKind::SunOverride {
+                                azimuth_deg,
+                                elevation_deg,
+                            } => {
+                                *azimuth_deg = safe_dir.x.atan2(safe_dir.z).to_degrees();
+                                *elevation_deg =
+                                    (-safe_dir.y).clamp(-1.0, 1.0).asin().to_degrees();
+                                updated = true;
+                            }
                         }
+                    }
+                    GizmoMode::Scale => {
+                        light.range = extract_scalar_target(value, light.range).clamp(1.0, 64.0);
+                        updated = true;
                     }
                 }
             }
             if updated {
                 state.cinematics.lighting.selected_light = Some(idx);
+                state.engine_overrides.cinematics_fx = true;
                 state.sync_extensions_to_sequence();
             }
         }
         Selection::ParticleEmitter(idx) => {
-            if mode == GizmoMode::Translate
-                && let Some(emitter) = state.cinematics.lighting.emitters.get_mut(idx)
-            {
-                emitter.position = value;
-                state.sync_extensions_to_sequence();
+            if let Some(emitter) = state.cinematics.lighting.emitters.get_mut(idx) {
+                match mode {
+                    GizmoMode::Translate => {
+                        emitter.position = value;
+                        state.sync_extensions_to_sequence();
+                    }
+                    GizmoMode::Scale => {
+                        emitter.spread =
+                            extract_scalar_target(value, emitter.spread).clamp(0.1, 8.0);
+                        state.engine_overrides.cinematics_fx = true;
+                        state.sync_extensions_to_sequence();
+                    }
+                    GizmoMode::Rotate => {}
+                }
             }
         }
         Selection::Interaction(idx) => {
-            if mode == GizmoMode::Translate
-                && let Some(inter) = state.npc_world.interactions.get_mut(idx)
-            {
-                inter.position = value;
-                state.sync_extensions_to_sequence();
+            if let Some(inter) = state.npc_world.interactions.get_mut(idx) {
+                match mode {
+                    GizmoMode::Translate => {
+                        inter.position = value;
+                        state.sync_extensions_to_sequence();
+                    }
+                    GizmoMode::Scale => {
+                        if let Some(box_sz) = &mut inter.box_size {
+                            *box_sz = value.clamp(Vec3::splat(0.5), Vec3::splat(64.0));
+                        } else {
+                            inter.radius =
+                                extract_scalar_target(value, inter.radius).clamp(0.5, 24.0);
+                        }
+                        state.sync_extensions_to_sequence();
+                    }
+                    GizmoMode::Rotate => {}
+                }
             }
         }
         Selection::CustomModel(idx) => {
@@ -1191,6 +1826,7 @@ pub fn apply_gizmo_value(state: &mut StudioState, t: f64, mode: GizmoMode, value
                 match mode {
                     GizmoMode::Translate => m.position = value,
                     GizmoMode::Rotate => m.rotation_deg = value,
+                    GizmoMode::Scale => scale_custom_model_to_extents(&mut m.model, value),
                 }
             }
         }
@@ -1201,24 +1837,34 @@ pub fn apply_gizmo_value(state: &mut StudioState, t: f64, mode: GizmoMode, value
                 .iter_mut()
                 .find(|e| e.id == entity_id)
             {
+                let mut moved = false;
                 match mode {
-                    GizmoMode::Translate => ent.pos = value,
+                    GizmoMode::Translate => {
+                        ent.pos = value;
+                        moved = true;
+                    }
                     GizmoMode::Rotate => {
                         ent.pitch = value.x.clamp(-90.0, 90.0);
                         ent.yaw = value.y;
+                        moved = true;
                     }
+                    GizmoMode::Scale => {}
                 }
-                let cmd = StudioCommand::MoveEntity {
-                    id: ent.id,
-                    pos: ent.pos,
-                    yaw: ent.yaw,
-                    pitch: ent.pitch,
-                };
-                state.pending_commands.push(cmd);
+                if moved {
+                    let cmd = StudioCommand::MoveEntity {
+                        id: ent.id,
+                        pos: ent.pos,
+                        yaw: ent.yaw,
+                        pitch: ent.pitch,
+                    };
+                    state.pending_commands.push(cmd);
+                }
             }
         }
         Selection::IkTarget { actor, bone } => {
-            if let Some(rig) = state.sequence.actors.get_mut(actor) {
+            if mode == GizmoMode::Translate
+                && let Some(rig) = state.sequence.actors.get_mut(actor)
+            {
                 let has_key = rig
                     .ik_targets
                     .get(&bone)
@@ -1232,9 +1878,27 @@ pub fn apply_gizmo_value(state: &mut StudioState, t: f64, mode: GizmoMode, value
             }
         }
         Selection::ActorBone { actor, bone } => {
-            if let Some(rig) = state.sequence.actors.get_mut(actor) {
-                match (bone, mode) {
-                    (BoneId::Root, GizmoMode::Translate) => {
+            if mode == GizmoMode::Scale {
+                if let Some(actor_name) = state.sequence.actors.get(actor).map(|r| r.name.clone()) {
+                    let cur = state
+                        .cinematics
+                        .actor_fx
+                        .get(&actor_name)
+                        .map(|fx| fx.scale)
+                        .unwrap_or(1.0);
+                    let next_scale = extract_scalar_target(value, cur).clamp(0.2, 5.0);
+                    state
+                        .cinematics
+                        .actor_fx
+                        .entry(actor_name)
+                        .or_default()
+                        .scale = next_scale;
+                    state.engine_overrides.cinematics_fx = true;
+                    state.sync_extensions_to_sequence();
+                }
+            } else if let Some(rig) = state.sequence.actors.get_mut(actor) {
+                match mode {
+                    GizmoMode::Translate => {
                         let has_key = rig
                             .root_position
                             .key_times()
@@ -1248,7 +1912,7 @@ pub fn apply_gizmo_value(state: &mut StudioState, t: f64, mode: GizmoMode, value
                                     .to_string();
                         }
                     }
-                    (_, GizmoMode::Rotate) => {
+                    GizmoMode::Rotate => {
                         let has_key = rig
                             .bone_rotations_deg
                             .get(&bone)
@@ -1261,7 +1925,7 @@ pub fn apply_gizmo_value(state: &mut StudioState, t: f64, mode: GizmoMode, value
                                     .to_string();
                         }
                     }
-                    _ => {}
+                    GizmoMode::Scale => {}
                 }
             }
         }
@@ -1401,5 +2065,233 @@ mod tests {
         assert!(
             (state.npc_world.interactions[0].position - Vec3::new(3.0, 65.0, 11.0)).length() < 1e-4
         );
+    }
+
+    #[test]
+    fn surface_snap_offsets_by_normal() {
+        let orig = Vec3::new(1.0, 2.0, 3.0);
+        // No hit returns original position untouched
+        assert_eq!(surface_snap(orig, None, Some(Vec3::Y), 0.5), orig);
+
+        let hit = Vec3::new(10.0, 64.0, -4.0);
+        // Floor hit (+Y normal)
+        let on_floor = surface_snap(orig, Some(hit), Some(Vec3::Y), 0.5);
+        assert!((on_floor - Vec3::new(10.0, 64.5, -4.0)).length() < 1e-5);
+
+        // Non-unit side-wall normal gets normalized cleanly
+        let on_wall = surface_snap(orig, Some(hit), Some(Vec3::new(3.0, 0.0, 0.0)), 0.75);
+        assert!((on_wall - Vec3::new(10.75, 64.0, -4.0)).length() < 1e-5);
+
+        // Missing normal defaults to +Y
+        let default_up = surface_snap(orig, Some(hit), None, 0.5);
+        assert!((default_up - Vec3::new(10.0, 64.5, -4.0)).length() < 1e-5);
+    }
+
+    #[test]
+    fn gizmo_drag_events_start_end() {
+        let mut gizmo = GizmoInteraction::default();
+        assert!(gizmo.take_drag_events().is_empty());
+
+        gizmo.begin_drag(ActiveDrag {
+            viewport_id: 0,
+            axis: GizmoAxis::X,
+            axis_world: Vec3::X,
+            mode: GizmoMode::Translate,
+            origin_world: Vec3::ZERO,
+            start_mouse: Pos2::ZERO,
+            start_value: Vec3::ZERO,
+            start_axis_t: 0.0,
+            start_angle_rad: 0.0,
+            last_delta_display: String::new(),
+            label: "Move Warm Lantern".to_string(),
+        });
+        assert_eq!(
+            gizmo.take_drag_events(),
+            vec![GizmoDragEvent::Began("Move Warm Lantern".to_string())]
+        );
+        assert!(gizmo.take_drag_events().is_empty());
+
+        assert!(gizmo.finish_drag().is_some());
+        assert_eq!(
+            gizmo.take_drag_events(),
+            vec![GizmoDragEvent::Committed("Move Warm Lantern".to_string())]
+        );
+        assert!(gizmo.take_drag_events().is_empty());
+
+        // Also verify programmatic drag emits Began -> Committed
+        let mut state = StudioState::default();
+        state.selection = Selection::SceneLight(0);
+        state.snap_step = SnapStep::Off;
+        assert!(drag_gizmo_axis_delta(
+            &mut state,
+            0.0,
+            GizmoAxis::Y,
+            GizmoMode::Translate,
+            1.0
+        ));
+        let events = state.gizmo.take_drag_events();
+        assert_eq!(events.len(), 2);
+        assert!(matches!(&events[0], GizmoDragEvent::Began(s) if s.starts_with("Move ")));
+        assert!(matches!(&events[1], GizmoDragEvent::Committed(s) if s.starts_with("Move ")));
+    }
+
+    #[test]
+    fn gizmo_scale_mode_updates_model_light_emitter_interaction_and_actor() {
+        let mut state = StudioState::default();
+        state.snap_step = SnapStep::Off;
+
+        // 1. CustomModel extents scale cleanly along X
+        let model_idx = state.insert_builtin_prop_at(crate::ui::BuiltinPropKind::WoodenCrate, Vec3::ZERO);
+        let before_ext = custom_model_extents(&state.custom_models[model_idx].model);
+        assert!(drag_gizmo_axis_delta(
+            &mut state,
+            0.0,
+            GizmoAxis::X,
+            GizmoMode::Scale,
+            0.5
+        ));
+        let after_ext = custom_model_extents(&state.custom_models[model_idx].model);
+        assert!((after_ext.x - (before_ext.x + 0.5)).abs() < 1e-3);
+        assert!((after_ext.y - before_ext.y).abs() < 1e-3);
+
+        // 2. SceneLight range scales cleanly
+        state.selection = Selection::SceneLight(0);
+        let before_range = state.cinematics.lighting.lights[0].range;
+        assert!(drag_gizmo_axis_delta(
+            &mut state,
+            0.0,
+            GizmoAxis::X,
+            GizmoMode::Scale,
+            4.0
+        ));
+        assert!((state.cinematics.lighting.lights[0].range - (before_range + 4.0)).abs() < 1e-3);
+
+        // 3. ParticleEmitter spread scales cleanly
+        state.selection = Selection::ParticleEmitter(0);
+        let before_spread = state.cinematics.lighting.emitters[0].spread;
+        assert!(drag_gizmo_axis_delta(
+            &mut state,
+            0.0,
+            GizmoAxis::Y,
+            GizmoMode::Scale,
+            1.0
+        ));
+        assert!(
+            (state.cinematics.lighting.emitters[0].spread - (before_spread + 1.0)).abs() < 1e-3
+        );
+
+        // 4. WorldInteraction radius scales cleanly
+        let inter_idx = state.insert_trigger_zone_at(Vec3::ZERO);
+        let before_rad = state.npc_world.interactions[inter_idx].radius;
+        assert!(drag_gizmo_axis_delta(
+            &mut state,
+            0.0,
+            GizmoAxis::Z,
+            GizmoMode::Scale,
+            2.0
+        ));
+        assert!((state.npc_world.interactions[inter_idx].radius - (before_rad + 2.0)).abs() < 1e-3);
+
+        // 5. Actor uniform scale writes to cinematics.actor_fx
+        state.selection = Selection::ActorBone {
+            actor: 0,
+            bone: BoneId::Root,
+        };
+        let actor_name = state.sequence.actors[0].name.clone();
+        assert!(drag_gizmo_axis_delta(
+            &mut state,
+            0.0,
+            GizmoAxis::Y,
+            GizmoMode::Scale,
+            0.5
+        ));
+        let fx_scale = state.cinematics.actor_fx[&actor_name].scale;
+        assert!((fx_scale - 1.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn rotate_move_scale_never_traps_on_child_bone_camera_point_light_or_box_trigger() {
+        let mut state = StudioState::default();
+        state.snap_step = SnapStep::Off;
+
+        // 1. Child bone (RightArm) supports ALL modes: Move translates Root, Rotate rotates RightArm
+        state.selection = Selection::ActorBone {
+            actor: 0,
+            bone: BoneId::RightArm,
+        };
+        assert_eq!(allowed_modes_for_selection(&state), (true, true, true));
+        let root_before = state.sequence.actors[0].root_position.sample(0.0, Vec3::ZERO);
+        assert!(drag_gizmo_axis_delta(
+            &mut state,
+            0.0,
+            GizmoAxis::X,
+            GizmoMode::Translate,
+            2.0
+        ));
+        let root_after = state.sequence.actors[0].root_position.sample(0.0, Vec3::ZERO);
+        assert!((root_after.x - (root_before.x + 2.0)).abs() < 1e-3);
+
+        let arm_before = state.sequence.actors[0].bone_rotation_at(BoneId::RightArm, 0.0);
+        assert!(drag_gizmo_axis_delta(
+            &mut state,
+            0.0,
+            GizmoAxis::X,
+            GizmoMode::Rotate,
+            25.0
+        ));
+        let arm_after = state.sequence.actors[0].bone_rotation_at(BoneId::RightArm, 0.0);
+        assert!((arm_after.x - (arm_before.x + 25.0)).abs() < 1e-3);
+
+        // 2. DirectorCamera supports Translate + Rotate
+        state.selection = Selection::DirectorCamera;
+        assert_eq!(allowed_modes_for_selection(&state), (true, true, false));
+        let cam_before = state.sequence.camera.sample(0.0);
+        assert!(drag_gizmo_axis_delta(
+            &mut state,
+            0.0,
+            GizmoAxis::Y,
+            GizmoMode::Rotate,
+            35.0
+        ));
+        let cam_after = state.sequence.camera.sample(0.0);
+        assert!(
+            (cam_after.target - cam_before.target).length() > 0.25,
+            "rotating DirectorCamera yaw should pan its look target"
+        );
+
+        // 3. Point SceneLight supports Rotate (promotes cleanly to Spot)
+        let pt_idx = state.insert_warm_point_light_at(Vec3::new(0.0, 64.0, 0.0));
+        assert_eq!(allowed_modes_for_selection(&state), (true, true, true));
+        assert!(drag_gizmo_axis_delta(
+            &mut state,
+            0.0,
+            GizmoAxis::X,
+            GizmoMode::Rotate,
+            30.0
+        ));
+        assert!(matches!(
+            state.cinematics.lighting.lights[pt_idx].kind,
+            LightKind::Spot { .. }
+        ));
+
+        // 4. Rectangular WorldInteraction (`box_size`) scales independently along X/Y/Z
+        let inter_idx = state.insert_trigger_zone_at(Vec3::new(4.0, 64.0, 4.0));
+        state.npc_world.interactions[inter_idx].box_size = Some(Vec3::new(4.0, 3.0, 4.0));
+        assert!(drag_gizmo_axis_delta(
+            &mut state,
+            0.0,
+            GizmoAxis::X,
+            GizmoMode::Scale,
+            2.5
+        ));
+        let sz = state.npc_world.interactions[inter_idx].box_size.unwrap();
+        assert!((sz.x - 6.5).abs() < 1e-3);
+        assert!((sz.y - 3.0).abs() < 1e-3);
+
+        // 5. Axis constraint toggles cleanly
+        state.gizmo.toggle_axis_lock(GizmoAxis::Y);
+        assert_eq!(state.gizmo.axis_lock, Some(GizmoAxis::Y));
+        state.gizmo.toggle_axis_lock(GizmoAxis::Y);
+        assert_eq!(state.gizmo.axis_lock, None);
     }
 }

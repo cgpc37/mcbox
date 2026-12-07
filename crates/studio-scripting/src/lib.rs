@@ -3,8 +3,8 @@
 //! Enables instant hot-reloadable narrative logic, NPC triggers, quest state variables,
 //! cutscene transitions, lighting changes, and custom experience rules without recompiling Rust.
 
-use rhai::{AST, Dynamic, Engine, Scope};
-use std::collections::BTreeMap;
+use rhai::{AST, Dynamic, Engine, Map, Scope};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 /// Engine side-effect emitted by a Rhai script during lifecycle hooks (`on_start`, `on_update`,
@@ -52,15 +52,67 @@ pub enum ScriptEffect {
     },
     /// Switches the GPU PostFX preset stack (e.g. `"Cinema 35mm"`, `"VHS 1994"`, `"Clean"`).
     SetPostFx(String),
+    /// Emits a named signal onto the unified V8 event bus.
+    Emit {
+        name: String,
+        args: BTreeMap<String, String>,
+    },
+    /// Modifies a numeric RPG stat on `target` (e.g. `"player"`).
+    ModifyStat {
+        target: String,
+        stat: String,
+        delta: f64,
+    },
+    /// Starts an RPG quest by id.
+    StartQuest(String),
+    /// Advances a specific quest objective by `amount`.
+    AdvanceObjective {
+        quest: String,
+        objective: String,
+        amount: u32,
+    },
+    /// Gives a custom RPG item (or vanilla item) to the player.
+    GiveItem {
+        item: String,
+        count: u32,
+    },
+    /// Spawns a creator-defined prefab at `pos`.
+    SpawnPrefab {
+        prefab: String,
+        pos: [f32; 3],
+    },
+    /// Transitions to an in-project scene/region at the named spawn point.
+    LoadScene {
+        scene: String,
+        spawn: String,
+    },
+    /// Saves the current RPG session and blackboard into `slot`.
+    SaveGame(u8),
+    /// Loads the RPG session and blackboard from `slot`.
+    LoadGame(u8),
+}
+
+fn dynamic_to_f64(val: Dynamic) -> f64 {
+    if let Ok(f) = val.as_float() {
+        f
+    } else if let Ok(i) = val.as_int() {
+        i as f64
+    } else if let Ok(s) = val.into_string() {
+        s.trim().parse::<f64>().unwrap_or(0.0)
+    } else {
+        0.0
+    }
 }
 
 fn dynamic_to_f32(val: Dynamic) -> f32 {
-    if let Ok(f) = val.as_float() {
-        f as f32
-    } else if let Ok(i) = val.as_int() {
-        i as f32
+    dynamic_to_f64(val) as f32
+}
+
+fn format_number(n: f64) -> String {
+    if n.is_finite() && n.fract().abs() < 1e-9 && n.abs() < (i64::MAX as f64) {
+        format!("{}", n as i64)
     } else {
-        0.0
+        n.to_string()
     }
 }
 
@@ -121,6 +173,7 @@ fn on_update(dt) {
 pub struct ScriptRuntime {
     engine: Engine,
     ast: Option<AST>,
+    defined_fns: BTreeSet<String>,
     bus: Arc<Mutex<SharedBus>>,
     pub source: String,
     pub last_error: Option<String>,
@@ -309,10 +362,147 @@ impl ScriptRuntime {
                 }
             });
         }
+        // ── V8 Unified Event Bus, Blackboard, RPG, Scene & Save Host Functions ──
+        {
+            let b = bus.clone();
+            engine.register_fn("emit", move |name: &str| {
+                if let Ok(mut g) = b.lock() {
+                    g.effects.push(ScriptEffect::Emit {
+                        name: name.to_string(),
+                        args: BTreeMap::new(),
+                    });
+                }
+            });
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn("emit_with", move |name: &str, map: Map| {
+                let args = map
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect();
+                if let Ok(mut g) = b.lock() {
+                    g.effects.push(ScriptEffect::Emit {
+                        name: name.to_string(),
+                        args,
+                    });
+                }
+            });
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn("get_num", move |key: &str| -> f64 {
+                b.lock()
+                    .ok()
+                    .and_then(|g| g.vars.get(key).cloned())
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                    .filter(|n| n.is_finite())
+                    .unwrap_or(0.0)
+            });
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn("set_num", move |key: &str, val: Dynamic| {
+                let n = dynamic_to_f64(val);
+                if let Ok(mut g) = b.lock() {
+                    g.vars.insert(key.to_string(), format_number(n));
+                }
+            });
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn("add_stat", move |target: &str, stat: &str, delta: Dynamic| {
+                if let Ok(mut g) = b.lock() {
+                    g.effects.push(ScriptEffect::ModifyStat {
+                        target: target.to_string(),
+                        stat: stat.to_string(),
+                        delta: dynamic_to_f64(delta),
+                    });
+                }
+            });
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn("start_quest", move |id: &str| {
+                if let Ok(mut g) = b.lock() {
+                    g.effects.push(ScriptEffect::StartQuest(id.to_string()));
+                }
+            });
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn(
+                "advance_objective",
+                move |quest: &str, objective: &str, amount: i64| {
+                    if let Ok(mut g) = b.lock() {
+                        g.effects.push(ScriptEffect::AdvanceObjective {
+                            quest: quest.to_string(),
+                            objective: objective.to_string(),
+                            amount: amount.clamp(0, i64::from(u32::MAX)) as u32,
+                        });
+                    }
+                },
+            );
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn("give_item", move |id: &str, count: i64| {
+                if let Ok(mut g) = b.lock() {
+                    g.effects.push(ScriptEffect::GiveItem {
+                        item: id.to_string(),
+                        count: count.clamp(0, i64::from(u32::MAX)) as u32,
+                    });
+                }
+            });
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn(
+                "spawn_prefab",
+                move |id: &str, x: Dynamic, y: Dynamic, z: Dynamic| {
+                    if let Ok(mut g) = b.lock() {
+                        g.effects.push(ScriptEffect::SpawnPrefab {
+                            prefab: id.to_string(),
+                            pos: [dynamic_to_f32(x), dynamic_to_f32(y), dynamic_to_f32(z)],
+                        });
+                    }
+                },
+            );
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn("load_scene", move |scene: &str, spawn: &str| {
+                if let Ok(mut g) = b.lock() {
+                    g.effects.push(ScriptEffect::LoadScene {
+                        scene: scene.to_string(),
+                        spawn: spawn.to_string(),
+                    });
+                }
+            });
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn("save_game", move |slot: i64| {
+                if let Ok(mut g) = b.lock() {
+                    g.effects
+                        .push(ScriptEffect::SaveGame(slot.clamp(0, i64::from(u8::MAX)) as u8));
+                }
+            });
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn("load_game", move |slot: i64| {
+                if let Ok(mut g) = b.lock() {
+                    g.effects
+                        .push(ScriptEffect::LoadGame(slot.clamp(0, i64::from(u8::MAX)) as u8));
+                }
+            });
+        }
 
         let mut rt = Self {
             engine,
             ast: None,
+            defined_fns: BTreeSet::new(),
             bus,
             source: initial_source.to_string(),
             last_error: None,
@@ -326,6 +516,7 @@ impl ScriptRuntime {
     pub fn compile(&mut self) -> Result<(), String> {
         match self.engine.compile(&self.source) {
             Ok(ast) => {
+                self.defined_fns = ast.iter_functions().map(|f| f.name.to_string()).collect();
                 self.ast = Some(ast);
                 self.last_error = None;
                 self.push_log("[rhai] Script compiled cleanly (hot-reload ready)".to_string());
@@ -340,6 +531,21 @@ impl ScriptRuntime {
         }
     }
 
+    /// Returns `true` if the compiled Rhai AST defines a function named `fn_name`.
+    pub fn has_fn(&self, fn_name: &str) -> bool {
+        self.defined_fns.contains(fn_name)
+    }
+
+    /// Returns `true` if the compiled script defines any event/lifecycle callback.
+    pub fn has_any_event_handler(&self) -> bool {
+        self.defined_fns.contains("on_event")
+            || self.defined_fns.contains("on_start")
+            || self.defined_fns.contains("on_trigger_enter")
+            || self.defined_fns.contains("on_block_break")
+            || self.defined_fns.contains("on_block_place")
+            || self.defined_fns.contains("on_entity_interact")
+    }
+
     pub fn reset_vars(&mut self) {
         if let Ok(mut g) = self.bus.lock() {
             g.vars.clear();
@@ -352,6 +558,67 @@ impl ScriptRuntime {
             .lock()
             .map(|g| g.vars.clone())
             .unwrap_or_default()
+    }
+
+    /// Pushes external stringified blackboard variables into the script runtime's variable store
+    /// so `get_var` / `get_num` observe the latest shared values.
+    pub fn import_vars(&mut self, vars: &BTreeMap<String, String>) {
+        if let Ok(mut g) = self.bus.lock() {
+            for (k, v) in vars {
+                g.vars.insert(k.clone(), v.clone());
+            }
+        }
+    }
+
+    /// Exports the script runtime's current stringified variable map for syncing back into the
+    /// shared `Blackboard`.
+    pub fn export_vars(&self) -> BTreeMap<String, String> {
+        self.vars_snapshot()
+    }
+
+    /// Invokes `on_event(name, args_map)` (or fallback 1-arg `on_event(name)`) for any signal
+    /// dispatched on the unified event bus.
+    pub fn call_on_event(
+        &mut self,
+        name: &str,
+        args: &BTreeMap<String, String>,
+    ) -> Vec<ScriptEffect> {
+        if !self.defined_fns.contains("on_event") {
+            return Vec::new();
+        }
+        let Some(ast) = &self.ast else {
+            return Vec::new();
+        };
+        let mut map = Map::new();
+        for (k, v) in args {
+            map.insert(k.clone().into(), Dynamic::from(v.clone()));
+        }
+        let mut scope = Scope::new();
+        match self
+            .engine
+            .call_fn::<Dynamic>(&mut scope, ast, "on_event", (name.to_string(), map))
+        {
+            Ok(_) => {}
+            Err(err) if err.to_string().contains("Function not found") => {
+                let mut scope2 = Scope::new();
+                if let Err(err2) = self
+                    .engine
+                    .call_fn::<Dynamic>(&mut scope2, ast, "on_event", (name.to_string(),))
+                {
+                    let err2_str = err2.to_string();
+                    if !err2_str.contains("Function not found") {
+                        self.last_error = Some(err2_str.clone());
+                        self.push_log(format!("[rhai runtime] on_event: {err2_str}"));
+                    }
+                }
+            }
+            Err(err) => {
+                let err_str = err.to_string();
+                self.last_error = Some(err_str.clone());
+                self.push_log(format!("[rhai runtime] on_event: {err_str}"));
+            }
+        }
+        self.drain_effects()
     }
 
     pub fn call_on_start(&mut self) -> Vec<ScriptEffect> {
@@ -450,6 +717,9 @@ impl ScriptRuntime {
     }
 
     fn invoke(&mut self, fn_name: &str, args: impl rhai::FuncArgs) -> Vec<ScriptEffect> {
+        if !self.defined_fns.contains(fn_name) {
+            return Vec::new();
+        }
         let Some(ast) = &self.ast else {
             return Vec::new();
         };
@@ -636,5 +906,137 @@ mod tests {
             ]
         );
         assert!(rt.last_error.is_none());
+    }
+
+    #[test]
+    fn rhai_emit_and_on_event_hook() {
+        let script = r#"
+            fn on_start() {
+                emit("quest_ready");
+                emit_with("loot_dropped", #{ item: "ancient_relic", qty: 2 });
+            }
+
+            fn on_event(name, args) {
+                if name == "player.level_up" {
+                    log("Reached level " + args["level"]);
+                    emit("level_celebration");
+                }
+            }
+        "#;
+        let mut rt = ScriptRuntime::new(script);
+        assert!(rt.last_error.is_none(), "compile error: {:?}", rt.last_error);
+
+        let start_eff = rt.call_on_start();
+        let mut expected_args = BTreeMap::new();
+        expected_args.insert("item".to_string(), "ancient_relic".to_string());
+        expected_args.insert("qty".to_string(), "2".to_string());
+        assert_eq!(
+            start_eff,
+            vec![
+                ScriptEffect::Emit {
+                    name: "quest_ready".to_string(),
+                    args: BTreeMap::new(),
+                },
+                ScriptEffect::Emit {
+                    name: "loot_dropped".to_string(),
+                    args: expected_args,
+                },
+            ]
+        );
+
+        let mut ev_args = BTreeMap::new();
+        ev_args.insert("level".to_string(), "5".to_string());
+        let ev_eff = rt.call_on_event("player.level_up", &ev_args);
+        assert_eq!(
+            ev_eff,
+            vec![
+                ScriptEffect::Log("Reached level 5".to_string()),
+                ScriptEffect::Emit {
+                    name: "level_celebration".to_string(),
+                    args: BTreeMap::new(),
+                },
+            ]
+        );
+        assert!(rt.last_error.is_none());
+    }
+
+    #[test]
+    fn rhai_add_stat_effect() {
+        let mut rt = ScriptRuntime::default();
+        let eff = rt.eval_snippet(
+            r#"
+            add_stat("player", "hp", -12.5);
+            add_stat("player", "gold", 50);
+            start_quest("restless_crypt");
+            advance_objective("restless_crypt", "kill_zombies", 1);
+            give_item("health_potion", 3);
+            spawn_prefab("zombie_grunt", 4.5, 64, -2.5);
+            load_scene("crypt", "entry");
+            save_game(2);
+            load_game(2);
+            "#,
+        );
+        assert!(rt.last_error.is_none(), "unexpected error: {:?}", rt.last_error);
+        assert_eq!(
+            eff,
+            vec![
+                ScriptEffect::ModifyStat {
+                    target: "player".to_string(),
+                    stat: "hp".to_string(),
+                    delta: -12.5,
+                },
+                ScriptEffect::ModifyStat {
+                    target: "player".to_string(),
+                    stat: "gold".to_string(),
+                    delta: 50.0,
+                },
+                ScriptEffect::StartQuest("restless_crypt".to_string()),
+                ScriptEffect::AdvanceObjective {
+                    quest: "restless_crypt".to_string(),
+                    objective: "kill_zombies".to_string(),
+                    amount: 1,
+                },
+                ScriptEffect::GiveItem {
+                    item: "health_potion".to_string(),
+                    count: 3,
+                },
+                ScriptEffect::SpawnPrefab {
+                    prefab: "zombie_grunt".to_string(),
+                    pos: [4.5, 64.0, -2.5],
+                },
+                ScriptEffect::LoadScene {
+                    scene: "crypt".to_string(),
+                    spawn: "entry".to_string(),
+                },
+                ScriptEffect::SaveGame(2),
+                ScriptEffect::LoadGame(2),
+            ]
+        );
+    }
+
+    #[test]
+    fn rhai_import_vars_visible_to_get_var() {
+        let mut rt = ScriptRuntime::new(
+            r#"
+            fn on_start() {
+                let hero = get_var("hero");
+                let g = get_num("gold");
+                set_num("gold", g + 25.0);
+                log(hero + ":" + get_var("gold"));
+            }
+            "#,
+        );
+        assert!(rt.last_error.is_none());
+
+        let mut incoming = BTreeMap::new();
+        incoming.insert("hero".to_string(), "Alex".to_string());
+        incoming.insert("gold".to_string(), "100".to_string());
+        rt.import_vars(&incoming);
+
+        let eff = rt.call_on_start();
+        assert_eq!(eff, vec![ScriptEffect::Log("Alex:125".to_string())]);
+        let exported = rt.export_vars();
+        assert_eq!(exported.get("gold").map(String::as_str), Some("125"));
+        assert_eq!(exported.get("hero").map(String::as_str), Some("Alex"));
     }
 }

@@ -5,14 +5,22 @@
 //! sized GPU texture (`RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC`) with zero CPU copies.
 //!
 //! Supported real-time GPU effects:
-//! - Optional Retro Pixelate UV quantization (`retro_pixel_size > 1.0`)
 //! - Optional VHS / CRT barrel curvature, horizontal tracking wobble, scanlines & static
+//! - Optional Retro Pixelate UV quantization (`retro_pixel_size > 1.0`)
+//! - Targeted or Full-Screen Censor Mosaic (`censor_mosaic > 0.001` inside `censor_rect`)
 //! - Optional Glitch animated horizontal slice tearing & RGB channel split
 //! - Radial Chromatic Aberration
 //! - 9-tap Poisson disc Depth of Field (DoF) radial bokeh blur
+//! - 9-tap Full-Screen Gaussian/Poisson Blur (`blur_strength`)
+//! - 5-tap Cinematic Radial Zoom Blur (`radial_blur`)
+//! - 8-tap Soft Highlight Bloom Glow (`bloom_glow`)
 //! - Exposure, Contrast, Saturation, Temperature & Tint color grading
+//! - Smooth Rec.709 Grayscale / Monochrome Mix (`grayscale_mix`)
+//! - Negative / Horror Color Invert Mix (`invert_mix`)
 //! - Retro Color Posterization (`retro_color_steps >= 2.0`)
+//! - High-Frequency TV/Horror Static Noise (`static_noise`)
 //! - Animated Film Grain & elliptical Vignette
+//! - Live hot-reloadable Custom WGSL snippet (`// __STUDIO_CUSTOM_FX__`)
 //! - Cinematic Letterbox / Pillarbox bars (`letterbox_aspect > 0.0`)
 //! - Fade-to-Black (`fade_black`) & White Flash (`flash_white`)
 //!
@@ -23,10 +31,26 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
 use studio_cinematics::{CameraLensConfig, CinematicsState, PostFxStack};
 
-const UNIFORM_FLOATS: usize = 24;
+/// Default custom WGSL snippet re-exported for live shader editing and hot-reload.
+#[allow(unused_imports)]
+pub use studio_cinematics::DEFAULT_CUSTOM_WGSL_SNIPPET;
+
+/// Hook marker inside [`POSTFX_WGSL`] where user custom WGSL snippets are substituted.
+pub const CUSTOM_FX_HOOK_MARKER: &str = "// __STUDIO_CUSTOM_FX__";
+
+const UNIFORM_FLOATS: usize = 44;
 const UNIFORM_BYTES: usize = UNIFORM_FLOATS * std::mem::size_of::<f32>();
+
+/// Builds the full WGSL source by substituting `custom_snippet` into [`POSTFX_WGSL`] at
+/// [`CUSTOM_FX_HOOK_MARKER`].
+pub fn build_postfx_wgsl_source(custom_snippet: &str) -> String {
+    POSTFX_WGSL.replace(CUSTOM_FX_HOOK_MARKER, custom_snippet)
+}
 
 /// Public GPU shader source exposed for validation and inspection.
 pub const POSTFX_WGSL: &str = r#"
@@ -43,6 +67,16 @@ struct PostFxUniforms {
     framing: vec4<f32>,
     // x: focus_distance, y: focus_center_x, z: focus_center_y, w: aperture_fstop
     dof_focus: vec4<f32>,
+    // x: blur_strength, y: censor_mosaic, z: static_noise, w: grayscale_mix
+    camera_fx_a: vec4<f32>,
+    // x: x_min, y: y_min, z: x_max, w: y_max (normalized [0..1] censor region)
+    censor_rect: vec4<f32>,
+    // x: bloom_glow, y: radial_blur, z: invert_mix, w: custom_strength
+    camera_fx_b: vec4<f32>,
+    // x: fisheye_curvature, y: crt_scanlines, z: crt_phosphor_mask, w: crt_bezel
+    crt_optics: vec4<f32>,
+    // x: crt_flicker, y: lcd_green_mix, z: reserved, w: reserved
+    crt_fx: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -127,20 +161,71 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let focus_dist = max(u.dof_focus.x, 0.5);
     let focus_center = u.dof_focus.yz;
 
+    let blur_strength = clamp(u.camera_fx_a.x, 0.0, 1.0);
+    let censor_mosaic = clamp(u.camera_fx_a.y, 0.0, 1.0);
+    let static_noise = clamp(u.camera_fx_a.z, 0.0, 1.0);
+    let grayscale_mix = clamp(u.camera_fx_a.w, 0.0, 1.0);
+
+    let censor_min = min(u.censor_rect.xy, u.censor_rect.zw);
+    let censor_max = max(u.censor_rect.xy, u.censor_rect.zw);
+
+    let bloom_glow = clamp(u.camera_fx_b.x, 0.0, 1.0);
+    let radial_blur = clamp(u.camera_fx_b.y, 0.0, 1.0);
+    let invert_mix = clamp(u.camera_fx_b.z, 0.0, 1.0);
+    let custom_strength = clamp(u.camera_fx_b.w, 0.0, 1.0);
+
+    let fisheye_curve = clamp(u.crt_optics.x, 0.0, 1.0);
+    let crt_scanlines = clamp(u.crt_optics.y, 0.0, 1.0);
+    let crt_phosphor = clamp(u.crt_optics.z, 0.0, 1.0);
+    let crt_bezel = clamp(u.crt_optics.w, 0.0, 1.0);
+    let crt_flicker = clamp(u.crt_fx.x, 0.0, 1.0);
+    let lcd_green_mix = clamp(u.crt_fx.y, 0.0, 1.0);
+
+    let aspect = res.x / res.y;
+    let aspect_inv = vec2<f32>(1.0 / aspect, 1.0);
+
     var uv = in.uv;
     var crt_outside = false;
+    var bezel_mask = 1.0;
+    var crt_rim_highlight = 0.0;
 
-    // 1. VHS / CRT barrel curvature + horizontal tracking wobble
-    if (vhs > 0.001) {
+    // 1. Standalone Fisheye / Retro CRT Barrel Curvature + Optional VHS Tracking Wobble
+    let total_curve = fisheye_curve * 0.36 + vhs * 0.14;
+    if (total_curve > 0.001 || crt_bezel > 0.001) {
         let centered = uv * 2.0 - vec2<f32>(1.0);
-        let r2 = dot(centered, centered);
-        let curved = centered * (1.0 + vhs * 0.14 * r2);
+        // Gentle edge pull-in keeps HUD corners readable inside the curved glass tube.
+        let zoom_comp = 1.0 - fisheye_curve * 0.045;
+        let c_scaled = centered * zoom_comp;
+        let r2 = dot(c_scaled, c_scaled);
+        let r4 = r2 * r2;
+        let curved = c_scaled * (1.0 + total_curve * r2 + fisheye_curve * 0.08 * r4);
         uv = curved * 0.5 + vec2<f32>(0.5);
 
         if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
             crt_outside = true;
         }
 
+        if (crt_bezel > 0.001) {
+            // Superellipse rounded CRT TV bezel mask + subtle inner bevel highlight
+            let ax = abs(curved.x);
+            let ay = abs(curved.y);
+            let ax2 = ax * ax;
+            let ay2 = ay * ay;
+            let ax4 = ax2 * ax2;
+            let ay4 = ay2 * ay2;
+            let super_d = ax4 * ax4 + ay4 * ay4;
+            let edge = mix(1.06, 0.96, crt_bezel);
+            let mask_val = 1.0 - smoothstep(edge - 0.045, edge + 0.015, super_d);
+            bezel_mask = mix(1.0, mask_val, crt_bezel);
+            let rim = smoothstep(edge - 0.10, edge - 0.02, super_d) * mask_val;
+            crt_rim_highlight = rim * crt_bezel;
+            if (bezel_mask < 0.01) {
+                crt_outside = true;
+            }
+        }
+    }
+
+    if (vhs > 0.001) {
         // Subtle horizontal tape jitter + slow scrolling tracking band
         let wave = sin(uv.y * 160.0 + time * 11.0) * 0.0012 * vhs;
         let band_pos = fract(time * 0.14);
@@ -156,7 +241,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         uv = (floor(uv * grid) + vec2<f32>(0.5, 0.5)) / grid;
     }
 
-    // 3. Glitch animated horizontal slice offset + RGB channel split
+    // 3. Targeted or Full-Screen Censor Mosaic UV quantization
+    if (censor_mosaic > 0.001
+        && uv.x >= censor_min.x
+        && uv.x <= censor_max.x
+        && uv.y >= censor_min.y
+        && uv.y <= censor_max.y
+    ) {
+        let block_px = mix(4.0, 48.0, censor_mosaic);
+        let mosaic_grid = max(res / block_px, vec2<f32>(1.0, 1.0));
+        let snapped = (floor(uv * mosaic_grid) + vec2<f32>(0.5, 0.5)) / mosaic_grid;
+        uv = clamp(snapped, censor_min, censor_max);
+    }
+
+    // 4. Glitch animated horizontal slice offset + RGB channel split
     var glitch_split_x = 0.0;
     if (glitch > 0.001) {
         let t_step = floor(time * 14.0);
@@ -175,18 +273,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         glitch_split_x = glitch * 0.016 * (0.5 + 0.5 * sin(time * 19.0 + band));
     }
 
-    // 4. Chromatic Aberration radial offset (+ VHS chroma bleed)
+    // 5. Chromatic Aberration radial offset (+ curved CRT corner misconvergence & VHS chroma bleed)
     let from_center = uv - vec2<f32>(0.5, 0.5);
-    let ca_radial = from_center * (chromatic_ab * 0.018);
+    let radial_ca_strength = chromatic_ab + fisheye_curve * 0.14;
+    let ca_radial = from_center * (radial_ca_strength * 0.018);
     let vhs_chroma = vec2<f32>(vhs * 0.0035, 0.0);
     let total_ca = ca_radial + vhs_chroma;
 
-    // 5. DoF / Radial Focus 9-tap Poisson disc bokeh blur
+    // 6. DoF / Radial Focus 9-tap Poisson disc bokeh blur
     var rgb: vec3<f32>;
     if (crt_outside) {
         rgb = vec3<f32>(0.015, 0.015, 0.02);
     } else if (dof_strength > 0.001) {
-        let aspect = res.x / res.y;
         let delta = (uv - focus_center) * vec2<f32>(aspect, 1.0);
         let radial = length(delta);
         let focus_scale = clamp(6.0 / focus_dist, 0.35, 1.45);
@@ -204,7 +302,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 vec2<f32>( 0.5000,  0.5000),
                 vec2<f32>(-0.5000, -0.5000),
             );
-            let aspect_inv = vec2<f32>(1.0 / aspect, 1.0);
             let center_sample = sample_chromatic(uv, total_ca, glitch_split_x);
             var accum = center_sample * (1.0 + 0.35 * luma709(center_sample));
             var weight_sum = 1.0 + 0.35 * luma709(center_sample);
@@ -224,7 +321,69 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         rgb = sample_chromatic(uv, total_ca, glitch_split_x);
     }
 
-    // 6. Exposure, Temperature/Tint, Contrast & Saturation Color Grading
+    // 7. Full-Screen 9-tap Gaussian/Poisson Blur (Difuminado)
+    if (blur_strength > 0.001 && !crt_outside) {
+        let blur_radius = blur_strength * (14.0 / res.y);
+        var blur_dirs = array<vec2<f32>, 8>(
+            vec2<f32>( 1.0,  0.0),
+            vec2<f32>(-1.0,  0.0),
+            vec2<f32>( 0.0,  1.0),
+            vec2<f32>( 0.0, -1.0),
+            vec2<f32>( 0.55,  0.55),
+            vec2<f32>(-0.55,  0.55),
+            vec2<f32>( 0.55, -0.55),
+            vec2<f32>(-0.55, -0.55),
+        );
+        var blur_weights = array<f32, 8>(
+            0.08, 0.08, 0.08, 0.08,
+            0.11, 0.11, 0.11, 0.11,
+        );
+        var blur_accum = rgb * 0.24;
+        for (var bi = 0u; bi < 8u; bi = bi + 1u) {
+            let b_uv = uv + blur_dirs[bi] * blur_radius * aspect_inv;
+            let b_tap = sample_chromatic(b_uv, total_ca * 0.5, glitch_split_x * 0.5);
+            blur_accum = blur_accum + b_tap * blur_weights[bi];
+        }
+        rgb = blur_accum;
+    }
+
+    // 8. 5-tap Cinematic Radial Zoom Blur toward screen center
+    if (radial_blur > 0.001 && !crt_outside) {
+        let to_center = (vec2<f32>(0.5, 0.5) - uv) * (radial_blur * 0.14);
+        var r_accum = rgb * 0.34;
+        r_accum = r_accum + sample_clamped(uv + to_center * 0.25) * 0.24;
+        r_accum = r_accum + sample_clamped(uv + to_center * 0.50) * 0.18;
+        r_accum = r_accum + sample_clamped(uv + to_center * 0.75) * 0.14;
+        r_accum = r_accum + sample_clamped(uv + to_center * 1.00) * 0.10;
+        rgb = r_accum;
+    }
+
+    // 9. Soft Highlight Bloom Glow
+    if (bloom_glow > 0.001 && !crt_outside) {
+        let bloom_r = mix(5.0, 16.0, bloom_glow) / res.y;
+        var bloom_dirs = array<vec2<f32>, 8>(
+            vec2<f32>( 1.0,  0.0),
+            vec2<f32>(-1.0,  0.0),
+            vec2<f32>( 0.0,  1.0),
+            vec2<f32>( 0.0, -1.0),
+            vec2<f32>( 0.7071,  0.7071),
+            vec2<f32>(-0.7071,  0.7071),
+            vec2<f32>( 0.7071, -0.7071),
+            vec2<f32>(-0.7071, -0.7071),
+        );
+        var bright_sum = vec3<f32>(0.0);
+        for (var li = 0u; li < 8u; li = li + 1u) {
+            let s_inner = sample_clamped(uv + bloom_dirs[li] * (bloom_r * 0.55) * aspect_inv);
+            let k_inner = smoothstep(0.55, 1.05, luma709(s_inner));
+            let s_outer = sample_clamped(uv + bloom_dirs[li] * bloom_r * aspect_inv);
+            let k_outer = smoothstep(0.55, 1.05, luma709(s_outer));
+            bright_sum = bright_sum + s_inner * k_inner * 0.65 + s_outer * k_outer * 0.35;
+        }
+        let bloom_avg = bright_sum * 0.125;
+        rgb = rgb + bloom_avg * vec3<f32>(1.04, 1.00, 0.96) * (bloom_glow * 1.15);
+    }
+
+    // 10. Exposure, Temperature/Tint, Contrast & Saturation Color Grading
     rgb = rgb * exp2(exposure);
 
     // Warm/cool temperature & green/magenta tint balance
@@ -238,39 +397,124 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     rgb = (rgb - vec3<f32>(0.5)) * contrast + vec3<f32>(0.5);
 
     // Saturation using Rec.709 luminance
-    let lum = luma709(rgb);
-    rgb = mix(vec3<f32>(lum), rgb, saturation);
+    let base_lum = luma709(rgb);
+    rgb = mix(vec3<f32>(base_lum), rgb, saturation);
     rgb = max(rgb, vec3<f32>(0.0));
 
-    // 7. Retro Posterization (PS1-style color quantization)
+    // 11. Dedicated Smooth Grayscale / Monochrome Mix
+    if (grayscale_mix > 0.001) {
+        let mono_lum = luma709(rgb);
+        rgb = mix(rgb, vec3<f32>(mono_lum), grayscale_mix);
+    }
+
+    // 12. Negative / Horror Color Inversion Mix
+    if (invert_mix > 0.001) {
+        let inverted = vec3<f32>(1.0) - clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        rgb = mix(rgb, inverted, invert_mix);
+    }
+
+    // 13. Retro Posterization (PS1-style color quantization)
     if (color_steps >= 2.0) {
         let steps = max(floor(color_steps), 2.0);
         rgb = floor(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * steps + vec3<f32>(0.5)) / steps;
     }
 
-    // 8. VHS Scanlines & subtle tape snow
-    if (vhs > 0.001 && !crt_outside) {
-        let scan = 0.5 + 0.5 * sin(in.clip_pos.y * 3.14159265);
-        rgb = rgb * (1.0 - vhs * 0.26 * (1.0 - scan));
-        let snow = (hash12(in.clip_pos.xy + vec2<f32>(fract(time * 29.0) * 512.0, fract(time * 17.0) * 512.0)) - 0.5);
-        rgb = rgb + vec3<f32>(snow * vhs * 0.08);
+    // 14. Dedicated Retro CRT Scanlines, RGB Aperture-Grille Phosphor Mask, Flicker & GameBoy LCD
+    if (!crt_outside) {
+        if (lcd_green_mix > 0.001) {
+            let lum = clamp(luma709(rgb), 0.0, 1.0);
+            let q = floor(lum * 3.999);
+            var gb = vec3<f32>(0.059, 0.220, 0.059);
+            if (q >= 3.0) {
+                gb = vec3<f32>(0.608, 0.737, 0.059);
+            } else if (q >= 2.0) {
+                gb = vec3<f32>(0.545, 0.675, 0.059);
+            } else if (q >= 1.0) {
+                gb = vec3<f32>(0.188, 0.384, 0.188);
+            }
+            // Subtle dot-matrix pixel grid for handheld LCD authenticity
+            let dot_grid = 0.92 + 0.08 * sin(uv.x * res.x * 0.85) * sin(uv.y * res.y * 0.85);
+            rgb = mix(rgb, gb * dot_grid, lcd_green_mix);
+        }
+
+        if (crt_scanlines > 0.001) {
+            // 270 virtual CRT phosphor lines along curved UV.y so scanlines stay razor-crisp on 1080p/4K
+            let scan_wave = 0.5 + 0.5 * sin(uv.y * 270.0 * 6.2831853);
+            let scan_mul = 1.0 - crt_scanlines * 0.34 * (1.0 - scan_wave);
+            rgb = rgb * scan_mul * (1.0 + crt_scanlines * 0.10);
+        }
+
+        if (crt_phosphor > 0.001) {
+            // Aperture-grille RGB subpixel triad stripes with brightness compensation
+            let triad = i32(floor(in.clip_pos.x)) % 3;
+            var mask_rgb = vec3<f32>(0.84, 0.84, 0.84);
+            if (triad == 0) {
+                mask_rgb = vec3<f32>(1.24, 0.84, 0.84);
+            } else if (triad == 1) {
+                mask_rgb = vec3<f32>(0.84, 1.24, 0.84);
+            } else {
+                mask_rgb = vec3<f32>(0.84, 0.84, 1.24);
+            }
+            rgb = rgb * mix(vec3<f32>(1.0), mask_rgb, crt_phosphor);
+        }
+
+        if (crt_flicker > 0.001) {
+            // Gentle 60Hz phosphor pulse + slow rolling CRT sync bar
+            let hum = 1.0 + sin(time * 58.0) * 0.014 * crt_flicker;
+            let roll_bar = 0.5 + 0.5 * sin(uv.y * 7.5 - time * 4.2);
+            let roll_boost = 1.0 + (roll_bar - 0.5) * 0.045 * crt_flicker;
+            rgb = rgb * hum * roll_boost;
+        }
+
+        if (vhs > 0.001) {
+            let scan = 0.5 + 0.5 * sin(in.clip_pos.y * 3.14159265);
+            rgb = rgb * (1.0 - vhs * 0.22 * (1.0 - scan));
+            let snow = (hash12(in.clip_pos.xy + vec2<f32>(fract(time * 29.0) * 512.0, fract(time * 17.0) * 512.0)) - 0.5);
+            rgb = rgb + vec3<f32>(snow * vhs * 0.08);
+        }
     }
 
-    // 9. Animated Film Grain
+    // 15. High-Frequency TV / Horror Static Noise
+    if (static_noise > 0.001) {
+        let st_seed = floor(in.clip_pos.xy)
+            + vec2<f32>(fract(time * 67.0) * 1021.0, fract(time * 43.0) * 887.0);
+        let n_val = hash12(st_seed);
+        let static_rgb = vec3<f32>(n_val);
+        rgb = mix(rgb, static_rgb, static_noise * 0.80);
+    }
+
+    // 16. Animated Film Grain
     if (film_grain > 0.001) {
         let grain_seed = in.clip_pos.xy + vec2<f32>(fract(time * 37.0) * 997.0, fract(time * 53.0) * 613.0);
         let grain = hash12(grain_seed) - 0.5;
         rgb = rgb + vec3<f32>(grain * film_grain * 0.16);
     }
 
-    // 10. Vignette (smooth elliptical darkening toward edges)
-    if (vignette > 0.001) {
-        let v_pos = (in.uv - vec2<f32>(0.5, 0.5)) * vec2<f32>(1.15, 1.0);
+    // 17. Live Hot-Reloadable Custom WGSL Hook
+    // Exposes mutable `col: vec3<f32>`, `uv: vec2<f32>`, `time: f32`, `custom_strength: f32`.
+    var col = rgb;
+    {
+        // __STUDIO_CUSTOM_FX__
+    }
+    rgb = col;
+
+    // 18. Vignette & Rounded CRT TV Glass Bezel + Glass Reflection
+    if (vignette > 0.001 && !crt_outside) {
+        let v_pos = (uv - vec2<f32>(0.5, 0.5)) * vec2<f32>(1.15, 1.0);
         let v_mask = smoothstep(0.32, 1.12, length(v_pos));
         rgb = rgb * (1.0 - v_mask * vignette * 0.85);
     }
+    if (crt_bezel > 0.001) {
+        // Faint curved glass reflection along upper-left corner of the CRT tube
+        let glare_d = length((uv - vec2<f32>(0.24, 0.18)) * vec2<f32>(1.0, 1.6));
+        let glass_glare = (1.0 - smoothstep(0.0, 0.55, glare_d)) * 0.045 * crt_bezel * bezel_mask;
+        let rim_shadow = 1.0 - crt_rim_highlight * 0.42;
+        let tube_col = rgb * rim_shadow + vec3<f32>(glass_glare * 0.92, glass_glare * 0.97, glass_glare * 1.05);
+        let bezel_col = vec3<f32>(0.016, 0.018, 0.024);
+        rgb = mix(bezel_col, tube_col, bezel_mask);
+    }
 
-    // 11. Cinematic Letterbox / Pillarbox Bars
+    // 19. Cinematic Letterbox / Pillarbox Bars
     if (letterbox_aspect > 0.01) {
         let screen_aspect = res.x / res.y;
         if (letterbox_aspect > screen_aspect) {
@@ -286,7 +530,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // 12. Fade-to-Black & White Flash transitions
+    // 20. Fade-to-Black & White Flash transitions
     rgb = mix(rgb, vec3<f32>(0.0), fade_black);
     rgb = mix(rgb, vec3<f32>(1.0), flash_white);
 
@@ -318,6 +562,21 @@ pub struct PostFxGpuParams {
     pub focus_distance: f32,
     pub focus_center: [f32; 2],
     pub aperture_fstop: f32,
+    pub blur_strength: f32,
+    pub censor_mosaic: f32,
+    pub censor_rect: [f32; 4],
+    pub static_noise: f32,
+    pub grayscale_mix: f32,
+    pub bloom_glow: f32,
+    pub radial_blur: f32,
+    pub invert_mix: f32,
+    pub fisheye_curvature: f32,
+    pub crt_scanlines: f32,
+    pub crt_phosphor_mask: f32,
+    pub crt_bezel: f32,
+    pub crt_flicker: f32,
+    pub lcd_green_mix: f32,
+    pub custom_strength: f32,
 }
 
 impl Default for PostFxGpuParams {
@@ -344,6 +603,21 @@ impl Default for PostFxGpuParams {
             focus_distance: 8.0,
             focus_center: [0.5, 0.5],
             aperture_fstop: 2.8,
+            blur_strength: 0.0,
+            censor_mosaic: 0.0,
+            censor_rect: [0.0, 0.0, 1.0, 1.0],
+            static_noise: 0.0,
+            grayscale_mix: 0.0,
+            bloom_glow: 0.0,
+            radial_blur: 0.0,
+            invert_mix: 0.0,
+            fisheye_curvature: 0.0,
+            crt_scanlines: 0.0,
+            crt_phosphor_mask: 0.0,
+            crt_bezel: 0.0,
+            crt_flicker: 0.0,
+            lcd_green_mix: 0.0,
+            custom_strength: 0.0,
         }
     }
 }
@@ -383,6 +657,25 @@ impl PostFxGpuParams {
             focus_distance: lens.focus_distance,
             focus_center,
             aperture_fstop: lens.aperture_fstop,
+            blur_strength: stack.blur_strength,
+            censor_mosaic: stack.censor_mosaic,
+            censor_rect: stack.censor_rect,
+            static_noise: stack.static_noise,
+            grayscale_mix: stack.grayscale_mix,
+            bloom_glow: stack.bloom_glow,
+            radial_blur: stack.radial_blur,
+            invert_mix: stack.invert_mix,
+            fisheye_curvature: stack.fisheye_curvature,
+            crt_scanlines: stack.crt_scanlines,
+            crt_phosphor_mask: stack.crt_phosphor_mask,
+            crt_bezel: stack.crt_bezel,
+            crt_flicker: stack.crt_flicker,
+            lcd_green_mix: stack.lcd_green_mix,
+            custom_strength: if stack.custom_wgsl_enabled {
+                stack.custom_strength
+            } else {
+                0.0
+            },
         }
     }
 
@@ -392,11 +685,16 @@ impl PostFxGpuParams {
         time_seconds: f32,
         focus_center: [f32; 2],
     ) -> Self {
-        Self::from_stack(&cinematics.postfx, &cinematics.lens, time_seconds, focus_center)
+        Self::from_stack(
+            &cinematics.postfx,
+            &cinematics.lens,
+            time_seconds,
+            focus_center,
+        )
     }
 }
 
-/// 16-byte-aligned uniform block (`6 x vec4<f32>` = 96 bytes) matching `PostFxUniforms` in WGSL.
+/// 16-byte-aligned uniform block (`11 x vec4<f32>` = 44 floats = 176 bytes) matching `PostFxUniforms` in WGSL.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 struct PostFxUniforms {
@@ -406,6 +704,11 @@ struct PostFxUniforms {
     stylized: [f32; 4],
     framing: [f32; 4],
     dof_focus: [f32; 4],
+    camera_fx_a: [f32; 4],
+    censor_rect: [f32; 4],
+    camera_fx_b: [f32; 4],
+    crt_optics: [f32; 4],
+    crt_fx: [f32; 4],
 }
 
 impl PostFxUniforms {
@@ -437,6 +740,21 @@ impl PostFxUniforms {
                 p.focus_center[1],
                 p.aperture_fstop,
             ],
+            camera_fx_a: [
+                p.blur_strength,
+                p.censor_mosaic,
+                p.static_noise,
+                p.grayscale_mix,
+            ],
+            censor_rect: p.censor_rect,
+            camera_fx_b: [p.bloom_glow, p.radial_blur, p.invert_mix, p.custom_strength],
+            crt_optics: [
+                p.fisheye_curvature,
+                p.crt_scanlines,
+                p.crt_phosphor_mask,
+                p.crt_bezel,
+            ],
+            crt_fx: [p.crt_flicker, p.lcd_green_mix, 0.0, 0.0],
         }
     }
 
@@ -449,6 +767,11 @@ impl PostFxUniforms {
             self.stylized,
             self.framing,
             self.dof_focus,
+            self.camera_fx_a,
+            self.censor_rect,
+            self.camera_fx_b,
+            self.crt_optics,
+            self.crt_fx,
         ];
         let mut out = [0u8; UNIFORM_BYTES];
         let mut offset = 0usize;
@@ -460,6 +783,131 @@ impl PostFxUniforms {
         }
         out
     }
+}
+
+/// Pops a `wgpu 30` [`wgpu::ErrorScopeGuard`] synchronously without `unsafe` or external async executors.
+fn pop_error_scope_sync(
+    device: &wgpu::Device,
+    scope: wgpu::ErrorScopeGuard,
+) -> Option<wgpu::Error> {
+    let mut fut = pin!(scope.pop());
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    for _ in 0..16 {
+        if let Poll::Ready(err) = fut.as_mut().poll(&mut cx) {
+            return err;
+        }
+        let _ = device.poll(wgpu::PollType::Poll);
+    }
+    None
+}
+
+fn create_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("studio_postfx_bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+fn create_render_pipeline_raw(
+    device: &wgpu::Device,
+    bind_group_layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    wgsl_source: &str,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("studio_postfx_shader"),
+        source: wgpu::ShaderSource::Wgsl(wgsl_source.into()),
+    });
+
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("studio_postfx_pipeline_layout"),
+        bind_group_layouts: &[Some(bind_group_layout)],
+        immediate_size: 0,
+    });
+
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("studio_postfx_pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Compiles a PostFX shader & render pipeline inside nested `wgpu` Validation + Internal error
+/// scopes so malformed user WGSL never panics or crashes the GPU device.
+fn create_render_pipeline_validated(
+    device: &wgpu::Device,
+    bind_group_layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    wgsl_source: &str,
+) -> Result<wgpu::RenderPipeline, String> {
+    let internal_scope = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+
+    let pipeline = create_render_pipeline_raw(device, bind_group_layout, format, wgsl_source);
+
+    // Pop scopes strictly in LIFO order.
+    let validation_err = pop_error_scope_sync(device, validation_scope);
+    let internal_err = pop_error_scope_sync(device, internal_scope);
+
+    if let Some(err) = validation_err {
+        return Err(err.to_string());
+    }
+    if let Some(err) = internal_err {
+        return Err(err.to_string());
+    }
+    Ok(pipeline)
 }
 
 /// Real-time `wgpu 30` full-screen post-processing render pass for a single viewport.
@@ -502,78 +950,8 @@ impl PostFxPass {
             mapped_at_creation: false,
         });
 
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("studio_postfx_bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
-        });
-
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("studio_postfx_shader"),
-            source: wgpu::ShaderSource::Wgsl(POSTFX_WGSL.into()),
-        });
-
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("studio_postfx_pipeline_layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
-            immediate_size: 0,
-        });
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("studio_postfx_pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let bind_group_layout = create_bind_group_layout(device);
+        let pipeline = create_render_pipeline_raw(device, &bind_group_layout, format, POSTFX_WGSL);
 
         Self {
             format,
@@ -585,6 +963,29 @@ impl PostFxPass {
             bind_group_layout,
             pipeline,
         }
+    }
+
+    /// Hot-reloads this pass's GPU pipeline with a user WGSL snippet substituted into
+    /// [`CUSTOM_FX_HOOK_MARKER`]. On compilation error, the previous working pipeline stays active.
+    pub fn apply_custom_wgsl_snippet(
+        &mut self,
+        device: &wgpu::Device,
+        snippet: &str,
+    ) -> Result<(), String> {
+        let source = build_postfx_wgsl_source(snippet);
+        let new_pipeline = create_render_pipeline_validated(
+            device,
+            &self.bind_group_layout,
+            self.format,
+            &source,
+        )?;
+        self.pipeline = new_pipeline;
+        Ok(())
+    }
+
+    /// Resets this pass back to the built-in [`POSTFX_WGSL`] pipeline without custom WGSL.
+    pub fn reset_custom_wgsl(&mut self, device: &wgpu::Device) -> Result<(), String> {
+        self.apply_custom_wgsl_snippet(device, "")
     }
 
     /// Ensures the internal output texture matches `(width, height)`, recreating it only when
@@ -690,6 +1091,7 @@ impl PostFxPass {
 #[derive(Default)]
 pub struct PostFxPool {
     passes: BTreeMap<u64, PostFxPass>,
+    active_custom_wgsl: Option<String>,
 }
 
 impl PostFxPool {
@@ -697,7 +1099,67 @@ impl PostFxPool {
     pub fn new() -> Self {
         Self {
             passes: BTreeMap::new(),
+            active_custom_wgsl: None,
         }
+    }
+
+    /// Returns the currently active validated custom WGSL snippet, if any.
+    pub fn active_custom_wgsl(&self) -> Option<&str> {
+        self.active_custom_wgsl.as_deref()
+    }
+
+    /// Hot-reloads every pooled viewport's PostFX render pipeline with a user-authored WGSL
+    /// snippet substituted into [`CUSTOM_FX_HOOK_MARKER`].
+    ///
+    /// Validation runs inside `wgpu` Validation + Internal error scopes. If compilation fails,
+    /// all existing working viewport pipelines remain untouched and `Err(message)` is returned.
+    pub fn apply_custom_wgsl_snippet(
+        &mut self,
+        device: &wgpu::Device,
+        snippet: &str,
+    ) -> Result<(), String> {
+        let source = build_postfx_wgsl_source(snippet);
+
+        if self.passes.is_empty() {
+            // Validate shader syntax & pipeline layout even before the first viewport initializes.
+            let temp_bgl = create_bind_group_layout(device);
+            let _ = create_render_pipeline_validated(
+                device,
+                &temp_bgl,
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+                &source,
+            )?;
+        } else {
+            // Compile all target formats first so swaps are atomic across viewports.
+            let mut compiled: Vec<(u64, wgpu::RenderPipeline)> =
+                Vec::with_capacity(self.passes.len());
+            for (&viewport_id, pass) in &self.passes {
+                let new_pipeline = create_render_pipeline_validated(
+                    device,
+                    &pass.bind_group_layout,
+                    pass.format,
+                    &source,
+                )?;
+                compiled.push((viewport_id, new_pipeline));
+            }
+            for (viewport_id, new_pipeline) in compiled {
+                if let Some(pass) = self.passes.get_mut(&viewport_id) {
+                    pass.pipeline = new_pipeline;
+                }
+            }
+        }
+
+        if snippet.trim().is_empty() {
+            self.active_custom_wgsl = None;
+        } else {
+            self.active_custom_wgsl = Some(snippet.to_string());
+        }
+        Ok(())
+    }
+
+    /// Resets all pooled viewports back to the default built-in [`POSTFX_WGSL`] shader.
+    pub fn reset_custom_wgsl(&mut self, device: &wgpu::Device) -> Result<(), String> {
+        self.apply_custom_wgsl_snippet(device, "")
     }
 
     /// Number of active viewport PostFX passes currently pooled.
@@ -742,8 +1204,11 @@ impl PostFxPool {
             .get(&viewport_id)
             .is_none_or(|p| p.format() != format);
         if needs_new {
-            self.passes
-                .insert(viewport_id, PostFxPass::new(device, format, width, height));
+            let mut pass = PostFxPass::new(device, format, width, height);
+            if let Some(ref snippet) = self.active_custom_wgsl {
+                let _ = pass.apply_custom_wgsl_snippet(device, snippet);
+            }
+            self.passes.insert(viewport_id, pass);
             let pass = self
                 .passes
                 .get_mut(&viewport_id)

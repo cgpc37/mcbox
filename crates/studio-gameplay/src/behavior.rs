@@ -24,6 +24,13 @@ pub enum GameEvent {
     Tick { dt: f32 },
     Damage { amount: f32, cause: String },
     FallDamage { distance: f32, damage: f32 },
+    EntityDied { entity: String, killer: String },
+    ItemPickedUp { item: String, count: u32 },
+    Custom {
+        name: String,
+        #[serde(default)]
+        payload: BTreeMap<String, String>,
+    },
 }
 
 /// Discriminant matching [`GameEvent`] variants for declarative trigger filtering.
@@ -38,10 +45,13 @@ pub enum GameEventKind {
     Tick,
     Damage,
     FallDamage,
+    EntityDied,
+    ItemPickedUp,
+    Custom,
 }
 
 impl GameEventKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::BlockPlaced,
         Self::BlockBroken,
         Self::ItemUsed,
@@ -50,6 +60,9 @@ impl GameEventKind {
         Self::Tick,
         Self::Damage,
         Self::FallDamage,
+        Self::EntityDied,
+        Self::ItemPickedUp,
+        Self::Custom,
     ];
 
     pub fn label(self) -> &'static str {
@@ -62,6 +75,9 @@ impl GameEventKind {
             Self::Tick => "Tick",
             Self::Damage => "Damage",
             Self::FallDamage => "FallDamage",
+            Self::EntityDied => "EntityDied",
+            Self::ItemPickedUp => "ItemPickedUp",
+            Self::Custom => "Custom",
         }
     }
 }
@@ -77,6 +93,9 @@ impl GameEvent {
             Self::Tick { .. } => GameEventKind::Tick,
             Self::Damage { .. } => GameEventKind::Damage,
             Self::FallDamage { .. } => GameEventKind::FallDamage,
+            Self::EntityDied { .. } => GameEventKind::EntityDied,
+            Self::ItemPickedUp { .. } => GameEventKind::ItemPickedUp,
+            Self::Custom { .. } => GameEventKind::Custom,
         }
     }
 }
@@ -95,6 +114,10 @@ pub enum Condition {
     HealthAbove { value: f32 },
     FlagEquals { key: String, value: String },
     RuleEnabled { key: String },
+    StatBelow { stat: String, value: f64 },
+    StatAbove { stat: String, value: f64 },
+    QuestState { quest: String, state: String },
+    HasCustomItem { item: String, count: u32 },
 }
 
 impl Condition {
@@ -107,7 +130,8 @@ impl Condition {
                 _ => false,
             },
             Self::ItemEquals { item } => match event {
-                GameEvent::ItemUsed { item: used } => used == item,
+                GameEvent::ItemUsed { item: used }
+                | GameEvent::ItemPickedUp { item: used, .. } => used == item,
                 _ => false,
             },
             Self::NpcEquals { npc } => match event {
@@ -135,6 +159,14 @@ impl Condition {
             Self::RuleEnabled { key } => {
                 ctx.rules.and_then(|r| r.get(key)) == Some(RuleValue::Bool(true))
             }
+            Self::StatBelow { stat, value } => ctx.stats.get(stat).is_some_and(|v| *v < *value),
+            Self::StatAbove { stat, value } => ctx.stats.get(stat).is_some_and(|v| *v > *value),
+            Self::QuestState { quest, state } => {
+                ctx.quest_states.get(quest).map(String::as_str) == Some(state.as_str())
+            }
+            Self::HasCustomItem { item, count } => {
+                ctx.items.get(item).copied().unwrap_or(0) >= *count
+            }
         }
     }
 }
@@ -156,6 +188,11 @@ pub enum BehaviorAction {
     RunMcCommand { command: String },
     SummonMob { kind: String, offset: [f32; 3] },
     SetGamerule { rule: String, value: String },
+    ModifyStat { target: String, stat: String, delta: f64 },
+    StartQuest { quest: String },
+    GiveCustomItem { item: String, count: u32 },
+    EmitEvent { name: String },
+    SpawnPrefab { prefab: String, offset: [f32; 3] },
 }
 
 fn default_true() -> bool {
@@ -185,6 +222,9 @@ pub struct BehaviorContext<'a> {
     pub rules: Option<&'a GameRules>,
     pub player_health: Option<f32>,
     pub flags: BTreeMap<String, String>,
+    pub stats: BTreeMap<String, f64>,
+    pub quest_states: BTreeMap<String, String>,
+    pub items: BTreeMap<String, u32>,
 }
 
 /// Collection of declarative [`BehaviorDef`] rules persisted with the project.

@@ -17,4 +17,5 @@ studio-logic = { path = "../studio-logic" }
 studio-rigging = { path = "../studio-rigging" }
 studio-scripting = { path = "../studio-scripting" }
 studio-timeline = { path = "../studio-timeline" }
+studio-ui-kit = { path = "../studio-ui-kit" }
 studio-world = { path = "../studio-world" }

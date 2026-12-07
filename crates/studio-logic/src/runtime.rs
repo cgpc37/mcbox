@@ -4,9 +4,13 @@
 //! [`GraphRuntime::tick`], and [`GraphRuntime::choose`]. Every interaction returns a pure
 //! `Vec<LogicEffect>` describing side effects for the host to execute.
 
+use crate::blackboard::Blackboard;
+use crate::event_bus::{GameSignal, to_logic_event};
 use crate::graph::{NodeGraph, NodeId, NodeKind, PortKind, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+const DEFAULT_RNG_SEED: u64 = 0x57AD_1008_CAFE_BABEu64;
 
 /// Default duration (seconds) a recently executed node stays highlighted in the live trail.
 pub const DEFAULT_TRAIL_SECONDS: f32 = 1.25;
@@ -45,6 +49,59 @@ pub enum LogicEvent {
     ItemUsed {
         item: String,
     },
+    EntityDamaged {
+        #[serde(default)]
+        entity: String,
+        #[serde(default)]
+        amount: f32,
+        #[serde(default)]
+        cause: String,
+    },
+    EntityDied {
+        #[serde(default)]
+        entity: String,
+        #[serde(default)]
+        killer: String,
+    },
+    ItemPickedUp {
+        #[serde(default)]
+        item: String,
+        #[serde(default)]
+        count: u32,
+    },
+    KeyPressed {
+        #[serde(default)]
+        key: String,
+    },
+    VarChanged {
+        #[serde(default)]
+        name: String,
+    },
+    QuestUpdated {
+        #[serde(default)]
+        quest: String,
+        #[serde(default)]
+        stage: String,
+    },
+    Custom {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        payload: BTreeMap<String, Value>,
+    },
+    SequencerMarker {
+        #[serde(default)]
+        sequence: String,
+        #[serde(default)]
+        marker: String,
+    },
+    TriggerExit {
+        #[serde(default)]
+        zone: String,
+        #[serde(default)]
+        entity: String,
+    },
+    PlayerRespawned,
 }
 
 /// Active dialogue box state exposed by [`GraphRuntime::pending_dialogue`] and [`LogicEffect::ShowDialogue`].
@@ -152,6 +209,58 @@ pub enum LogicEffect {
         name: String,
         value: Value,
     },
+    EmitEvent {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        args: BTreeMap<String, Value>,
+    },
+    ModifyStat {
+        #[serde(default)]
+        target: String,
+        #[serde(default)]
+        stat: String,
+        #[serde(default)]
+        delta: f64,
+    },
+    StartQuest {
+        #[serde(default)]
+        quest: String,
+    },
+    AdvanceObjective {
+        #[serde(default)]
+        quest: String,
+        #[serde(default)]
+        objective: String,
+        #[serde(default)]
+        amount: u32,
+    },
+    SpawnPrefab {
+        #[serde(default)]
+        prefab: String,
+        #[serde(default)]
+        pos: [f32; 3],
+    },
+    LoadScene {
+        #[serde(default)]
+        scene: String,
+        #[serde(default)]
+        spawn: String,
+    },
+    SaveGame {
+        #[serde(default)]
+        slot: u8,
+    },
+    LoadGame {
+        #[serde(default)]
+        slot: u8,
+    },
+    GiveCustomItem {
+        #[serde(default)]
+        item: String,
+        #[serde(default)]
+        count: u32,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -209,6 +318,8 @@ pub struct GraphRuntime {
     trail: Vec<(NodeId, f32)>,
     /// Cached data outputs from the most recently triggered event nodes (`(node_id, port) -> Value`).
     event_outputs: BTreeMap<(NodeId, usize), Value>,
+    /// Deterministic PRNG state for [`NodeKind::RandomChance`].
+    rng_state: u64,
 }
 
 impl GraphRuntime {
@@ -228,6 +339,7 @@ impl GraphRuntime {
             timers: Vec::new(),
             trail: Vec::new(),
             event_outputs: BTreeMap::new(),
+            rng_state: DEFAULT_RNG_SEED,
         };
         rt.init_timers();
         rt
@@ -248,7 +360,63 @@ impl GraphRuntime {
         self.trail.clear();
         self.event_outputs.clear();
         self.loop_guard_tripped = false;
+        self.rng_state = DEFAULT_RNG_SEED;
         self.init_timers();
+    }
+
+    /// Sets the deterministic RNG seed used by [`NodeKind::RandomChance`].
+    pub fn set_rng_seed(&mut self, seed: u64) {
+        self.rng_state = seed;
+    }
+
+    /// Synchronizes variables from a shared [`Blackboard`] into this runtime's [`Self::vars`].
+    pub fn bind_blackboard(&mut self, bb: &Blackboard) {
+        for (k, v) in &bb.vars {
+            self.vars.insert(k.clone(), v.clone());
+        }
+    }
+
+    /// Returns a read-only view of this runtime's live variable map for syncing back to a [`Blackboard`].
+    pub fn export_vars(&self) -> &BTreeMap<String, Value> {
+        &self.vars
+    }
+
+    /// Fires a canonical [`GameSignal`] from the unified event bus into this graph runtime.
+    pub fn fire_signal(&mut self, s: &GameSignal) -> Vec<LogicEffect> {
+        let Some(event) = to_logic_event(s) else {
+            return Vec::new();
+        };
+        let is_custom = matches!(event, LogicEvent::Custom { .. });
+        let mut effects = self.fire(event);
+
+        // If the signal mapped to a dedicated built-in LogicEvent, also allow explicit
+        // `OnCustomEvent { name }` listeners that name the signal directly to receive it.
+        if !is_custom && !s.name.is_empty() {
+            let snap = self.inventory_snapshot.clone();
+            let has_item = |item: &str, count: u32| snap.get(item).copied().unwrap_or(0) >= count;
+            let custom_nodes: Vec<NodeId> = self
+                .graph
+                .nodes
+                .iter()
+                .filter_map(|node| match &node.kind {
+                    NodeKind::OnCustomEvent { name } if !name.is_empty() && name == &s.name => {
+                        Some(node.id)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let mut steps = 0usize;
+            for node_id in custom_nodes {
+                self.event_outputs
+                    .insert((node_id, 1), Value::Text(s.name.clone()));
+                self.touch_trail(node_id);
+                self.follow_exec_from(node_id, 0, &has_item, &mut effects, &mut steps);
+                if self.loop_guard_tripped {
+                    break;
+                }
+            }
+        }
+        effects
     }
 
     /// Returns the graph snapshot currently loaded into this runtime.
@@ -360,10 +528,55 @@ impl GraphRuntime {
                     NodeKind::OnEntityInteract { entity_filter },
                 ) if entity_filter_matches(entity_filter, entity, custom_name) => Some(node.id),
                 (LogicEvent::ItemUsed { item }, NodeKind::OnItemUsed { item: i })
-                    if i.is_empty() || i == item =>
+                    if item_filter_matches(i, item) =>
                 {
                     Some(node.id)
                 }
+                (
+                    LogicEvent::EntityDamaged { entity, .. },
+                    NodeKind::OnEntityDamaged { entity_filter },
+                ) if entity_filter_matches(entity_filter, entity, "") => Some(node.id),
+                (
+                    LogicEvent::EntityDied { entity, .. },
+                    NodeKind::OnEntityDied { entity_filter },
+                ) if entity_filter_matches(entity_filter, entity, "") => Some(node.id),
+                (LogicEvent::ItemPickedUp { item, .. }, NodeKind::OnItemPickedUp { item: i })
+                    if item_filter_matches(i, item) =>
+                {
+                    Some(node.id)
+                }
+                (LogicEvent::KeyPressed { key }, NodeKind::OnKeyPressed { key: k })
+                    if key_filter_matches(k, key) =>
+                {
+                    Some(node.id)
+                }
+                (LogicEvent::VarChanged { name }, NodeKind::OnVarChanged { name: n })
+                    if n.is_empty() || n == name =>
+                {
+                    Some(node.id)
+                }
+                (
+                    LogicEvent::QuestUpdated { quest, stage },
+                    NodeKind::OnQuestUpdated {
+                        quest: q,
+                        stage: s,
+                    },
+                ) if (q.is_empty() || q == quest) && (s.is_empty() || s == stage) => Some(node.id),
+                (LogicEvent::Custom { name, .. }, NodeKind::OnCustomEvent { name: n })
+                    if n.is_empty() || n == name =>
+                {
+                    Some(node.id)
+                }
+                (
+                    LogicEvent::SequencerMarker { marker, .. },
+                    NodeKind::OnSequencerMarker { marker: m },
+                ) if m.is_empty() || m == marker => Some(node.id),
+                (LogicEvent::TriggerExit { zone, .. }, NodeKind::OnTriggerExit { zone: z })
+                    if z.is_empty() || z == zone =>
+                {
+                    Some(node.id)
+                }
+                (LogicEvent::PlayerRespawned, NodeKind::OnPlayerRespawned) => Some(node.id),
                 _ => None,
             })
             .collect();
@@ -396,7 +609,59 @@ impl GraphRuntime {
                     self.event_outputs
                         .insert((event_id, 1), Value::Text(item.clone()));
                 }
-                LogicEvent::Start => {}
+                LogicEvent::EntityDamaged {
+                    entity,
+                    amount,
+                    cause,
+                } => {
+                    self.event_outputs
+                        .insert((event_id, 1), Value::Entity(entity.clone()));
+                    self.event_outputs
+                        .insert((event_id, 2), Value::Number(f64::from(*amount)));
+                    self.event_outputs
+                        .insert((event_id, 3), Value::Text(cause.clone()));
+                }
+                LogicEvent::EntityDied { entity, killer } => {
+                    self.event_outputs
+                        .insert((event_id, 1), Value::Entity(entity.clone()));
+                    self.event_outputs
+                        .insert((event_id, 2), Value::Entity(killer.clone()));
+                }
+                LogicEvent::ItemPickedUp { item, count } => {
+                    self.event_outputs
+                        .insert((event_id, 1), Value::Text(item.clone()));
+                    self.event_outputs
+                        .insert((event_id, 2), Value::Number(f64::from(*count)));
+                }
+                LogicEvent::KeyPressed { key } => {
+                    self.event_outputs
+                        .insert((event_id, 1), Value::Text(key.clone()));
+                }
+                LogicEvent::VarChanged { name } => {
+                    self.event_outputs
+                        .insert((event_id, 1), Value::Text(name.clone()));
+                }
+                LogicEvent::QuestUpdated { quest, stage } => {
+                    self.event_outputs
+                        .insert((event_id, 1), Value::Text(quest.clone()));
+                    self.event_outputs
+                        .insert((event_id, 2), Value::Text(stage.clone()));
+                }
+                LogicEvent::Custom { name, .. } => {
+                    self.event_outputs
+                        .insert((event_id, 1), Value::Text(name.clone()));
+                }
+                LogicEvent::SequencerMarker { sequence, marker } => {
+                    self.event_outputs
+                        .insert((event_id, 1), Value::Text(sequence.clone()));
+                    self.event_outputs
+                        .insert((event_id, 2), Value::Text(marker.clone()));
+                }
+                LogicEvent::TriggerExit { entity, .. } => {
+                    self.event_outputs
+                        .insert((event_id, 1), Value::Entity(entity.clone()));
+                }
+                LogicEvent::Start | LogicEvent::PlayerRespawned => {}
             }
 
             self.touch_trail(event_id);
@@ -649,19 +914,30 @@ impl GraphRuntime {
         self.touch_trail(node_id);
 
         match node.kind {
-            // Event nodes don't execute via incoming exec links, skip safely.
+            // Event & pure-data nodes don't execute via incoming exec links, skip safely.
             NodeKind::OnStart
             | NodeKind::OnTriggerEnter { .. }
+            | NodeKind::OnTriggerExit { .. }
             | NodeKind::OnNpcInteract { .. }
             | NodeKind::OnBlockPlaced { .. }
             | NodeKind::OnBlockBreak { .. }
             | NodeKind::OnBlockPlace { .. }
             | NodeKind::OnEntityInteract { .. }
+            | NodeKind::OnEntityDamaged { .. }
+            | NodeKind::OnEntityDied { .. }
             | NodeKind::OnItemUsed { .. }
+            | NodeKind::OnItemPickedUp { .. }
+            | NodeKind::OnKeyPressed { .. }
+            | NodeKind::OnVarChanged { .. }
+            | NodeKind::OnQuestUpdated { .. }
+            | NodeKind::OnCustomEvent { .. }
+            | NodeKind::OnSequencerMarker { .. }
+            | NodeKind::OnPlayerRespawned
             | NodeKind::OnTimer { .. }
             | NodeKind::GetVar { .. }
             | NodeKind::CompareVar { .. }
-            | NodeKind::HasItem { .. } => {}
+            | NodeKind::HasItem { .. }
+            | NodeKind::MathOp { .. } => {}
 
             NodeKind::Dialogue {
                 speaker,
@@ -1002,6 +1278,88 @@ impl GraphRuntime {
                 });
                 self.follow_exec_from(node_id, 0, has_item, effects, steps);
             }
+
+            NodeKind::EmitEvent { name } => {
+                let mut args = BTreeMap::new();
+                if let Some(val) = self.eval_input(node_id, 1, has_item, &mut BTreeSet::new()) {
+                    args.insert("value".to_owned(), val);
+                }
+                effects.push(LogicEffect::EmitEvent { name, args });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::ModifyStat {
+                target,
+                stat,
+                delta,
+            } => {
+                let resolved_delta = self
+                    .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
+                    .map(|v| v.as_number())
+                    .unwrap_or(delta);
+                effects.push(LogicEffect::ModifyStat {
+                    target,
+                    stat,
+                    delta: resolved_delta,
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::StartQuest { quest } => {
+                effects.push(LogicEffect::StartQuest { quest });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::AdvanceObjective {
+                quest,
+                objective,
+                amount,
+            } => {
+                effects.push(LogicEffect::AdvanceObjective {
+                    quest,
+                    objective,
+                    amount,
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::SpawnPrefab { prefab, pos } => {
+                effects.push(LogicEffect::SpawnPrefab { prefab, pos });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::LoadScene { scene, spawn } => {
+                effects.push(LogicEffect::LoadScene { scene, spawn });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::SaveGame { slot } => {
+                effects.push(LogicEffect::SaveGame { slot });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::LoadGame { slot } => {
+                effects.push(LogicEffect::LoadGame { slot });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::GiveCustomItem { item, count } => {
+                effects.push(LogicEffect::GiveCustomItem { item, count });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::RandomChance { p } => {
+                let prob = p.clamp(0.0, 1.0);
+                let pass = if prob <= 0.0 {
+                    false
+                } else if prob >= 1.0 {
+                    true
+                } else {
+                    self.next_random_f32() < prob
+                };
+                let out_port = if pass { 0 } else { 1 };
+                self.follow_exec_from(node_id, out_port, has_item, effects, steps);
+            }
         }
     }
 
@@ -1057,18 +1415,50 @@ impl GraphRuntime {
                 Some(Value::Bool(op.eval(&current, &value)))
             }
             NodeKind::HasItem { item, count } => Some(Value::Bool(has_item(&item, count))),
+            NodeKind::MathOp { op, a, b } => {
+                let lhs = self
+                    .eval_input(node_id, 0, has_item, visited)
+                    .map(|v| v.as_number())
+                    .unwrap_or(a);
+                let rhs = self
+                    .eval_input(node_id, 1, has_item, visited)
+                    .map(|v| v.as_number())
+                    .unwrap_or(b);
+                Some(Value::Number(op.eval(lhs, rhs)))
+            }
             NodeKind::OnTriggerEnter { .. }
+            | NodeKind::OnTriggerExit { .. }
             | NodeKind::OnNpcInteract { .. }
             | NodeKind::OnBlockPlaced { .. }
             | NodeKind::OnBlockBreak { .. }
             | NodeKind::OnBlockPlace { .. }
             | NodeKind::OnEntityInteract { .. }
-            | NodeKind::OnItemUsed { .. } => self.event_outputs.get(&(node_id, output_port)).cloned(),
+            | NodeKind::OnEntityDamaged { .. }
+            | NodeKind::OnEntityDied { .. }
+            | NodeKind::OnItemUsed { .. }
+            | NodeKind::OnItemPickedUp { .. }
+            | NodeKind::OnKeyPressed { .. }
+            | NodeKind::OnVarChanged { .. }
+            | NodeKind::OnQuestUpdated { .. }
+            | NodeKind::OnCustomEvent { .. }
+            | NodeKind::OnSequencerMarker { .. } => {
+                self.event_outputs.get(&(node_id, output_port)).cloned()
+            }
             _ => None,
         };
 
         visited.remove(&node_id);
         result
+    }
+
+    fn next_random_f32(&mut self) -> f32 {
+        self.rng_state = self.rng_state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.rng_state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        // Take top 24 bits for uniform [0.0, 1.0) f32.
+        ((z >> 40) as f32) / ((1u32 << 24) as f32)
     }
 }
 
@@ -1108,4 +1498,31 @@ fn entity_filter_matches(filter: &str, entity: &str, custom_name: &str) -> bool 
         }
     }
     false
+}
+
+fn item_filter_matches(filter: &str, item: &str) -> bool {
+    let filter = filter.trim();
+    if filter.is_empty() || filter == item {
+        return true;
+    }
+    if !filter.contains(':') {
+        let canonical = format!("minecraft:{filter}");
+        if canonical == item {
+            return true;
+        }
+    }
+    false
+}
+
+fn key_filter_matches(filter: &str, key: &str) -> bool {
+    fn norm(s: &str) -> &str {
+        let s = s.trim();
+        if s.len() >= 13 && s[..13].eq_ignore_ascii_case("key.keyboard.") {
+            &s[13..]
+        } else {
+            s
+        }
+    }
+    let f = norm(filter);
+    f.is_empty() || f.eq_ignore_ascii_case(norm(key))
 }

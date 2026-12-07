@@ -1,18 +1,30 @@
 ﻿//! Visual node graph for NPC dialogue, triggers, and game logic:
+//! - [`blackboard`]: shared typed [`Blackboard`] variable store with dirty tracking and interpolation.
+//! - [`event_bus`]: unified [`GameSignal`] / [`SignalBus`] reactive event spine.
 //! - [`graph`]: serializable [`NodeGraph`], [`NodeKind`] schema, validation, and [`demo_graph`].
 //! - [`runtime`]: pure deterministic [`GraphRuntime`] with [`LogicEvent`] and [`LogicEffect`].
 //! - [`editor`]: `egui 0.38` visual node-graph editor widget ([`node_editor`]) and [`node_inspector`].
 //! - [`story_script`]: NarrativeCraft / Ink-like story script compiler and editor panel.
+//! - [`dialogue_tree`]: Twine-inspired visual branching dialogue tree model, runtime, and editor.
 
+pub mod blackboard;
+pub mod dialogue_tree;
 pub mod editor;
+pub mod event_bus;
 pub mod graph;
 pub mod runtime;
 pub mod story_script;
 
+pub use blackboard::Blackboard;
+pub use dialogue_tree::{
+    DIALOGUE_TREE_EXTENSION_KEY, DialoguePassage, DialogueTree, DialogueTreeChoice,
+    DialogueTreeEditorState, DialogueTreeRuntime, NarrativeAction, draw_dialogue_tree_editor,
+};
 pub use editor::{DEFAULT_ZOOM, NodeEditorResponse, NodeEditorState, node_editor, node_inspector};
+pub use event_bus::{GameSignal, SignalBus, SignalSource, names as signal_names, to_logic_event};
 pub use graph::{
-    CompareOp, Diagnostic, DiagnosticSeverity, EXTENSION_KEY, Link, Node, NodeCategory, NodeGraph,
-    NodeId, NodeKind, NodeSchema, PortKind, PortSpec, Value, demo_graph,
+    CompareOp, Diagnostic, DiagnosticSeverity, EXTENSION_KEY, Link, MathOperator, Node,
+    NodeCategory, NodeGraph, NodeId, NodeKind, NodeSchema, PortKind, PortSpec, Value, demo_graph,
 };
 pub use runtime::{
     DEFAULT_MAX_STEPS_PER_TICK, DEFAULT_TRAIL_SECONDS, DialogueView, GraphRuntime, LogicEffect,
@@ -843,9 +855,9 @@ Chloe: "Try again."
             }]
         );
 
-        // Palette covers all 8 new real-MC nodes alongside all 31 legacy nodes
+        // Palette covers all legacy + real-MC + V8 nodes (39 + 21 = 60)
         let entries = NodeKind::palette_entries();
-        assert_eq!(entries.len(), 39);
+        assert_eq!(entries.len(), 60);
         assert!(entries.iter().any(|k| matches!(k, NodeKind::OnBlockBreak { .. })));
         assert!(entries.iter().any(|k| matches!(k, NodeKind::OnBlockPlace { .. })));
         assert!(entries.iter().any(|k| matches!(k, NodeKind::OnEntityInteract { .. })));
@@ -897,6 +909,459 @@ Chloe: "Try again."
                 layer: "all".into(),
                 visible: false,
             }]
+        );
+    }
+
+    #[test]
+    fn blackboard_set_reports_change_and_dirty() {
+        let mut bb = Blackboard::new();
+        assert!(bb.set("gold", Value::Number(10.0)));
+        // Setting the identical value reports no change.
+        assert!(!bb.set("gold", Value::Number(10.0)));
+        assert_eq!(bb.take_changed(), vec!["gold".to_string()]);
+        assert!(bb.take_changed().is_empty());
+
+        let total = bb.add_number("gold", 25.0);
+        assert!((total - 35.0).abs() < 1e-9);
+        assert_eq!(bb.get_number("gold"), 35.0);
+        assert_eq!(bb.take_changed(), vec!["gold".to_string()]);
+
+        assert!(bb.set("flag", Value::Bool(true)));
+        assert!(bb.get_bool("flag"));
+        assert_eq!(bb.get_string("flag"), "true");
+        assert_eq!(bb.get("missing"), None);
+    }
+
+    #[test]
+    fn blackboard_interpolate_vars() {
+        let mut bb = Blackboard::new();
+        bb.set("gold", Value::Number(120.0));
+        bb.set("hero", Value::Text("Alex".into()));
+        bb.set("alive", Value::Bool(true));
+
+        let out = bb.interpolate("Hello {var:hero}, gold={var:gold}, hp={stat:hp}, missing={var:none}, alive={var:alive}");
+        assert_eq!(out, "Hello Alex, gold=120, hp={stat:hp}, missing=, alive=true");
+
+        // Unclosed placeholder is preserved verbatim.
+        assert_eq!(bb.interpolate("raw {var:unclosed"), "raw {var:unclosed");
+    }
+
+    #[test]
+    fn blackboard_string_bridge_roundtrip_types() {
+        let mut src = Blackboard::new();
+        src.set("gold", Value::Number(42.5));
+        src.set("kills", Value::Number(3.0));
+        src.set("has_key", Value::Bool(true));
+        src.set("locked", Value::Bool(false));
+        src.set("title", Value::Text("Emerald Vale".into()));
+
+        let str_map = src.to_string_map();
+        assert_eq!(str_map.get("gold").map(String::as_str), Some("42.5"));
+        assert_eq!(str_map.get("kills").map(String::as_str), Some("3"));
+        assert_eq!(str_map.get("has_key").map(String::as_str), Some("true"));
+        assert_eq!(str_map.get("locked").map(String::as_str), Some("false"));
+        assert_eq!(str_map.get("title").map(String::as_str), Some("Emerald Vale"));
+
+        let mut dst = Blackboard::new();
+        dst.merge_string_map(&str_map);
+        assert_eq!(dst.get("gold"), Some(&Value::Number(42.5)));
+        assert_eq!(dst.get("kills"), Some(&Value::Number(3.0)));
+        assert_eq!(dst.get("has_key"), Some(&Value::Bool(true)));
+        assert_eq!(dst.get("locked"), Some(&Value::Bool(false)));
+        assert_eq!(dst.get("title"), Some(&Value::Text("Emerald Vale".into())));
+    }
+
+    #[test]
+    fn blackboard_json_bridge_and_empty_serde_defaults() {
+        let empty: Blackboard = serde_json::from_str("{}").expect("empty blackboard json");
+        assert!(empty.vars.is_empty());
+
+        let mut bb = Blackboard::new();
+        bb.set("hp", Value::Number(18.5));
+        bb.set("cleared", Value::Bool(true));
+        bb.set("scene", Value::Text("crypt".into()));
+
+        let json_map = bb.to_json_map();
+        let mut restored = Blackboard::new();
+        restored.merge_json_map(&json_map);
+        assert_eq!(restored.vars, bb.vars);
+    }
+
+    #[test]
+    fn signal_logic_event_roundtrip_all_variants() {
+        use std::collections::BTreeMap;
+
+        let mut custom_payload = BTreeMap::new();
+        custom_payload.insert("stage".into(), Value::Number(2.0));
+        custom_payload.insert("boss".into(), Value::Text("warden".into()));
+
+        let cases = vec![
+            LogicEvent::Start,
+            LogicEvent::TriggerEnter {
+                zone: "courtyard".into(),
+                entity: "player".into(),
+            },
+            LogicEvent::TriggerExit {
+                zone: "courtyard".into(),
+                entity: "player".into(),
+            },
+            LogicEvent::NpcInteract {
+                npc: "elder".into(),
+            },
+            LogicEvent::BlockPlaced {
+                block: "minecraft:torch".into(),
+                pos: [1, 64, -3],
+            },
+            LogicEvent::BlockBroken {
+                block: "minecraft:diamond_ore".into(),
+                pos: [-5, 12, 8],
+            },
+            LogicEvent::EntityInteracted {
+                entity: "minecraft:villager".into(),
+                custom_name: "Blacksmith".into(),
+            },
+            LogicEvent::ItemUsed {
+                item: "minecraft:lantern".into(),
+            },
+            LogicEvent::EntityDamaged {
+                entity: "minecraft:zombie".into(),
+                amount: 4.5,
+                cause: "minecraft:player_attack".into(),
+            },
+            LogicEvent::EntityDied {
+                entity: "minecraft:zombie".into(),
+                killer: "Steve".into(),
+            },
+            LogicEvent::ItemPickedUp {
+                item: "minecraft:emerald".into(),
+                count: 5,
+            },
+            LogicEvent::KeyPressed { key: "k".into() },
+            LogicEvent::VarChanged {
+                name: "gold".into(),
+            },
+            LogicEvent::QuestUpdated {
+                quest: "restless_crypt".into(),
+                stage: "completed".into(),
+            },
+            LogicEvent::SequencerMarker {
+                sequence: "crypt_reveal".into(),
+                marker: "title_hit".into(),
+            },
+            LogicEvent::PlayerRespawned,
+            LogicEvent::Custom {
+                name: "boss.phase_two".into(),
+                payload: custom_payload,
+            },
+        ];
+
+        for ev in cases {
+            let sig = GameSignal::from(ev.clone());
+            let back = to_logic_event(&sig).expect("signal should convert back to LogicEvent");
+            assert_eq!(back, ev, "roundtrip mismatch for signal {:?}", sig);
+        }
+
+        // Empty-name signal yields None
+        assert_eq!(
+            to_logic_event(&GameSignal::new("", SignalSource::Editor)),
+            None
+        );
+    }
+
+    #[test]
+    fn signal_bus_cascade_cap() {
+        // 1. Direct emit + drain caps at MAX_CASCADE and caps history at 256.
+        let mut bus = SignalBus::new();
+        for i in 0..300 {
+            bus.emit(
+                GameSignal::new(format!("ev_{i}"), SignalSource::Graph)
+                    .with("idx", Value::Number(f64::from(i))),
+            );
+        }
+        assert_eq!(bus.history.len(), SignalBus::MAX_HISTORY);
+        assert_eq!(bus.history.front().unwrap().name, "ev_44");
+        assert_eq!(bus.history.back().unwrap().name, "ev_299");
+        let drained = bus.drain();
+        assert_eq!(drained.len(), SignalBus::MAX_CASCADE);
+        assert!(bus.is_empty());
+
+        // 2. Infinite self-re-emitting cascade stops cleanly at MAX_CASCADE.
+        let mut cascade_bus = SignalBus::new();
+        cascade_bus.emit(GameSignal::new("loop", SignalSource::Graph));
+        let processed = cascade_bus.drain_cascade(|sig| vec![sig]);
+        assert_eq!(processed, SignalBus::MAX_CASCADE);
+        assert!(cascade_bus.is_empty());
+    }
+
+    #[test]
+    fn graph_on_custom_event_fires_by_name() {
+        let mut g = NodeGraph::new();
+        let on_ev = g.add_node(
+            [0.0, 0.0],
+            NodeKind::OnCustomEvent {
+                name: "crypt_gate_opened".into(),
+            },
+        );
+        let sub = g.add_node(
+            [260.0, 0.0],
+            NodeKind::ShowSubtitle {
+                text: "fallback".into(),
+                seconds: 2.0,
+            },
+        );
+        g.connect((on_ev, 0), (sub, 0)).unwrap();
+        g.connect((on_ev, 1), (sub, 1)).unwrap();
+        assert!(g.validate().is_empty(), "diags: {:?}", g.validate());
+
+        let mut rt = GraphRuntime::new(&g);
+        assert!(
+            rt.fire(LogicEvent::Custom {
+                name: "other_event".into(),
+                payload: Default::default(),
+            })
+            .is_empty()
+        );
+        let eff = rt.fire_signal(&GameSignal::new("crypt_gate_opened", SignalSource::Rpg));
+        assert_eq!(
+            eff,
+            vec![LogicEffect::ShowSubtitle {
+                text: "crypt_gate_opened".into(),
+                seconds: 2.0,
+            }]
+        );
+    }
+
+    #[test]
+    fn graph_on_entity_died_filters_entity() {
+        let mut g = NodeGraph::new();
+        let on_died = g.add_node(
+            [0.0, 0.0],
+            NodeKind::OnEntityDied {
+                entity_filter: "zombie".into(),
+            },
+        );
+        let sub = g.add_node(
+            [260.0, 0.0],
+            NodeKind::ShowSubtitle {
+                text: "fallback".into(),
+                seconds: 3.0,
+            },
+        );
+        g.connect((on_died, 0), (sub, 0)).unwrap();
+        g.connect((on_died, 2), (sub, 1)).unwrap(); // killer output -> subtitle text
+        assert!(g.validate().is_empty(), "diags: {:?}", g.validate());
+
+        let mut rt = GraphRuntime::new(&g);
+        assert!(
+            rt.fire(LogicEvent::EntityDied {
+                entity: "minecraft:skeleton".into(),
+                killer: "Steve".into(),
+            })
+            .is_empty()
+        );
+        let eff = rt.fire(LogicEvent::EntityDied {
+            entity: "minecraft:zombie".into(),
+            killer: "Steve".into(),
+        });
+        assert_eq!(
+            eff,
+            vec![LogicEffect::ShowSubtitle {
+                text: "Steve".into(),
+                seconds: 3.0,
+            }]
+        );
+    }
+
+    #[test]
+    fn graph_emit_event_effect() {
+        let mut g = NodeGraph::new();
+        let start = g.add_node([0.0, 0.0], NodeKind::OnStart);
+        let emit = g.add_node(
+            [240.0, 0.0],
+            NodeKind::EmitEvent {
+                name: "boss_spawned".into(),
+            },
+        );
+        g.connect((start, 0), (emit, 0)).unwrap();
+
+        let mut rt = GraphRuntime::new(&g);
+        let eff = rt.fire(LogicEvent::Start);
+        assert_eq!(
+            eff,
+            vec![LogicEffect::EmitEvent {
+                name: "boss_spawned".into(),
+                args: Default::default(),
+            }]
+        );
+    }
+
+    #[test]
+    fn graph_advance_objective_effect() {
+        let mut g = NodeGraph::new();
+        let on_died = g.add_node(
+            [0.0, 0.0],
+            NodeKind::OnEntityDied {
+                entity_filter: "zombie_grunt".into(),
+            },
+        );
+        let adv = g.add_node(
+            [260.0, 0.0],
+            NodeKind::AdvanceObjective {
+                quest: "restless_crypt".into(),
+                objective: "kill_zombies".into(),
+                amount: 1,
+            },
+        );
+        g.connect((on_died, 0), (adv, 0)).unwrap();
+
+        let mut rt = GraphRuntime::new(&g);
+        let eff = rt.fire(LogicEvent::EntityDied {
+            entity: "zombie_grunt".into(),
+            killer: "player".into(),
+        });
+        assert_eq!(
+            eff,
+            vec![LogicEffect::AdvanceObjective {
+                quest: "restless_crypt".into(),
+                objective: "kill_zombies".into(),
+                amount: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn old_graph_json_without_new_nodes_loads() {
+        let legacy_json = r#"{
+            "nodes": [
+                { "id": 1, "pos": [0.0, 0.0], "kind": { "type": "OnStart" } },
+                { "id": 2, "pos": [240.0, 0.0], "kind": { "type": "ShowSubtitle", "text": "Legacy Hello", "seconds": 2.5 } }
+            ],
+            "links": [
+                { "from": [1, 0], "to": [2, 0] }
+            ],
+            "variables": {
+                "score": { "type": "Number", "value": 7.0 }
+            }
+        }"#;
+        let g: NodeGraph = serde_json::from_str(legacy_json).expect("legacy graph should parse");
+        assert!(g.validate().is_empty());
+        let mut rt = GraphRuntime::new(&g);
+        assert_eq!(rt.export_vars().get("score"), Some(&Value::Number(7.0)));
+        let eff = rt.fire(LogicEvent::Start);
+        assert_eq!(
+            eff,
+            vec![LogicEffect::ShowSubtitle {
+                text: "Legacy Hello".into(),
+                seconds: 2.5,
+            }]
+        );
+    }
+
+    #[test]
+    fn graph_v8_actions_math_blackboard_and_random_chance() {
+        let mut g = NodeGraph::new();
+        let start = g.add_node([0.0, 0.0], NodeKind::OnStart);
+        let get_base = g.add_node(
+            [0.0, 140.0],
+            NodeKind::GetVar {
+                name: "base_dmg".into(),
+            },
+        );
+        let math = g.add_node(
+            [220.0, 140.0],
+            NodeKind::MathOp {
+                op: MathOperator::Mul,
+                a: 0.0,
+                b: -2.0,
+            },
+        );
+        let mod_stat = g.add_node(
+            [240.0, 0.0],
+            NodeKind::ModifyStat {
+                target: "player".into(),
+                stat: "hp".into(),
+                delta: 0.0,
+            },
+        );
+        let chance = g.add_node([480.0, 0.0], NodeKind::RandomChance { p: 1.0 });
+        let start_q = g.add_node(
+            [720.0, -40.0],
+            NodeKind::StartQuest {
+                quest: "restless_crypt".into(),
+            },
+        );
+        let spawn = g.add_node(
+            [960.0, -40.0],
+            NodeKind::SpawnPrefab {
+                prefab: "zombie_grunt".into(),
+                pos: [10.0, 64.0, -5.0],
+            },
+        );
+        let scene = g.add_node(
+            [1200.0, -40.0],
+            NodeKind::LoadScene {
+                scene: "crypt".into(),
+                spawn: "entry".into(),
+            },
+        );
+        let save = g.add_node([1440.0, -40.0], NodeKind::SaveGame { slot: 1 });
+        let load = g.add_node([1680.0, -40.0], NodeKind::LoadGame { slot: 1 });
+        let item = g.add_node(
+            [1920.0, -40.0],
+            NodeKind::GiveCustomItem {
+                item: "ancient_relic".into(),
+                count: 2,
+            },
+        );
+
+        g.connect((get_base, 1), (math, 0)).unwrap();
+        g.connect((math, 0), (mod_stat, 1)).unwrap();
+        for (a, b) in [
+            (start, mod_stat),
+            (mod_stat, chance),
+            (chance, start_q),
+            (start_q, spawn),
+            (spawn, scene),
+            (scene, save),
+            (save, load),
+            (load, item),
+        ] {
+            g.connect((a, 0), (b, 0)).unwrap();
+        }
+        assert!(g.validate().is_empty(), "diags: {:?}", g.validate());
+
+        let mut bb = Blackboard::new();
+        bb.set("base_dmg", Value::Number(7.5));
+
+        let mut rt = GraphRuntime::new(&g);
+        rt.bind_blackboard(&bb);
+        let eff = rt.fire(LogicEvent::Start);
+        assert_eq!(
+            eff,
+            vec![
+                LogicEffect::ModifyStat {
+                    target: "player".into(),
+                    stat: "hp".into(),
+                    delta: -15.0,
+                },
+                LogicEffect::StartQuest {
+                    quest: "restless_crypt".into(),
+                },
+                LogicEffect::SpawnPrefab {
+                    prefab: "zombie_grunt".into(),
+                    pos: [10.0, 64.0, -5.0],
+                },
+                LogicEffect::LoadScene {
+                    scene: "crypt".into(),
+                    spawn: "entry".into(),
+                },
+                LogicEffect::SaveGame { slot: 1 },
+                LogicEffect::LoadGame { slot: 1 },
+                LogicEffect::GiveCustomItem {
+                    item: "ancient_relic".into(),
+                    count: 2,
+                },
+            ]
         );
     }
 }

@@ -21,6 +21,7 @@ use crate::host::{McRustStudioHost, StudioLaunchConfig};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use studio_cinematics::PostFxPreset;
 use studio_editor::ui::{StudioShowcaseKind, ViewportLayoutPreset, Workspace};
 use studio_world::seed_from_text;
 
@@ -198,8 +199,11 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
                     "sandbox" | "animation" | "animation_sandbox" | "flat" => {
                         StudioShowcaseKind::AnimationSandbox
                     }
-                    "narrative" | "rpg" | "story" | "narrative_adventure" => {
+                    "narrative" | "story" | "narrative_adventure" => {
                         StudioShowcaseKind::NarrativeAdventure
+                    }
+                    "rpg" | "emerald" | "emerald_vale" | "emerald_vale_rpg" => {
+                        StudioShowcaseKind::EmeraldValeRpg
                     }
                     "surfer" | "subway" | "minecraft_surfer" | "runner" => {
                         StudioShowcaseKind::MinecraftSurfer
@@ -207,9 +211,14 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
                     "doom" | "doomcraft" | "fps" | "doomcraft_fps" | "e1m1" => {
                         StudioShowcaseKind::DoomcraftFps
                     }
+                    "fishing" | "river" | "stardew" | "riverfront" | "riverfront_fishing" => {
+                        StudioShowcaseKind::RiverfrontFishing
+                    }
+                    "sidescroller" | "mario" | "platformer" | "2d" | "emerald_kingdom"
+                    | "sidescroller_2d" => StudioShowcaseKind::SideScroller2D,
                     other => {
                         return Err(format!(
-                            "Unknown --showcase `{other}` (expected sandbox|narrative|surfer|doom)"
+                            "Unknown --showcase `{other}` (expected sandbox|narrative|sidescroller|surfer|doom|fishing|rpg)"
                         ));
                     }
                 });
@@ -244,6 +253,54 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
             "--doom-boss" => {
                 cfg.doom_capture_boss = true;
             }
+            "--fishing-intro" => {
+                cfg.fishing_capture_intro = true;
+            }
+            "--fishing-reel" => {
+                cfg.fishing_capture_reel = true;
+            }
+            "--fishing-catch" => {
+                cfg.fishing_capture_catch = true;
+            }
+            "--open-dialogue-tree" => {
+                cfg.open_dialogue_tree_on_settle = true;
+            }
+            "--open-video-export" => {
+                cfg.open_video_export_on_settle = true;
+            }
+            "--open-command-palette" => {
+                cfg.open_command_palette_on_settle = true;
+            }
+            "--open-world-hub" => {
+                cfg.open_world_hub_on_settle = true;
+            }
+            "--demo-bw-transition" => {
+                cfg.demo_bw_transition = true;
+            }
+            "--demo-physics" => {
+                cfg.demo_physics = true;
+            }
+            "--outliner-filter" => {
+                cfg.outliner_filter = Some(next_val(&mut i, "--outliner-filter")?);
+            }
+            "--rpg-autoplay" => {
+                cfg.rpg_autoplay = Some(next_val(&mut i, "--rpg-autoplay")?);
+            }
+            "--sidescroller-autoplay" => {
+                let val = next_val(&mut i, "--sidescroller-autoplay")?;
+                cfg.sidescroller_autoplay_frames = val
+                    .parse::<u32>()
+                    .map_err(|_| format!("Invalid --sidescroller-autoplay value `{val}`"))?;
+            }
+            "--postfx" => {
+                let val = next_val(&mut i, "--postfx")?;
+                let preset = PostFxPreset::from_name(&val).ok_or_else(|| {
+                    format!(
+                        "Unknown --postfx preset `{val}` (expected clean|retro_crt|fisheye|vhs|ps1|gameboy|noir|cinema|moody|glitch|blur|censor)"
+                    )
+                })?;
+                cfg.postfx_preset = Some(preset);
+            }
             "--shader-pack" => {
                 cfg.shader_pack = Some(PathBuf::from(next_val(&mut i, "--shader-pack")?));
             }
@@ -253,10 +310,11 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
                     "build" | "world" => Workspace::Build,
                     "animate" | "animation" | "timeline" => Workspace::Animate,
                     "logic" | "nodes" | "story" => Workspace::Logic,
-                    "play" | "playtest" | "game" => Workspace::Playtest,
+                    "play" | "playtest" => Workspace::Playtest,
+                    "game" | "rpg" | "gamedata" => Workspace::Game,
                     other => {
                         return Err(format!(
-                            "Unknown workspace `{other}` (expected build|animate|logic|playtest)"
+                            "Unknown workspace `{other}` (expected build|animate|logic|game|playtest)"
                         ));
                     }
                 });
@@ -276,6 +334,10 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
                 });
             }
             "--play" => {
+                cfg.start_in_play_mode = true;
+            }
+            "--standalone" | "--game-window" => {
+                cfg.standalone_mode = true;
                 cfg.start_in_play_mode = true;
             }
             "--cinematics-fx" => {
@@ -345,11 +407,14 @@ fn print_help() {
            --template <KIND>          overworld | flat | void | floating | skyisland\n\
            --seed <SEED>              Numeric or text world seed\n\
            --shader-pack <PATH>       Load an Iris/OptiFine shader pack (.zip or folder)\n\
-           --workspace <NAME>         build | animate | logic | playtest\n\
+           --workspace <NAME>         build | animate | logic | game | playtest\n\
            --layout <PRESET>          single | dual | top | quad\n\
            --play                     Boot directly into live Minecraft Play Mode (F5)\n\
+           --standalone               Launch fullscreen Standalone Game Window (zero Studio Editor UI)\n\
            --play-project <WORLD_DIR> Run a standalone exported World Project in Play Mode\n\
            --cinematics-fx            Enable Cinema 4D dynamic lights & 35mm PostFX preset\n\
+           --open-command-palette     Open the Ctrl+K Command Palette once the world settles\n\
+           --open-world-hub           Open the 3-tab Project & Showcase Hub once the world settles\n\
            --smoke                    Automated GPU boot + multi-viewport smoke verification\n\
            --ui-screenshot <PNG>      Capture full Studio GPU window to PNG and exit cleanly\n\
            --screenshot-frames <N>    Frames to settle in-world before screenshot (default: 90)\n\

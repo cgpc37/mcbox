@@ -10,6 +10,15 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use studio_rigging::{skin::SkinPart, solve_two_bone_ik};
 
+pub mod cutscene;
+pub mod sequencer;
+
+pub use cutscene::{CutsceneFrame, CutscenePlayer, CutsceneState};
+pub use sequencer::{
+    CameraCut, CutsceneClipDef, EnvChannelId, EnvCurves, EnvSample, NamedCamera, ReturnCamera,
+    SEQUENCER_EXTENSION_KEY, SequencerDoc, SequencerEvent, SequencerEventKind, lerp_camera_pose,
+};
+
 /// Curve interpolation mode between two keyframes (Blender / BBS 2 inspired).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Interpolation {
@@ -64,7 +73,7 @@ pub struct Keyframe {
 }
 
 /// A sorted keyframe track for a single scalar property (e.g., `rig.head.yaw` or `camera.fov`).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Channel {
     pub keys: Vec<Keyframe>,
 }
@@ -196,7 +205,7 @@ fn catmull_rom(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
 }
 
 /// A 3D vector animated by three independent scalar channels (`x`, `y`, `z`).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Vec3Track {
     pub x: Channel,
     pub y: Channel,
@@ -254,7 +263,7 @@ impl Default for CameraPose {
 }
 
 /// Animated camera track.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CameraTrack {
     pub position: Vec3Track,
     pub target: Vec3Track,
@@ -263,6 +272,17 @@ pub struct CameraTrack {
 }
 
 impl CameraTrack {
+    pub fn has_keys(&self) -> bool {
+        !self.position.x.keys.is_empty()
+            || !self.position.y.keys.is_empty()
+            || !self.position.z.keys.is_empty()
+            || !self.target.x.keys.is_empty()
+            || !self.target.y.keys.is_empty()
+            || !self.target.z.keys.is_empty()
+            || !self.fov.keys.is_empty()
+            || !self.roll.keys.is_empty()
+    }
+
     pub fn set_key(&mut self, time: f64, pose: CameraPose, interp: Interpolation) {
         self.position.set_key(time, pose.position, interp);
         self.target.set_key(time, pose.target, interp);
@@ -916,6 +936,21 @@ pub struct NamedSequence {
     pub actors: Vec<RigTrack>,
 }
 
+/// Evaluated meshes and bone hierarchy for one actor rig during read-only clip evaluation.
+#[derive(Clone, Debug)]
+pub struct EvaluatedActorClip {
+    pub name: String,
+    pub meshes: Vec<EvaluatedMeshPart>,
+    pub bones: Vec<EvaluatedBone>,
+}
+
+/// Result of non-destructively evaluating a named sequence clip at a timestamp.
+#[derive(Clone, Debug)]
+pub struct EvaluatedNamedClip {
+    pub camera: CameraPose,
+    pub actors: Vec<EvaluatedActorClip>,
+}
+
 /// Complete Studio Sequencer state: dual-clock transport, camera track, actors, narrative, audio & world edits.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Sequence {
@@ -1174,6 +1209,57 @@ impl Sequence {
         names
     }
 
+    /// Read-only lookup of a named alternate sequence in `extra_sequences` (exact then case-insensitive).
+    pub fn find_named_sequence(&self, name: &str) -> Option<&NamedSequence> {
+        self.extra_sequences
+            .iter()
+            .find(|s| s.name == name)
+            .or_else(|| {
+                self.extra_sequences
+                    .iter()
+                    .find(|s| s.name.eq_ignore_ascii_case(name))
+            })
+    }
+
+    /// Evaluates camera pose and all actor rigs for a named sequence (either the active sequence
+    /// or an entry in `extra_sequences`) at time `t` without mutating `self`.
+    pub fn evaluate_named_clip(&self, name: &str, t: f64) -> Option<EvaluatedNamedClip> {
+        let (camera, actors): (&CameraTrack, &[RigTrack]) =
+            if self.name == name || self.name.eq_ignore_ascii_case(name) {
+                (&self.camera, &self.actors)
+            } else if let Some(named) = self.find_named_sequence(name) {
+                (&named.camera, &named.actors)
+            } else {
+                return None;
+            };
+        let pose = camera.sample(t);
+        let evaluated_actors = actors
+            .iter()
+            .map(|rig| {
+                let (meshes, bones) = rig.evaluate_full(t);
+                EvaluatedActorClip {
+                    name: rig.name.clone(),
+                    meshes,
+                    bones,
+                }
+            })
+            .collect();
+        Some(EvaluatedNamedClip {
+            camera: pose,
+            actors: evaluated_actors,
+        })
+    }
+
+    /// Reads the non-destructive [`SequencerDoc`] stored in `self.extensions["sequencer"]`.
+    pub fn sequencer_doc(&self) -> SequencerDoc {
+        SequencerDoc::from_sequence(self)
+    }
+
+    /// Persists `doc` into `self.extensions["sequencer"]`.
+    pub fn set_sequencer_doc(&mut self, doc: &SequencerDoc) {
+        doc.write_to(self);
+    }
+
     /// Records or updates a persisted live voxel block edit at `(x, y, z)`.
     pub fn upsert_world_edit(&mut self, x: i32, y: i32, z: i32, block_id: String) {
         if let Some(existing) = self
@@ -1420,5 +1506,403 @@ mod tests {
         let restored: Sequence = serde_json::from_str(&legacy_json).expect("legacy deserialize");
         assert!(restored.extra_sequences.is_empty());
         assert_eq!(restored.sequence_names(), vec![seq.name]);
+    }
+
+    #[test]
+    fn sequencer_doc_empty_defaults_and_roundtrip() {
+        let empty: SequencerDoc = serde_json::from_str("{}").expect("empty SequencerDoc");
+        assert_eq!(empty, SequencerDoc::default());
+        let empty_cam: NamedCamera = serde_json::from_str("{}").expect("empty NamedCamera");
+        assert!((empty_cam.lens_mm - 50.0).abs() < 1e-5);
+        let empty_cut: CameraCut = serde_json::from_str("{}").expect("empty CameraCut");
+        assert_eq!(empty_cut, CameraCut::default());
+        let empty_evt: SequencerEvent = serde_json::from_str("{}").expect("empty SequencerEvent");
+        assert_eq!(empty_evt, SequencerEvent::default());
+        let empty_clip: CutsceneClipDef =
+            serde_json::from_str("{}").expect("empty CutsceneClipDef");
+        assert_eq!(empty_clip, CutsceneClipDef::default());
+
+        let mut doc = SequencerDoc::default();
+        let mut cam_track = CameraTrack::default();
+        cam_track.set_key(
+            0.0,
+            CameraPose {
+                position: Vec3::new(1.0, 2.0, 3.0),
+                target: Vec3::new(0.0, 1.0, 0.0),
+                fov_degrees: 35.0,
+                roll_degrees: 2.5,
+            },
+            Interpolation::SmoothStep,
+        );
+        let cam_id = doc.add_camera("CloseUp", cam_track, 85.0);
+        let cut_id = doc.add_cut(cam_id, 0.5, 3.0, 0.25);
+        let evt_id = doc.add_event(
+            1.25,
+            SequencerEventKind::Subtitle {
+                speaker: "Elder".into(),
+                text: "Beware the crypt.".into(),
+                seconds: 2.5,
+            },
+            "Elder Warning",
+        );
+        doc.add_event(
+            2.0,
+            SequencerEventKind::SetVar {
+                name: "crypt_revealed".into(),
+                value: serde_json::json!(true),
+            },
+            "Flag",
+        );
+        doc.env.time_of_day.set_key(0.0, 6000.0, Interpolation::Linear);
+        doc.env.fade.set_key(2.5, 0.5, Interpolation::SmoothStep);
+        doc.clips.push(CutsceneClipDef {
+            name: "crypt_reveal".into(),
+            start: 0.0,
+            end: 3.0,
+            lock_input: true,
+            letterbox_aspect: 2.39,
+            blend_in_s: 0.4,
+            blend_out_s: 0.6,
+            skippable: true,
+            return_camera: ReturnCamera::Previous,
+        });
+        assert!(cam_id > 0 && cut_id > cam_id && evt_id > cut_id);
+
+        let mut seq = Sequence::demo();
+        doc.write_to(&mut seq);
+        assert!(seq.extensions.contains_key(SEQUENCER_EXTENSION_KEY));
+
+        let seq_json = serde_json::to_string(&seq).expect("serialize seq");
+        let seq_back: Sequence = serde_json::from_str(&seq_json).expect("deserialize seq");
+        let doc_back = SequencerDoc::from_sequence(&seq_back);
+        assert_eq!(doc_back, doc);
+    }
+
+    #[test]
+    fn old_sequence_json_without_sequencer_ext_loads() {
+        let mut seq = Sequence::demo();
+        seq.extensions.remove(SEQUENCER_EXTENSION_KEY);
+        let json = serde_json::to_string(&seq).expect("serialize old seq");
+        let loaded: Sequence = serde_json::from_str(&json).expect("load old seq");
+        assert!(!loaded.extensions.contains_key(SEQUENCER_EXTENSION_KEY));
+        let doc = SequencerDoc::from_sequence(&loaded);
+        assert_eq!(doc, SequencerDoc::default());
+        assert!(doc.cameras.is_empty());
+        assert!(doc.cuts.is_empty());
+        assert!(doc.events.is_empty());
+        assert!(doc.clips.is_empty());
+    }
+
+    #[test]
+    fn active_camera_pose_prefers_cut_camera() {
+        let seq = Sequence::demo();
+        let mut doc = SequencerDoc::default();
+
+        let pose_a = CameraPose {
+            position: Vec3::new(10.0, 5.0, 0.0),
+            target: Vec3::new(0.0, 1.0, 0.0),
+            fov_degrees: 30.0,
+            roll_degrees: 0.0,
+        };
+        let pose_b = CameraPose {
+            position: Vec3::new(20.0, 5.0, 0.0),
+            target: Vec3::new(0.0, 1.0, 0.0),
+            fov_degrees: 50.0,
+            roll_degrees: 10.0,
+        };
+        let mut track_a = CameraTrack::default();
+        track_a.set_key(0.0, pose_a, Interpolation::Linear);
+        let mut track_b = CameraTrack::default();
+        track_b.set_key(0.0, pose_b, Interpolation::Linear);
+
+        let cam_a = doc.add_camera("CamA", track_a, 50.0);
+        let cam_b = doc.add_camera("CamB", track_b, 35.0);
+        doc.add_cut(cam_a, 1.0, 3.0, 0.0);
+        doc.add_cut(cam_b, 3.0, 5.0, 1.0);
+
+        // Before any cut -> falls back to director seq.camera
+        let before = doc
+            .active_camera_pose(&seq, 0.5)
+            .expect("director fallback");
+        assert!((before.position - seq.camera.sample(0.5).position).length() < 1e-4);
+
+        // Inside CamA cut -> prefers CamA
+        let in_a = doc.active_camera_pose(&seq, 2.0).expect("CamA pose");
+        assert!((in_a.position - pose_a.position).length() < 1e-4);
+        assert!((in_a.fov_degrees - 30.0).abs() < 1e-4);
+
+        // Halfway through CamB's 1.0s blend (t = 3.5 -> smoothstep(0.5) = 0.5)
+        let mid_blend = doc.active_camera_pose(&seq, 3.5).expect("blended pose");
+        assert!((mid_blend.position.x - 15.0).abs() < 1e-3);
+        assert!((mid_blend.fov_degrees - 40.0).abs() < 1e-3);
+
+        // After blend finishes -> pure CamB
+        let pure_b = doc.active_camera_pose(&seq, 4.5).expect("CamB pose");
+        assert!((pure_b.position - pose_b.position).length() < 1e-4);
+        assert!((pure_b.roll_degrees - 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn events_crossed_once_per_crossing_and_on_wrap() {
+        let mut doc = SequencerDoc::default();
+        let e0 = doc.add_event(
+            0.0,
+            SequencerEventKind::FireLogicEvent {
+                name: "start".into(),
+            },
+            "Start",
+        );
+        let e1 = doc.add_event(
+            0.5,
+            SequencerEventKind::PlaySfx {
+                sound: "bell".into(),
+                volume: 0.8,
+            },
+            "Bell",
+        );
+        let e2 = doc.add_event(
+            1.9,
+            SequencerEventKind::FireLogicEvent {
+                name: "end".into(),
+            },
+            "End",
+        );
+
+        // Crossing 0.5 in [0.0..0.5] fires e1 once
+        let hit1: Vec<u32> = doc.events_crossed(0.0, 0.5, false).iter().map(|e| e.id).collect();
+        assert_eq!(hit1, vec![e1]);
+
+        // Next tick [0.5..1.0] does NOT re-fire e1
+        let hit2 = doc.events_crossed(0.5, 1.0, false);
+        assert!(hit2.is_empty());
+
+        // Scrubbing backward fires nothing
+        assert!(doc.events_crossed(1.0, 0.2, false).is_empty());
+
+        // Loop wrap from 1.8 across 2.0 to 0.2 fires tail (e2 @ 1.9) then head (e0 @ 0.0) in order
+        let wrap_hits: Vec<u32> = doc
+            .events_crossed(1.8, 0.2, true)
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(wrap_hits, vec![e2, e0]);
+
+        // Subsequent forward tick from 0.2 to 0.4 does NOT re-fire e0
+        assert!(doc.events_crossed(0.2, 0.4, false).is_empty());
+
+        // Migration helpers sanity
+        doc.import_legacy_markers(&[(30, "cue_half".into())], 60.0);
+        doc.import_legacy_markers(&[(30, "cue_half".into())], 60.0); // idempotent
+        assert_eq!(doc.events.len(), 4);
+        doc.import_camera_cut_track(&[("Wide".into(), 0.0, 2.0), ("Wide".into(), 0.0, 2.0)]);
+        assert_eq!(doc.cameras.len(), 1);
+        assert_eq!(doc.cuts.len(), 1);
+    }
+
+    #[test]
+    fn env_sample_none_when_empty() {
+        let mut doc = SequencerDoc::default();
+        let empty = doc.sample_env(1.0);
+        assert_eq!(empty.time_of_day, None);
+        assert_eq!(empty.postfx_blend, None);
+        assert_eq!(empty.fade, None);
+        assert_eq!(empty.letterbox, None);
+
+        doc.env.fade.set_key(0.0, 0.0, Interpolation::Linear);
+        doc.env.fade.set_key(2.0, 1.0, Interpolation::Linear);
+        let partial = doc.sample_env(1.0);
+        assert_eq!(partial.time_of_day, None);
+        assert_eq!(partial.postfx_blend, None);
+        assert_eq!(partial.letterbox, None);
+        assert!((partial.fade.unwrap() - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn cutscene_blend_in_out_and_finish() {
+        let seq = Sequence::demo();
+        let mut doc = SequencerDoc::default();
+        let cut_pose = CameraPose {
+            position: Vec3::new(10.0, 4.0, 0.0),
+            target: Vec3::new(0.0, 1.0, 0.0),
+            fov_degrees: 40.0,
+            roll_degrees: 0.0,
+        };
+        let mut track = CameraTrack::default();
+        track.set_key(0.0, cut_pose, Interpolation::Linear);
+        let cam_id = doc.add_camera("HeroCam", track, 50.0);
+        doc.add_cut(cam_id, 0.0, 2.0, 0.0);
+        doc.add_event(
+            1.0,
+            SequencerEventKind::Subtitle {
+                speaker: "Guide".into(),
+                text: "Look ahead.".into(),
+                seconds: 2.0,
+            },
+            "Sub1",
+        );
+        doc.clips.push(CutsceneClipDef {
+            name: "intro".into(),
+            start: 0.0,
+            end: 2.0,
+            lock_input: true,
+            letterbox_aspect: 2.39,
+            blend_in_s: 0.5,
+            blend_out_s: 0.5,
+            skippable: true,
+            return_camera: ReturnCamera::Player,
+        });
+
+        let gameplay_pose = CameraPose {
+            position: Vec3::new(0.0, 2.0, 0.0),
+            target: Vec3::new(0.0, 1.0, -5.0),
+            fov_degrees: 70.0,
+            roll_degrees: 0.0,
+        };
+
+        let mut player = CutscenePlayer::new();
+        assert!(!player.is_active());
+        assert!(!player.locks_input(&doc));
+        assert!(player.start(&doc, "intro", gameplay_pose));
+        assert!(player.is_active());
+        assert!(player.locks_input(&doc));
+        assert_eq!(player.state(), CutsceneState::BlendingIn);
+        assert_eq!(player.active_clip_name(), Some("intro"));
+
+        // Halfway through blend-in (0.25s / 0.5s -> smoothstep = 0.5)
+        let f_in = player.tick(&doc, &seq, 0.25, gameplay_pose);
+        assert!(!f_in.finished);
+        assert_eq!(player.state(), CutsceneState::BlendingIn);
+        assert!((f_in.camera.unwrap().position.x - 5.0).abs() < 1e-3);
+        assert!(f_in.letterbox > 0.5 && f_in.letterbox < 2.39);
+        assert!(f_in.fired.is_empty());
+
+        // Complete blend-in -> transitions to Playing
+        let f_in_done = player.tick(&doc, &seq, 0.25, gameplay_pose);
+        assert!(!f_in_done.finished);
+        assert_eq!(player.state(), CutsceneState::Playing);
+
+        // Play across t = 1.0 -> fires subtitle event once
+        let f_play1 = player.tick(&doc, &seq, 1.2, gameplay_pose);
+        assert_eq!(player.state(), CutsceneState::Playing);
+        assert_eq!(f_play1.fired.len(), 1);
+        assert!((f_play1.letterbox - 2.39).abs() < 1e-4);
+        assert!((f_play1.actor_time - 1.2).abs() < 1e-5);
+        assert!((f_play1.camera.unwrap().position.x - 10.0).abs() < 1e-3);
+
+        // Reach clip end (t = 2.0) -> transitions to BlendingOut
+        let f_play2 = player.tick(&doc, &seq, 0.8, gameplay_pose);
+        assert!(!f_play2.finished);
+        assert_eq!(player.state(), CutsceneState::BlendingOut);
+        assert!(f_play2.fired.is_empty());
+
+        // Halfway through blend-out -> halfway back to gameplay_pose
+        let f_out1 = player.tick(&doc, &seq, 0.25, gameplay_pose);
+        assert!(!f_out1.finished);
+        assert_eq!(player.state(), CutsceneState::BlendingOut);
+        assert!((f_out1.camera.unwrap().position.x - 5.0).abs() < 1e-3);
+        assert!(f_out1.letterbox > 0.5 && f_out1.letterbox < 2.39);
+
+        // Complete blend-out -> Finished
+        let f_done = player.tick(&doc, &seq, 0.25, gameplay_pose);
+        assert!(f_done.finished);
+        assert_eq!(player.state(), CutsceneState::Finished);
+        assert!(!player.is_active());
+        assert!(!player.locks_input(&doc));
+        assert_eq!(f_done.letterbox, 0.0);
+        assert_eq!(f_done.fade, 0.0);
+        assert!((f_done.camera.unwrap().position - gameplay_pose.position).length() < 1e-3);
+    }
+
+    #[test]
+    fn cutscene_does_not_mutate_sequence() {
+        let mut seq = Sequence::demo();
+        let mut doc = SequencerDoc::default();
+        doc.clips.push(CutsceneClipDef {
+            name: "reveal".into(),
+            start: 0.0,
+            end: 3.0,
+            lock_input: true,
+            letterbox_aspect: 2.39,
+            blend_in_s: 0.2,
+            blend_out_s: 0.2,
+            skippable: true,
+            return_camera: ReturnCamera::Player,
+        });
+        doc.add_event(
+            1.5,
+            SequencerEventKind::FireLogicEvent {
+                name: "door_open".into(),
+            },
+            "Door",
+        );
+        doc.write_to(&mut seq);
+
+        let before_json = serde_json::to_string(&seq).expect("before json");
+        let loaded_doc = SequencerDoc::from_sequence(&seq);
+        let gameplay_pose = CameraPose::default();
+        let mut player = CutscenePlayer::new();
+        assert!(player.start(&loaded_doc, "reveal", gameplay_pose));
+        for _ in 0..40 {
+            let frame = player.tick(&loaded_doc, &seq, 0.1, gameplay_pose);
+            if frame.finished {
+                break;
+            }
+        }
+        let _eval = seq.evaluate_named_clip(&seq.name, 1.5);
+        let after_json = serde_json::to_string(&seq).expect("after json");
+        assert_eq!(before_json, after_json);
+    }
+
+    #[test]
+    fn cutscene_skip_jumps_to_blend_out() {
+        let seq = Sequence::demo();
+        let mut doc = SequencerDoc::default();
+        doc.clips.push(CutsceneClipDef {
+            name: "skippable_clip".into(),
+            start: 0.0,
+            end: 10.0,
+            lock_input: true,
+            letterbox_aspect: 2.39,
+            blend_in_s: 0.0,
+            blend_out_s: 0.5,
+            skippable: true,
+            return_camera: ReturnCamera::Player,
+        });
+        doc.clips.push(CutsceneClipDef {
+            name: "unskippable_clip".into(),
+            start: 0.0,
+            end: 5.0,
+            lock_input: true,
+            letterbox_aspect: 0.0,
+            blend_in_s: 0.0,
+            blend_out_s: 0.5,
+            skippable: false,
+            return_camera: ReturnCamera::Player,
+        });
+
+        let gp = CameraPose::default();
+        let mut player = CutscenePlayer::new();
+        assert!(player.start(&doc, "skippable_clip", gp));
+        assert_eq!(player.state(), CutsceneState::Playing);
+        player.tick(&doc, &seq, 1.0, gp);
+        assert_eq!(player.state(), CutsceneState::Playing);
+
+        player.skip();
+        assert_eq!(player.state(), CutsceneState::BlendingOut);
+        assert!(player.is_active());
+        let f_mid = player.tick(&doc, &seq, 0.25, gp);
+        assert!(!f_mid.finished);
+        assert_eq!(player.state(), CutsceneState::BlendingOut);
+        let f_end = player.tick(&doc, &seq, 0.25, gp);
+        assert!(f_end.finished);
+        assert_eq!(player.state(), CutsceneState::Finished);
+
+        // Non-skippable clip ignores skip()
+        assert!(player.start(&doc, "unskippable_clip", gp));
+        player.skip();
+        assert_eq!(player.state(), CutsceneState::Playing);
+        player.stop();
+        assert_eq!(player.state(), CutsceneState::Idle);
+        assert!(!player.is_active());
     }
 }

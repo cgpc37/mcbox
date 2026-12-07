@@ -1,30 +1,34 @@
 //! Auto-generated schema-driven inspector panel for [`GameRules`].
 
-use crate::panels::ACCENT_GREEN;
 use crate::rules::{GameModePreset, GameRules, RuleFieldKind, RuleValue};
-use egui::{Color32, RichText, Ui};
+use egui::{RichText, Ui};
+use studio_ui_kit::{
+    ButtonRole, PillTone, TEXT_MUTED, TEXT_PRIMARY, collapsible_section, property_row,
+    property_slider, property_slider_i32, styled_button,
+};
 
-/// Renders the collapsible, schema-driven Game Rules panel with Survival/Creative/Adventure presets.
+/// Renders the collapsible, schema-driven Game Rules panel with Survival/Creative/Adventure presets
+/// and responsive `studio_ui_kit` property sliders.
 /// Returns `true` if any rule changed.
 pub fn rules_panel(ui: &mut Ui, rules: &mut GameRules) -> bool {
     let mut changed = false;
+    let defaults = GameRules::default();
 
     ui.horizontal_wrapped(|ui| {
-        ui.strong("Presets:");
+        ui.label(RichText::new("Presets").strong().size(12.0).color(TEXT_PRIMARY));
         for preset in GameModePreset::ALL {
             let is_match = *rules == GameRules::preset(preset);
-            let text = if is_match {
-                RichText::new(preset.label()).strong().color(ACCENT_GREEN)
+            let role = if is_match {
+                ButtonRole::Primary
             } else {
-                RichText::new(preset.label())
+                ButtonRole::Secondary
             };
-            if ui.button(text).clicked() {
+            if styled_button(ui, preset.label(), role).clicked() {
                 *rules = GameRules::preset(preset);
                 changed = true;
             }
         }
-        if ui
-            .small_button("Reset")
+        if styled_button(ui, "Reset", ButtonRole::Ghost)
             .on_hover_text("Restore default Survival rules")
             .clicked()
         {
@@ -32,99 +36,110 @@ pub fn rules_panel(ui: &mut Ui, rules: &mut GameRules) -> bool {
             changed = true;
         }
     });
+    ui.add_space(4.0);
     ui.separator();
+    ui.add_space(4.0);
 
-    egui::ScrollArea::vertical()
-        .id_salt("studio_gameplay_rules_scroll")
-        .show(ui, |ui| {
-            let avail_w = ui.available_width();
-            // Keep slider tracks compact so both full labels and numeric values fit inside ~290 px side docks
-            ui.spacing_mut().slider_width = (avail_w - 198.0).clamp(40.0, 84.0);
-            for &group in GameRules::groups() {
-                egui::CollapsingHeader::new(RichText::new(group).strong())
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        egui::Grid::new(("game_rules_group", group))
-                            .num_columns(2)
-                            .spacing([6.0, 5.0])
-                            .min_col_width(110.0)
-                            .striped(true)
-                            .show(ui, |ui| {
-                                for field in GameRules::fields().iter().filter(|f| f.group == group) {
-                                    ui.label(RichText::new(field.label).size(11.5))
-                                        .on_hover_text(field.tooltip);
+    for &group in GameRules::groups() {
+        let group_fields: Vec<_> = GameRules::fields()
+            .iter()
+            .filter(|f| f.group == group)
+            .collect();
+        let modified_count = group_fields
+            .iter()
+            .filter(|f| rules.get(f.key) != defaults.get(f.key))
+            .count();
 
-                                    let Some(current) = rules.get(field.key) else {
-                                        ui.label(
-                                            RichText::new("n/a")
-                                                .small()
-                                                .color(Color32::from_rgb(160, 160, 170)),
-                                        );
-                                        ui.end_row();
-                                        continue;
-                                    };
+        let (badge_text, badge_tone) = if modified_count > 0 {
+            (format!("{modified_count} mod"), PillTone::Warn)
+        } else {
+            (format!("{}", group_fields.len()), PillTone::Neutral)
+        };
 
-                                    match (field.kind, current) {
-                                        (
-                                            RuleFieldKind::Float { min, max, step },
-                                            RuleValue::Float(mut val),
-                                        ) => {
-                                            let resp = ui
-                                                .add(
-                                                    egui::Slider::new(&mut val, min..=max)
-                                                        .step_by(step as f64)
-                                                        .clamping(egui::SliderClamping::Always),
-                                                )
-                                                .on_hover_text(field.tooltip);
-                                            if resp.changed()
-                                                && rules
-                                                    .set(field.key, RuleValue::Float(val))
-                                                    .is_ok()
-                                            {
-                                                changed = true;
-                                            }
-                                        }
-                                        (RuleFieldKind::Bool, RuleValue::Bool(mut b)) => {
-                                            let resp = ui
-                                                .checkbox(&mut b, "")
-                                                .on_hover_text(field.tooltip);
-                                            if resp.changed()
-                                                && rules
-                                                    .set(field.key, RuleValue::Bool(b))
-                                                    .is_ok()
-                                            {
-                                                changed = true;
-                                            }
-                                        }
-                                        (
-                                            RuleFieldKind::Int { min, max },
-                                            RuleValue::Int(mut i),
-                                        ) => {
-                                            let resp = ui
-                                                .add(
-                                                    egui::Slider::new(&mut i, min..=max)
-                                                        .clamping(egui::SliderClamping::Always),
-                                                )
-                                                .on_hover_text(field.tooltip);
-                                            if resp.changed()
-                                                && rules
-                                                    .set(field.key, RuleValue::Int(i))
-                                                    .is_ok()
-                                            {
-                                                changed = true;
-                                            }
-                                        }
-                                        _ => {
-                                            ui.weak("type mismatch");
-                                        }
-                                    }
+        // Primary gameplay/physics & player groups open by default; secondary rule groups folded.
+        let default_open = matches!(group, "Movement" | "Survival" | "Physics" | "Player");
 
-                                    ui.end_row();
+        collapsible_section(
+            ui,
+            ("game_rules_group", group),
+            group,
+            Some((badge_text.as_str(), badge_tone)),
+            default_open,
+            |ui| {
+                for field in group_fields {
+                    let Some(current) = rules.get(field.key) else {
+                        property_row(ui, field.label, Some(field.tooltip), |ui, _| {
+                            ui.label(RichText::new("n/a").small().color(TEXT_MUTED));
+                        });
+                        continue;
+                    };
+
+                    match (field.kind, current) {
+                        (
+                            RuleFieldKind::Float { min, max, step },
+                            RuleValue::Float(mut val),
+                        ) => {
+                            let resp = property_slider(
+                                ui,
+                                field.label,
+                                &mut val,
+                                min..=max,
+                                "",
+                                Some(field.tooltip),
+                            );
+                            if resp.changed() {
+                                let snapped = if step > 0.0 {
+                                    (val / step).round() * step
+                                } else {
+                                    val
+                                };
+                                if rules
+                                    .set(field.key, RuleValue::Float(snapped.clamp(min, max)))
+                                    .is_ok()
+                                {
+                                    changed = true;
                                 }
+                            }
+                        }
+                        (RuleFieldKind::Bool, RuleValue::Bool(mut b)) => {
+                            let status_lbl = if b { "Enabled" } else { "Disabled" };
+                            let resp =
+                                property_row(ui, field.label, Some(field.tooltip), |ui, _| {
+                                    ui.checkbox(&mut b, status_lbl)
+                                        .on_hover_text(field.tooltip)
+                                });
+                            if resp.changed()
+                                && rules.set(field.key, RuleValue::Bool(b)).is_ok()
+                            {
+                                changed = true;
+                            }
+                        }
+                        (RuleFieldKind::Int { min, max }, RuleValue::Int(mut i)) => {
+                            let resp = property_slider_i32(
+                                ui,
+                                field.label,
+                                &mut i,
+                                min..=max,
+                                "",
+                                Some(field.tooltip),
+                            );
+                            if resp.changed()
+                                && rules.set(field.key, RuleValue::Int(i)).is_ok()
+                            {
+                                changed = true;
+                            }
+                        }
+                        _ => {
+                            property_row(ui, field.label, Some(field.tooltip), |ui, _| {
+                                ui.label(RichText::new("type mismatch").small().color(TEXT_MUTED));
                             });
-                    });
-            }
-        });
+                        }
+                    }
+                }
+            },
+        );
+        ui.add_space(4.0);
+    }
 
     changed
 }

@@ -1,11 +1,12 @@
 //! Pose Library Panel & Preset Persistence (`sequence.extensions["pose_library"]`).
 //!
-//! Includes 7 built-in presets (`Idle`, `Walk` 2-key cycle, `Wave`, `Sit`, `Hero`, `T-Pose`, `Reset`)
-//! plus user-saved poses captured from the currently selected actor at the playhead.
+//! Includes 7 built-in presets (`Idle`, `Walk` 2-key cycle, `Wave`, `Sit`, `Hero`, `T-Pose`, `Reset`),
+//! left/right pose mirroring ([`mirror_pose`]), "Paste Mirrored", and "Capture Pose at Playhead"
+//! from the currently selected actor.
 
-use super::theme;
 use super::StudioState;
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use super::theme;
+use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, Vec2};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -86,6 +87,54 @@ impl PoseLibrary {
     }
 }
 
+fn mirror_bone_id(bone: BoneId) -> BoneId {
+    match bone {
+        BoneId::LeftArm => BoneId::RightArm,
+        BoneId::RightArm => BoneId::LeftArm,
+        BoneId::LeftLeg => BoneId::RightLeg,
+        BoneId::RightLeg => BoneId::LeftLeg,
+        other => other,
+    }
+}
+
+fn negate_clean(v: f32) -> f32 {
+    if v == 0.0 { 0.0 } else { -v }
+}
+
+fn mirror_rotation_map(src: &BTreeMap<BoneId, [f32; 3]>) -> BTreeMap<BoneId, [f32; 3]> {
+    let mut out = BTreeMap::new();
+    for (&bone, &[pitch_x, yaw_y, roll_z]) in src {
+        out.insert(
+            mirror_bone_id(bone),
+            [pitch_x, negate_clean(yaw_y), negate_clean(roll_z)],
+        );
+    }
+    out
+}
+
+fn mirror_bend_map(src: &BTreeMap<BoneId, f32>) -> BTreeMap<BoneId, f32> {
+    let mut out = BTreeMap::new();
+    for (&bone, &bend) in src {
+        out.insert(mirror_bone_id(bone), bend);
+    }
+    out
+}
+
+/// Returns a left↔right mirrored copy of `pose`:
+/// swaps `LeftArm ↔ RightArm` and `LeftLeg ↔ RightLeg` (for rotations and limb bends)
+/// and negates yaw (`y`) and roll (`z`) on every bone rotation (including 2-key cycle frames).
+pub fn mirror_pose(pose: &PosePreset) -> PosePreset {
+    PosePreset {
+        name: format!("{} (Mirrored)", pose.name),
+        built_in: false,
+        bone_rotations: mirror_rotation_map(&pose.bone_rotations),
+        limb_bends: mirror_bend_map(&pose.limb_bends),
+        second_frame_rotations: pose.second_frame_rotations.as_ref().map(mirror_rotation_map),
+        second_frame_bends: pose.second_frame_bends.as_ref().map(mirror_bend_map),
+        cycle_offset_secs: pose.cycle_offset_secs,
+    }
+}
+
 /// Applies `pose` to `rig` at `time`, inserting keyframes (and a second keyframe for 2-key cycles).
 pub fn apply_pose_to_actor(
     rig: &mut RigTrack,
@@ -131,10 +180,7 @@ pub fn apply_pose_to_actor(
 
 /// Built-in 7-preset Minecraft humanoid pose catalog.
 pub fn default_builtin_poses() -> Vec<PosePreset> {
-    let mk = |name: &str,
-              rots: &[(BoneId, [f32; 3])],
-              bends: &[(BoneId, f32)]|
-     -> PosePreset {
+    let mk = |name: &str, rots: &[(BoneId, [f32; 3])], bends: &[(BoneId, f32)]| -> PosePreset {
         PosePreset {
             name: name.to_string(),
             built_in: true,
@@ -268,10 +314,17 @@ pub fn default_builtin_poses() -> Vec<PosePreset> {
 }
 
 pub fn draw_pose_library(state: &mut StudioState, ui: &mut egui::Ui) {
-    let target_actor_idx = state
-        .selected_actor_bone()
-        .map(|(a, _)| a)
-        .unwrap_or(0);
+    let mirror_mode_id = Id::unique("pose_library_mirror_mode");
+    let last_pose_id = Id::unique("pose_library_last_pose");
+    let search_id = Id::unique("pose_library_search_query");
+    let mut mirror_on_click = ui.data_mut(|d| *d.get_temp_mut_or(mirror_mode_id, false));
+    let mut search_query = ui.data_mut(|d| {
+        d.get_temp_mut_or_insert_with(search_id, String::new)
+            .clone()
+    });
+
+    let target_actor_idx = state.selected_actor_bone().map(|(a, _)| a).unwrap_or(0);
+    let has_actor = state.sequence.actors.get(target_actor_idx).is_some();
     let actor_label = state
         .sequence
         .actors
@@ -282,73 +335,180 @@ pub fn draw_pose_library(state: &mut StudioState, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.strong("Pose Library");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.small(
-                egui::RichText::new(&actor_label).color(theme::ACCENT_GREEN_BRIGHT),
+            theme::status_pill(
+                ui,
+                &actor_label,
+                if has_actor {
+                    theme::PillTone::Success
+                } else {
+                    theme::PillTone::Neutral
+                },
             );
         });
     });
 
-    // Save current pose row
-    ui.horizontal(|ui| {
-        let w = (ui.available_width() - 88.0).max(80.0);
-        ui.add(
-            egui::TextEdit::singleline(&mut state.pose_library.new_pose_name)
-                .desired_width(w)
-                .hint_text("Pose name..."),
-        );
-        if ui
-            .button("Save Pose")
-            .on_hover_text("Capture the selected actor's current bone pose at the playhead")
-            .clicked()
-            && let Some(rig) = state.sequence.actors.get(target_actor_idx)
-        {
-            let name = state.pose_library.new_pose_name.trim().to_string();
-            let name = if name.is_empty() {
-                format!("Pose {}", state.pose_library.user_poses.len() + 1)
-            } else {
-                name
-            };
-            let preset =
-                PoseLibrary::capture_from_actor(name.clone(), rig, state.sequence.current_time);
-            if let Some(existing) = state
-                .pose_library
-                .user_poses
-                .iter_mut()
-                .find(|p| p.name == name)
-            {
-                *existing = preset;
-            } else {
-                state.pose_library.user_poses.push(preset);
-            }
-            state.sync_extensions_to_sequence();
-            state.status_message = format!("Saved pose '{name}' from {actor_label}");
-        }
-    });
-    ui.separator();
-
     let mut apply_preset: Option<PosePreset> = None;
+
+    // Capture + Mirror card
+    theme::card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+
+        // Row 1: Pose name input + crisp non-clipping "+ Capture" Primary button
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let capture_reserve = 86.0f32;
+            let edit_w = (ui.available_width() - capture_reserve).max(60.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut state.pose_library.new_pose_name)
+                    .desired_width(edit_w)
+                    .hint_text("Pose name..."),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let capture_resp = ui
+                    .add_enabled_ui(has_actor, |ui| {
+                        theme::styled_button(ui, "+ Capture", theme::ButtonRole::Primary)
+                    })
+                    .inner
+                    .on_hover_text("Capture current actor pose at the playhead");
+                if capture_resp.clicked()
+                    && let Some(rig) = state.sequence.actors.get(target_actor_idx)
+                {
+                    let name = state.pose_library.new_pose_name.trim().to_string();
+                    let name = if name.is_empty() {
+                        format!("Pose {}", state.pose_library.user_poses.len() + 1)
+                    } else {
+                        name
+                    };
+                    let preset = PoseLibrary::capture_from_actor(
+                        name.clone(),
+                        rig,
+                        state.sequence.current_time,
+                    );
+                    if let Some(existing) = state
+                        .pose_library
+                        .user_poses
+                        .iter_mut()
+                        .find(|p| p.name == name)
+                    {
+                        *existing = preset.clone();
+                    } else {
+                        state.pose_library.user_poses.push(preset.clone());
+                    }
+                    ui.data_mut(|d| d.insert_temp(last_pose_id, preset));
+                    state.sync_extensions_to_sequence();
+                    state.status_message = format!(
+                        "Captured pose '{name}' from {actor_label} @ frame {}",
+                        state.sequence.current_frame()
+                    );
+                }
+            });
+        });
+
+        ui.add_space(4.0);
+
+        // Row 2: Mirror Mode + Mirror Current cleanly aligned on one sub-row
+        ui.horizontal(|ui| {
+            if ui
+                .checkbox(&mut mirror_on_click, "Mirror Mode")
+                .on_hover_text(
+                    "When enabled, clicking any pose card applies its left-right mirrored version",
+                )
+                .changed()
+            {
+                ui.data_mut(|d| d.insert_temp(mirror_mode_id, mirror_on_click));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mirror_resp = ui
+                    .add_enabled_ui(has_actor, |ui| {
+                        theme::styled_button(ui, "Mirror Current", theme::ButtonRole::Secondary)
+                    })
+                    .inner
+                    .on_hover_text(
+                        "Mirror the active actor's current pose at the playhead (L<->R bones, negated yaw/roll)",
+                    );
+                if mirror_resp.clicked()
+                    && let Some(rig) = state.sequence.actors.get(target_actor_idx)
+                {
+                    let current = PoseLibrary::capture_from_actor(
+                        "Current".to_string(),
+                        rig,
+                        state.sequence.current_time,
+                    );
+                    apply_preset = Some(mirror_pose(&current));
+                }
+            });
+        });
+    });
+
+    ui.add_space(4.0);
+    theme::search_filter_bar(ui, &mut search_query, "Filter poses...");
+    ui.add_space(4.0);
+
+    let query_lower = search_query.trim().to_ascii_lowercase();
+    let built_in_filtered: Vec<(usize, &PosePreset)> = state
+        .pose_library
+        .built_in
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| query_lower.is_empty() || p.name.to_ascii_lowercase().contains(&query_lower))
+        .collect();
+    let user_filtered: Vec<(usize, &PosePreset)> = state
+        .pose_library
+        .user_poses
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| query_lower.is_empty() || p.name.to_ascii_lowercase().contains(&query_lower))
+        .collect();
+
     let mut delete_user_idx: Option<usize> = None;
+    let mut clear_search_clicked = false;
 
     egui::ScrollArea::vertical()
         .id_salt("pose_library_scroll")
         .show(ui, |ui| {
-            ui.small(egui::RichText::new("Built-in Poses").color(theme::TEXT_MUTED));
-            ui.add_space(4.0);
-            draw_pose_grid(ui, &state.pose_library.built_in, &mut apply_preset, None);
+            if built_in_filtered.is_empty() && user_filtered.is_empty() {
+                if theme::empty_state_card(
+                    ui,
+                    "No Matching Poses",
+                    "No built-in or saved poses match the current search filter.",
+                    Some("Clear Search"),
+                ) {
+                    clear_search_clicked = true;
+                }
+                return;
+            }
 
-            if !state.pose_library.user_poses.is_empty() {
+            if !built_in_filtered.is_empty() {
+                ui.small(egui::RichText::new("Built-in Poses").color(theme::TEXT_MUTED));
+                ui.add_space(4.0);
+                draw_pose_grid(
+                    ui,
+                    &built_in_filtered,
+                    mirror_on_click,
+                    &mut apply_preset,
+                    None,
+                );
+            }
+
+            if !user_filtered.is_empty() {
                 ui.add_space(8.0);
                 ui.separator();
                 ui.small(egui::RichText::new("Saved Poses").color(theme::TEXT_MUTED));
                 ui.add_space(4.0);
                 draw_pose_grid(
                     ui,
-                    &state.pose_library.user_poses,
+                    &user_filtered,
+                    mirror_on_click,
                     &mut apply_preset,
                     Some(&mut delete_user_idx),
                 );
             }
         });
+
+    if clear_search_clicked {
+        search_query.clear();
+    }
+    ui.data_mut(|d| d.insert_temp(search_id, search_query));
 
     if let Some(idx) = delete_user_idx
         && idx < state.pose_library.user_poses.len()
@@ -361,6 +521,7 @@ pub fn draw_pose_library(state: &mut StudioState, ui: &mut egui::Ui) {
     if let Some(pose) = apply_preset {
         let t = state.sequence.current_time;
         let interp = state.active_interpolation;
+        ui.data_mut(|d| d.insert_temp(last_pose_id, pose.clone()));
         if let Some(rig) = state.sequence.actors.get_mut(target_actor_idx) {
             apply_pose_to_actor(rig, &pose, t, interp);
             let name = rig.name.clone();
@@ -376,7 +537,8 @@ pub fn draw_pose_library(state: &mut StudioState, ui: &mut egui::Ui) {
 
 fn draw_pose_grid(
     ui: &mut egui::Ui,
-    poses: &[PosePreset],
+    poses: &[(usize, &PosePreset)],
+    mirror_on_click: bool,
     out_apply: &mut Option<PosePreset>,
     mut out_delete: Option<&mut Option<usize>>,
 ) {
@@ -394,7 +556,7 @@ fn draw_pose_grid(
     .num_columns(cols)
     .spacing([gap, gap])
     .show(ui, |ui| {
-        for (idx, pose) in poses.iter().enumerate() {
+        for (grid_idx, &(orig_idx, pose)) in poses.iter().enumerate() {
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
             let hovered = resp.hovered();
             let fill = if hovered {
@@ -416,7 +578,6 @@ fn draw_pose_grid(
                 egui::StrokeKind::Inside,
             );
 
-            // Stick-figure preview on top portion of the pose card
             let icon_rect = Rect::from_min_max(
                 rect.left_top() + Vec2::new(6.0, 4.0),
                 Pos2::new(rect.right() - 6.0, rect.bottom() - 18.0),
@@ -432,7 +593,11 @@ fn draw_pose_grid(
                 },
             );
 
-            painter.text(
+            let label_clip = Rect::from_min_max(
+                Pos2::new(rect.left() + 4.0, rect.bottom() - 18.0),
+                Pos2::new(rect.right() - 4.0, rect.bottom() - 1.0),
+            );
+            painter.with_clip_rect(label_clip).text(
                 Pos2::new(rect.center().x, rect.bottom() - 9.0),
                 Align2::CENTER_CENTER,
                 &pose.name,
@@ -444,7 +609,7 @@ fn draw_pose_grid(
                 },
             );
 
-            // Small delete 'x' corner for user poses
+            // Vector close 'x' corner for user poses
             let mut deleted_this = false;
             if let Some(del_slot) = out_delete.as_deref_mut() {
                 let x_rect = Rect::from_min_size(
@@ -454,11 +619,9 @@ fn draw_pose_grid(
                 let x_hov = ui
                     .input(|i| i.pointer.hover_pos())
                     .is_some_and(|p| x_rect.contains(p));
-                painter.text(
-                    x_rect.center(),
-                    Align2::CENTER_CENTER,
-                    "x",
-                    FontId::monospace(10.0),
+                theme::paint_close_x(
+                    painter,
+                    x_rect.shrink(3.0),
                     if x_hov {
                         theme::DANGER_RED
                     } else {
@@ -466,24 +629,41 @@ fn draw_pose_grid(
                     },
                 );
                 if resp.clicked() && x_hov {
-                    *del_slot = Some(idx);
+                    *del_slot = Some(orig_idx);
                     deleted_this = true;
                 }
             }
 
             if resp.clicked() && !deleted_this {
-                *out_apply = Some(pose.clone());
+                *out_apply = Some(if mirror_on_click {
+                    mirror_pose(pose)
+                } else {
+                    pose.clone()
+                });
             }
+            resp.context_menu(|ui| {
+                if ui.button("Apply Pose").clicked() {
+                    *out_apply = Some(pose.clone());
+                    ui.close();
+                }
+                if ui.button("Mirror Current").clicked() {
+                    *out_apply = Some(mirror_pose(pose));
+                    ui.close();
+                }
+            });
             resp.on_hover_text(if pose.second_frame_rotations.is_some() {
                 format!(
-                    "Apply '{}' (inserts 2-key cycle at playhead + {:.2}s)",
+                    "Apply '{}' (inserts 2-key cycle at playhead + {:.2}s; right-click to mirror)",
                     pose.name, pose.cycle_offset_secs
                 )
             } else {
-                format!("Apply '{}' pose to selected actor at playhead", pose.name)
+                format!(
+                    "Apply '{}' pose to selected actor at playhead (right-click to mirror)",
+                    pose.name
+                )
             });
 
-            if (idx + 1) % cols == 0 {
+            if (grid_idx + 1) % cols == 0 {
                 ui.end_row();
             }
         }
@@ -502,7 +682,6 @@ fn draw_pose_silhouette(painter: &egui::Painter, rect: Rect, pose: &PosePreset, 
 
     let arm_dir = |bone: BoneId, side: f32| -> Vec2 {
         let rot = pose.bone_rotations.get(&bone).copied().unwrap_or([0.0; 3]);
-        // Map roll (Z) & pitch (X) to expressive 2D preview angle
         let z_rad = rot[2].to_radians();
         let x_lift = (-rot[0] / 180.0).clamp(-1.0, 1.0);
         let dx = side * (0.28 + z_rad.sin().abs() * 0.72);
@@ -526,4 +705,58 @@ fn draw_pose_silhouette(painter: &egui::Painter, rect: Rect, pose: &PosePreset, 
     let hp_r = Pos2::new(cx + 2.0, hip_y);
     painter.line_segment([hp_l, hp_l + leg_dir(BoneId::RightLeg, -1.0)], st);
     painter.line_segment([hp_r, hp_r + leg_dir(BoneId::LeftLeg, 1.0)], st);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mirror_pose_swaps_arms_and_legs() {
+        let hero = default_builtin_poses()
+            .into_iter()
+            .find(|p| p.name == "Hero")
+            .expect("Hero preset");
+        let mirrored = mirror_pose(&hero);
+
+        // RightArm [-125, -15, 22] -> LeftArm [-125, +15, -22]
+        assert_eq!(
+            mirrored.bone_rotations.get(&BoneId::LeftArm),
+            Some(&[-125.0, 15.0, -22.0])
+        );
+        // LeftArm [24, 18, -24] -> RightArm [24, -18, +24]
+        assert_eq!(
+            mirrored.bone_rotations.get(&BoneId::RightArm),
+            Some(&[24.0, -18.0, 24.0])
+        );
+        // RightLeg [-18, 0, 10] -> LeftLeg [-18, 0, -10]
+        assert_eq!(
+            mirrored.bone_rotations.get(&BoneId::LeftLeg),
+            Some(&[-18.0, 0.0, -10.0])
+        );
+        // LeftLeg [20, 0, -10] -> RightLeg [20, 0, +10]
+        assert_eq!(
+            mirrored.bone_rotations.get(&BoneId::RightLeg),
+            Some(&[20.0, 0.0, 10.0])
+        );
+        // Center bones keep their bone ID and negate yaw/roll
+        assert_eq!(
+            mirrored.bone_rotations.get(&BoneId::Head),
+            Some(&[-6.0, -14.0, 0.0])
+        );
+        assert_eq!(
+            mirrored.bone_rotations.get(&BoneId::Body),
+            Some(&[-8.0, 12.0, 0.0])
+        );
+        // Limb bends swap left <-> right cleanly
+        assert_eq!(mirrored.limb_bends.get(&BoneId::LeftArm), Some(&-22.0));
+        assert_eq!(mirrored.limb_bends.get(&BoneId::RightArm), Some(&-48.0));
+        assert_eq!(mirrored.limb_bends.get(&BoneId::LeftLeg), Some(&18.0));
+        assert_eq!(mirrored.limb_bends.get(&BoneId::RightLeg), Some(&10.0));
+
+        // Double mirroring restores original rotations and bends exactly
+        let double_mirrored = mirror_pose(&mirrored);
+        assert_eq!(double_mirrored.bone_rotations, hero.bone_rotations);
+        assert_eq!(double_mirrored.limb_bends, hero.limb_bends);
+    }
 }

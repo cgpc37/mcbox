@@ -5,8 +5,8 @@
 use crate::controller_modes::{LaneRunnerConfig, PlayerControllerMode};
 use crate::panels::ACCENT_GREEN;
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind,
-    Ui, Vec2,
+    Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke,
+    StrokeKind, Ui, Vec2,
 };
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -302,6 +302,318 @@ impl SpeechBubbleState {
     }
 }
 
+/// Screen anchor for styled typewriter dialogue and narrative text overlays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TextAnchor {
+    #[default]
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+    TopCenter,
+    Center,
+    Custom,
+}
+
+impl TextAnchor {
+    pub const ALL: [Self; 6] = [
+        Self::BottomLeft,
+        Self::BottomCenter,
+        Self::BottomRight,
+        Self::TopCenter,
+        Self::Center,
+        Self::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BottomLeft => "Bottom Left",
+            Self::BottomCenter => "Bottom Center",
+            Self::BottomRight => "Bottom Right",
+            Self::TopCenter => "Top Center",
+            Self::Center => "Center",
+            Self::Custom => "Custom (%)",
+        }
+    }
+}
+
+/// Font family styling for dialogue boxes and overlays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TextFontStyle {
+    #[default]
+    PixelMonospace,
+    CleanSans,
+    CinematicSerif,
+}
+
+impl TextFontStyle {
+    pub const ALL: [Self; 3] = [Self::PixelMonospace, Self::CleanSans, Self::CinematicSerif];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PixelMonospace => "Pixel Monospace",
+            Self::CleanSans => "Clean Sans",
+            Self::CinematicSerif => "Cinematic Serif",
+        }
+    }
+
+    /// Resolves this font style and point size to an `egui::FontId`.
+    pub fn font_id(self, size: f32) -> FontId {
+        let clamped = size.clamp(10.0, 52.0);
+        match self {
+            Self::PixelMonospace => FontId::monospace(clamped),
+            Self::CleanSans => FontId::proportional(clamped),
+            Self::CinematicSerif => FontId::proportional((clamped * 1.04).clamp(10.0, 54.0)),
+        }
+    }
+}
+
+/// Curated visual presets for [`TextStyleConfig`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TextStylePreset {
+    #[default]
+    CinematicTypewriter,
+    ClassicRpgBox,
+    MinimalSubtitle,
+    EpicTitleCard,
+    NeonArcade,
+    Custom,
+}
+
+impl TextStylePreset {
+    pub const ALL: [Self; 6] = [
+        Self::CinematicTypewriter,
+        Self::ClassicRpgBox,
+        Self::MinimalSubtitle,
+        Self::EpicTitleCard,
+        Self::NeonArcade,
+        Self::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CinematicTypewriter => "Cinematic Typewriter",
+            Self::ClassicRpgBox => "Classic RPG Box",
+            Self::MinimalSubtitle => "Minimal Subtitle",
+            Self::EpicTitleCard => "Epic Title Card",
+            Self::NeonArcade => "Neon Arcade",
+            Self::Custom => "Custom",
+        }
+    }
+
+    /// Parses a preset name (e.g. from a passage's `text_preset_override`).
+    pub fn from_name(name: &str) -> Option<Self> {
+        let norm = name
+            .trim()
+            .to_ascii_lowercase()
+            .replace([' ', '_', '-'], "");
+        match norm.as_str() {
+            "cinematictypewriter" | "typewriter" | "cinematic" => Some(Self::CinematicTypewriter),
+            "classicrpgbox" | "classicrpg" | "rpg" => Some(Self::ClassicRpgBox),
+            "minimalsubtitle" | "subtitle" | "minimal" => Some(Self::MinimalSubtitle),
+            "epictitlecard" | "titlecard" | "epic" => Some(Self::EpicTitleCard),
+            "neonarcade" | "arcade" | "neon" => Some(Self::NeonArcade),
+            "custom" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+}
+
+/// Extensive customizable typewriter & text-box appearance configuration persisted per experience.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextStyleConfig {
+    pub preset: TextStylePreset,
+    pub font_style: TextFontStyle,
+    pub font_size: f32,
+    pub text_rgb: [u8; 3],
+    pub speaker_rgb: [u8; 3],
+    pub box_rgb: [u8; 3],
+    pub box_opacity: f32,
+    pub border_opacity: f32,
+    pub corner_radius: f32,
+    pub padding_x: f32,
+    pub padding_y: f32,
+    pub max_width: f32,
+    pub anchor: TextAnchor,
+    pub offset_x_pct: f32,
+    pub offset_y_pct: f32,
+    pub drop_shadow: bool,
+    pub typewriter_enabled: bool,
+    pub chars_per_sec: f32,
+    pub show_advance_arrow: bool,
+    pub show_speaker_header: bool,
+    pub show_portrait: bool,
+    pub typewriter_blip_sound: bool,
+}
+
+impl Default for TextStyleConfig {
+    fn default() -> Self {
+        Self::from_preset(TextStylePreset::CinematicTypewriter)
+    }
+}
+
+impl TextStyleConfig {
+    /// Constructs a fully configured [`TextStyleConfig`] matching `preset`.
+    pub fn from_preset(preset: TextStylePreset) -> Self {
+        match preset {
+            TextStylePreset::CinematicTypewriter => Self {
+                preset: TextStylePreset::CinematicTypewriter,
+                font_style: TextFontStyle::PixelMonospace,
+                font_size: 19.0,
+                text_rgb: [246, 248, 252],
+                speaker_rgb: [122, 232, 134],
+                box_rgb: [8, 10, 14],
+                box_opacity: 0.78,
+                border_opacity: 0.25,
+                corner_radius: 2.0,
+                padding_x: 14.0,
+                padding_y: 9.0,
+                max_width: 560.0,
+                anchor: TextAnchor::BottomLeft,
+                offset_x_pct: 0.0,
+                offset_y_pct: 0.0,
+                drop_shadow: true,
+                typewriter_enabled: true,
+                chars_per_sec: 34.0,
+                show_advance_arrow: true,
+                show_speaker_header: false,
+                show_portrait: false,
+                typewriter_blip_sound: true,
+            },
+            TextStylePreset::ClassicRpgBox => Self {
+                preset: TextStylePreset::ClassicRpgBox,
+                font_style: TextFontStyle::CleanSans,
+                font_size: 17.0,
+                text_rgb: [244, 246, 252],
+                speaker_rgb: [122, 232, 134],
+                box_rgb: [12, 16, 26],
+                box_opacity: 0.90,
+                border_opacity: 0.62,
+                corner_radius: 8.0,
+                padding_x: 18.0,
+                padding_y: 12.0,
+                max_width: 660.0,
+                anchor: TextAnchor::BottomCenter,
+                offset_x_pct: 0.0,
+                offset_y_pct: 0.0,
+                drop_shadow: true,
+                typewriter_enabled: true,
+                chars_per_sec: 42.0,
+                show_advance_arrow: true,
+                show_speaker_header: true,
+                show_portrait: true,
+                typewriter_blip_sound: true,
+            },
+            TextStylePreset::MinimalSubtitle => Self {
+                preset: TextStylePreset::MinimalSubtitle,
+                font_style: TextFontStyle::CleanSans,
+                font_size: 18.0,
+                text_rgb: [252, 252, 252],
+                speaker_rgb: [232, 212, 142],
+                box_rgb: [0, 0, 0],
+                box_opacity: 0.45,
+                border_opacity: 0.0,
+                corner_radius: 4.0,
+                padding_x: 12.0,
+                padding_y: 6.0,
+                max_width: 640.0,
+                anchor: TextAnchor::BottomCenter,
+                offset_x_pct: 0.0,
+                offset_y_pct: 0.0,
+                drop_shadow: true,
+                typewriter_enabled: false,
+                chars_per_sec: 60.0,
+                show_advance_arrow: false,
+                show_speaker_header: false,
+                show_portrait: false,
+                typewriter_blip_sound: false,
+            },
+            TextStylePreset::EpicTitleCard => Self {
+                preset: TextStylePreset::EpicTitleCard,
+                font_style: TextFontStyle::CinematicSerif,
+                font_size: 32.0,
+                text_rgb: [250, 244, 228],
+                speaker_rgb: [224, 194, 128],
+                box_rgb: [6, 7, 10],
+                box_opacity: 0.68,
+                border_opacity: 0.40,
+                corner_radius: 0.0,
+                padding_x: 26.0,
+                padding_y: 16.0,
+                max_width: 720.0,
+                anchor: TextAnchor::Center,
+                offset_x_pct: 0.0,
+                offset_y_pct: 0.0,
+                drop_shadow: true,
+                typewriter_enabled: true,
+                chars_per_sec: 22.0,
+                show_advance_arrow: false,
+                show_speaker_header: true,
+                show_portrait: false,
+                typewriter_blip_sound: false,
+            },
+            TextStylePreset::NeonArcade => Self {
+                preset: TextStylePreset::NeonArcade,
+                font_style: TextFontStyle::PixelMonospace,
+                font_size: 20.0,
+                text_rgb: [110, 248, 255],
+                speaker_rgb: [255, 86, 206],
+                box_rgb: [14, 10, 36],
+                box_opacity: 0.86,
+                border_opacity: 0.85,
+                corner_radius: 6.0,
+                padding_x: 16.0,
+                padding_y: 11.0,
+                max_width: 600.0,
+                anchor: TextAnchor::TopCenter,
+                offset_x_pct: 0.0,
+                offset_y_pct: 0.0,
+                drop_shadow: true,
+                typewriter_enabled: true,
+                chars_per_sec: 52.0,
+                show_advance_arrow: true,
+                show_speaker_header: true,
+                show_portrait: false,
+                typewriter_blip_sound: true,
+            },
+            TextStylePreset::Custom => Self {
+                preset: TextStylePreset::Custom,
+                ..Self::from_preset(TextStylePreset::CinematicTypewriter)
+            },
+        }
+    }
+
+    /// Applies `preset` to `self`. Selecting [`TextStylePreset::Custom`] preserves existing tweaks.
+    pub fn apply_preset(&mut self, preset: TextStylePreset) {
+        if preset == TextStylePreset::Custom {
+            self.preset = TextStylePreset::Custom;
+        } else {
+            *self = Self::from_preset(preset);
+        }
+    }
+}
+
+/// Interactive user result emitted by [`draw_styled_typewriter_box`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyledDialogueAction {
+    None,
+    AdvanceOrComplete,
+    Choose(usize),
+    Dismiss,
+}
+
+/// Returns the UTF-8 character-safe prefix of `full_text` for the typewriter reveal.
+pub fn slice_typewriter_text(
+    full_text: &str,
+    revealed_chars: usize,
+    typewriter_enabled: bool,
+) -> String {
+    if !typewriter_enabled {
+        return full_text.to_string();
+    }
+    full_text.chars().take(revealed_chars).collect()
+}
+
 /// Top-level modular UI & controller configuration persisted in `Sequence.extensions["ui_config"]`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExperienceUiConfig {
@@ -313,6 +625,8 @@ pub struct ExperienceUiConfig {
     pub player_mode: PlayerControllerMode,
     #[serde(default)]
     pub lane_runner: LaneRunnerConfig,
+    #[serde(default)]
+    pub text_style: TextStyleConfig,
 }
 
 impl ExperienceUiConfig {
@@ -1053,4 +1367,775 @@ pub fn draw_interaction_prompt(ui: &mut Ui, rect: Rect, label: &str) {
         action_galley,
         Color32::WHITE,
     );
+}
+
+/// Renders a deeply customizable typewriter dialogue box with optional speaker header, avatar
+/// portrait badge, bouncing advance arrow `▸`, and clickable branching choice rows `[1] ...`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_styled_typewriter_box(
+    ui: &mut Ui,
+    rect: Rect,
+    speaker: &str,
+    full_text: &str,
+    revealed_chars: usize,
+    choices: &[String],
+    style: &TextStyleConfig,
+    time_s: f32,
+) -> StyledDialogueAction {
+    let mut action = StyledDialogueAction::None;
+    let painter = ui.painter().with_clip_rect(rect);
+
+    let total_chars = full_text.chars().count();
+    let is_complete = !style.typewriter_enabled || revealed_chars >= total_chars;
+    let visible_text = slice_typewriter_text(full_text, revealed_chars, style.typewriter_enabled);
+
+    let font_size = style.font_size.clamp(10.0, 52.0);
+    let body_font = style.font_style.font_id(font_size);
+    let pad_x = style.padding_x.clamp(4.0, 48.0);
+    let pad_y = style.padding_y.clamp(4.0, 40.0);
+    let show_speaker = style.show_speaker_header && !speaker.trim().is_empty();
+    let show_portrait = style.show_portrait && !speaker.trim().is_empty();
+
+    let portrait_size = if show_portrait {
+        (font_size * 2.1).clamp(32.0, 56.0)
+    } else {
+        0.0
+    };
+    let portrait_gap = if show_portrait { 12.0 } else { 0.0 };
+    let arrow_reserve = if style.show_advance_arrow { 18.0 } else { 0.0 };
+
+    let outer_max_w = style
+        .max_width
+        .clamp(140.0, (rect.width() - 32.0).max(140.0));
+    let text_wrap_w = (outer_max_w - pad_x * 2.0 - portrait_size - portrait_gap - arrow_reserve)
+        .max(80.0);
+
+    let text_col = Color32::from_rgb(style.text_rgb[0], style.text_rgb[1], style.text_rgb[2]);
+    let speaker_col = Color32::from_rgb(
+        style.speaker_rgb[0],
+        style.speaker_rgb[1],
+        style.speaker_rgb[2],
+    );
+    let box_alpha = (style.box_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let box_fill = Color32::from_rgba_unmultiplied(
+        style.box_rgb[0],
+        style.box_rgb[1],
+        style.box_rgb[2],
+        box_alpha,
+    );
+    let border_alpha = (style.border_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let border_col = if style.preset == TextStylePreset::NeonArcade {
+        Color32::from_rgba_unmultiplied(
+            style.speaker_rgb[0],
+            style.speaker_rgb[1],
+            style.speaker_rgb[2],
+            border_alpha,
+        )
+    } else {
+        Color32::from_rgba_unmultiplied(235, 240, 250, border_alpha)
+    };
+    let rounding = CornerRadius::same(style.corner_radius.clamp(0.0, 18.0).round() as u8);
+
+    // Measure full text so box dimensions stay steady while the typewriter reveals characters
+    let measure_source = if full_text.is_empty() { " " } else { full_text };
+    let full_galley = painter.layout(
+        measure_source.to_string(),
+        body_font.clone(),
+        text_col,
+        text_wrap_w,
+    );
+    let display_source = if visible_text.is_empty() {
+        " ".to_string()
+    } else {
+        visible_text
+    };
+    let visible_galley = painter.layout(
+        display_source.clone(),
+        body_font.clone(),
+        text_col,
+        text_wrap_w,
+    );
+    let shadow_galley = if style.drop_shadow {
+        Some(painter.layout(
+            display_source,
+            body_font,
+            Color32::from_black_alpha(205),
+            text_wrap_w,
+        ))
+    } else {
+        None
+    };
+
+    let speaker_h = if show_speaker {
+        (font_size * 0.78).clamp(13.0, 22.0) + 4.0
+    } else {
+        0.0
+    };
+    let choice_font_preview = style.font_style.font_id((font_size * 0.84).clamp(11.0, 24.0));
+    let max_choice_w = choices
+        .iter()
+        .enumerate()
+        .map(|(idx, label)| {
+            let full_choice = format!("[{}] {}", idx + 1, label);
+            painter
+                .layout_no_wrap(full_choice, choice_font_preview.clone(), text_col)
+                .size()
+                .x
+                + 34.0
+        })
+        .fold(0.0f32, f32::max);
+    let content_w = full_galley.size().x + arrow_reserve;
+    let content_h = (full_galley.size().y + speaker_h).max(portrait_size);
+    let box_w = (content_w + portrait_size + portrait_gap + pad_x * 2.0)
+        .max(max_choice_w)
+        .clamp(120.0, outer_max_w);
+    let box_h = content_h + pad_y * 2.0;
+
+    let choice_row_h = (font_size * 1.45).clamp(24.0, 38.0);
+    let choice_gap = 6.0;
+    let choices_total_h = if choices.is_empty() {
+        0.0
+    } else {
+        8.0 + choices.len() as f32 * choice_row_h
+            + choices.len().saturating_sub(1) as f32 * choice_gap
+    };
+    let total_block_h = box_h + choices_total_h;
+
+    let edge_x = (rect.width() * 0.045).clamp(16.0, 48.0);
+    let edge_y = (rect.height() * 0.065).clamp(16.0, 46.0);
+    let (mut left, mut top) = match style.anchor {
+        TextAnchor::BottomLeft => (rect.left() + edge_x, rect.bottom() - edge_y - total_block_h),
+        TextAnchor::BottomCenter => (
+            rect.center().x - box_w * 0.5,
+            rect.bottom() - edge_y - total_block_h,
+        ),
+        TextAnchor::BottomRight => (
+            rect.right() - edge_x - box_w,
+            rect.bottom() - edge_y - total_block_h,
+        ),
+        TextAnchor::TopCenter => (rect.center().x - box_w * 0.5, rect.top() + edge_y),
+        TextAnchor::Center => (
+            rect.center().x - box_w * 0.5,
+            rect.center().y - total_block_h * 0.5,
+        ),
+        TextAnchor::Custom => {
+            let avail_x = (rect.width() - box_w - 16.0).max(0.0);
+            let avail_y = (rect.height() - total_block_h - 16.0).max(0.0);
+            (
+                rect.left() + 8.0 + avail_x * style.offset_x_pct.clamp(0.0, 1.0),
+                rect.top() + 8.0 + avail_y * style.offset_y_pct.clamp(0.0, 1.0),
+            )
+        }
+    };
+
+    if style.anchor != TextAnchor::Custom {
+        left += rect.width() * style.offset_x_pct.clamp(-0.4, 0.4);
+        top += rect.height() * style.offset_y_pct.clamp(-0.4, 0.4);
+    }
+
+    let min_x = rect.left() + 8.0;
+    let max_x = (rect.right() - box_w - 8.0).max(min_x);
+    let min_y = rect.top() + 8.0;
+    let max_y = (rect.bottom() - total_block_h - 8.0).max(min_y);
+    left = left.clamp(min_x, max_x);
+    top = top.clamp(min_y, max_y);
+
+    let box_rect = Rect::from_min_size(Pos2::new(left, top), Vec2::new(box_w, box_h));
+    let box_resp = ui.interact(
+        box_rect,
+        ui.scope_id().with("styled_typewriter_box"),
+        Sense::click(),
+    );
+
+    // Paint background box with crisp Minecraft tooltip / pixel-art border when corner_radius <= 1.0
+    if box_alpha > 0 {
+        painter.rect_filled(box_rect, rounding, box_fill);
+        if style.corner_radius <= 1.5 {
+            // Subtle authentic Minecraft tooltip inner pixel border (2px inset dark frame + crisp outer edge)
+            let inner_frame = Color32::from_rgba_unmultiplied(
+                style.box_rgb[0].saturating_add(44),
+                style.box_rgb[1].saturating_add(48),
+                style.box_rgb[2].saturating_add(64),
+                box_alpha.min(205),
+            );
+            painter.rect_stroke(
+                box_rect.shrink(2.0),
+                CornerRadius::ZERO,
+                Stroke::new(2.0, inner_frame),
+                StrokeKind::Inside,
+            );
+            painter.rect_stroke(
+                box_rect,
+                CornerRadius::ZERO,
+                Stroke::new(2.0, Color32::from_rgba_unmultiplied(0, 0, 0, box_alpha)),
+                StrokeKind::Outside,
+            );
+        }
+    }
+    if border_alpha > 0 {
+        painter.rect_stroke(
+            box_rect,
+            rounding,
+            Stroke::new(2.0, border_col),
+            StrokeKind::Inside,
+        );
+    }
+
+    // Optional avatar portrait tile
+    let mut text_left = box_rect.left() + pad_x;
+    if show_portrait {
+        let avatar_rect = Rect::from_min_size(
+            Pos2::new(text_left, box_rect.center().y - portrait_size * 0.5),
+            Vec2::splat(portrait_size),
+        );
+        painter.rect_filled(
+            avatar_rect,
+            CornerRadius::same(4),
+            Color32::from_rgba_unmultiplied(
+                style.speaker_rgb[0] / 4,
+                style.speaker_rgb[1] / 4,
+                style.speaker_rgb[2] / 4,
+                220,
+            ),
+        );
+        painter.rect_stroke(
+            avatar_rect,
+            CornerRadius::same(4),
+            Stroke::new(1.2, speaker_col),
+            StrokeKind::Inside,
+        );
+        let initial = speaker
+            .trim()
+            .chars()
+            .next()
+            .map(|c| c.to_ascii_uppercase().to_string())
+            .unwrap_or_else(|| "?".to_string());
+        painter.text(
+            avatar_rect.center(),
+            Align2::CENTER_CENTER,
+            initial,
+            FontId::monospace((portrait_size * 0.54).clamp(14.0, 30.0)),
+            speaker_col,
+        );
+        text_left += portrait_size + portrait_gap;
+    }
+
+    // Optional speaker header
+    let mut text_top = box_rect.top() + pad_y;
+    if show_speaker {
+        let spk_font = FontId::monospace((font_size * 0.68).clamp(11.0, 20.0));
+        if style.drop_shadow {
+            painter.text(
+                Pos2::new(text_left + 1.0, text_top + 1.0),
+                Align2::LEFT_TOP,
+                speaker.trim(),
+                spk_font.clone(),
+                Color32::from_black_alpha(190),
+            );
+        }
+        painter.text(
+            Pos2::new(text_left, text_top),
+            Align2::LEFT_TOP,
+            speaker.trim(),
+            spk_font,
+            speaker_col,
+        );
+        text_top += speaker_h;
+    }
+
+    // Drop shadow + typewriter-sliced body text
+    if let Some(sh) = shadow_galley {
+        painter.galley(
+            Pos2::new(text_left + 1.5, text_top + 1.5),
+            sh,
+            Color32::from_black_alpha(205),
+        );
+    }
+    painter.galley(Pos2::new(text_left, text_top), visible_galley, text_col);
+
+    // Bouncing crisp PIXEL-ART advance arrow `▸` at bottom-right (4 stacked pixel columns!)
+    if style.show_advance_arrow {
+        if is_complete {
+            let bounce = ((time_s * 5.2).sin() * 2.0).round();
+            let px = 2.0f32;
+            let base_x = (box_rect.right() - 14.0 + bounce).floor();
+            let mid_y = (box_rect.bottom() - (pad_y * 0.85).clamp(8.0, 14.0)).floor();
+            // 4-column pixel-stepped right-pointing triangle (heights: 5px, 3px, 2px, 1px)
+            let cols: [(f32, f32, f32); 4] = [
+                (0.0, -2.0, 5.0),
+                (1.0, -1.5, 4.0),
+                (2.0, -1.0, 3.0),
+                (3.0, -0.5, 1.5),
+            ];
+            for (cx, y_off, h_px) in cols {
+                let r = Rect::from_min_size(
+                    Pos2::new(base_x + cx * px, mid_y + y_off * px),
+                    Vec2::new(px, h_px * px),
+                );
+                if style.drop_shadow {
+                    painter.rect_filled(
+                        r.translate(Vec2::new(px, px)),
+                        CornerRadius::ZERO,
+                        Color32::from_black_alpha(200),
+                    );
+                }
+                painter.rect_filled(r, CornerRadius::ZERO, text_col);
+            }
+        } else {
+            let blink = ((time_s * 6.0).sin() * 0.5 + 0.5).clamp(0.15, 0.85);
+            let cur_col = Color32::from_rgba_unmultiplied(
+                text_col.r(),
+                text_col.g(),
+                text_col.b(),
+                (blink * 210.0) as u8,
+            );
+            let cx = (box_rect.right() - 11.0).floor();
+            let cy = (box_rect.bottom() - (pad_y * 0.85).clamp(8.0, 14.0)).floor();
+            painter.rect_filled(
+                Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(6.0, 3.0)),
+                CornerRadius::ZERO,
+                cur_col,
+            );
+        }
+    }
+
+    if box_resp.clicked() {
+        action = StyledDialogueAction::AdvanceOrComplete;
+    } else if box_resp.secondary_clicked() {
+        action = StyledDialogueAction::Dismiss;
+    }
+
+    // Clickable choice rows `[1] ...` beneath the dialogue box
+    if !choices.is_empty() {
+        let mut cy = box_rect.bottom() + 8.0;
+        let choice_font = style.font_style.font_id((font_size * 0.84).clamp(11.0, 24.0));
+        let num_font = FontId::monospace((font_size * 0.78).clamp(10.5, 20.0));
+        for (idx, choice_label) in choices.iter().enumerate() {
+            let row_rect = Rect::from_min_size(Pos2::new(left, cy), Vec2::new(box_w, choice_row_h));
+            let resp = ui.interact(
+                row_rect,
+                ui.scope_id().with(("styled_dialogue_choice", idx)),
+                Sense::click(),
+            );
+            let hovered = resp.hovered();
+            let row_fill = if hovered {
+                Color32::from_rgba_unmultiplied(
+                    style.box_rgb[0].saturating_add(28),
+                    style.box_rgb[1].saturating_add(34),
+                    style.box_rgb[2].saturating_add(46),
+                    box_alpha.max(210),
+                )
+            } else {
+                box_fill
+            };
+            let row_stroke = if hovered {
+                Stroke::new(1.4, speaker_col)
+            } else if border_alpha > 0 {
+                Stroke::new(1.0, border_col)
+            } else {
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 42))
+            };
+
+            painter.rect_filled(row_rect, rounding, row_fill);
+            if style.corner_radius <= 1.5 {
+                // Crisp Minecraft dark button pixel bevels
+                painter.rect_filled(
+                    Rect::from_min_size(row_rect.min, Vec2::new(row_rect.width(), 2.0)),
+                    CornerRadius::ZERO,
+                    if hovered {
+                        speaker_col
+                    } else {
+                        Color32::from_rgba_unmultiplied(92, 98, 114, 150)
+                    },
+                );
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(row_rect.left(), row_rect.bottom() - 2.0),
+                        Vec2::new(row_rect.width(), 2.0),
+                    ),
+                    CornerRadius::ZERO,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 210),
+                );
+                painter.rect_stroke(
+                    row_rect,
+                    CornerRadius::ZERO,
+                    Stroke::new(2.0, Color32::from_rgba_unmultiplied(0, 0, 0, 225)),
+                    StrokeKind::Outside,
+                );
+            } else {
+                painter.rect_stroke(row_rect, rounding, row_stroke, StrokeKind::Inside);
+            }
+
+            let badge = format!("[{}]", idx + 1);
+            if style.drop_shadow {
+                painter.text(
+                    Pos2::new(row_rect.left() + 12.0, row_rect.center().y + 1.5),
+                    Align2::LEFT_CENTER,
+                    &badge,
+                    num_font.clone(),
+                    Color32::from_black_alpha(200),
+                );
+                painter.text(
+                    Pos2::new(row_rect.left() + 44.0, row_rect.center().y + 1.5),
+                    Align2::LEFT_CENTER,
+                    choice_label,
+                    choice_font.clone(),
+                    Color32::from_black_alpha(200),
+                );
+            }
+            painter.text(
+                Pos2::new(row_rect.left() + 10.0, row_rect.center().y),
+                Align2::LEFT_CENTER,
+                badge,
+                num_font.clone(),
+                speaker_col,
+            );
+            painter.text(
+                Pos2::new(row_rect.left() + 42.0, row_rect.center().y),
+                Align2::LEFT_CENTER,
+                choice_label,
+                choice_font.clone(),
+                if hovered { Color32::WHITE } else { text_col },
+            );
+
+            if resp.clicked() {
+                action = StyledDialogueAction::Choose(idx);
+            }
+            cy += choice_row_h + choice_gap;
+        }
+    }
+
+    action
+}
+
+/// Renders an interactive inspector for customizing [`TextStyleConfig`] with preset chips,
+/// live typewriter preview box, sliders, anchor selector, color pickers, and toggles.
+pub fn draw_text_style_editor(style: &mut TextStyleConfig, ui: &mut Ui) {
+    let mut manual_change = false;
+
+    // 1. Preset Chips
+    ui.label(RichText::new("Text Appearance Preset").small().strong());
+    ui.horizontal_wrapped(|ui| {
+        for preset in TextStylePreset::ALL {
+            let selected = style.preset == preset;
+            if ui.selectable_label(selected, preset.label()).clicked() {
+                style.apply_preset(preset);
+            }
+        }
+    });
+
+    ui.add_space(6.0);
+
+    // 2. Live Interactive Typewriter Preview Box
+    let preview_w = ui.available_width().max(220.0);
+    let preview_h = 132.0;
+    let (preview_rect, _) =
+        ui.allocate_exact_size(Vec2::new(preview_w, preview_h), Sense::hover());
+    let p_painter = ui.painter().with_clip_rect(preview_rect);
+    p_painter.rect_filled(
+        preview_rect,
+        CornerRadius::same(5),
+        Color32::from_rgb(26, 36, 48),
+    );
+    // Subtle horizon band so dark translucent text box opacity is immediately legible
+    p_painter.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(preview_rect.left(), preview_rect.center().y),
+            preview_rect.max,
+        ),
+        CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 5,
+            se: 5,
+        },
+        Color32::from_rgb(38, 52, 42),
+    );
+    p_painter.rect_stroke(
+        preview_rect,
+        CornerRadius::same(5),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 36)),
+        StrokeKind::Inside,
+    );
+
+    let time_s = ui.input(|i| i.time) as f32;
+    let sample = "All right, this is here.";
+    let sample_chars = sample.chars().count();
+    let cycle_secs = (sample_chars as f32 / style.chars_per_sec.max(5.0)) + 2.2;
+    let phase = time_s.rem_euclid(cycle_secs.max(0.5));
+    let revealed = if style.typewriter_enabled {
+        ((phase * style.chars_per_sec.max(5.0)).floor() as usize).min(sample_chars)
+    } else {
+        sample_chars
+    };
+    let mut preview_style = style.clone();
+    preview_style.font_size = style.font_size.min(24.0);
+    preview_style.max_width = style.max_width.min((preview_w - 20.0).max(160.0));
+    let _ = draw_styled_typewriter_box(
+        ui,
+        preview_rect,
+        "Chloe",
+        sample,
+        revealed,
+        &[],
+        &preview_style,
+        time_s,
+    );
+
+    ui.add_space(6.0);
+
+    // 3. Typography & Colors
+    egui::Grid::new("text_style_editor_grid")
+        .num_columns(2)
+        .spacing([8.0, 5.0])
+        .show(ui, |ui| {
+            ui.label("Font Style");
+            egui::ComboBox::from_id_salt("text_style_font_combo")
+                .selected_text(style.font_style.label())
+                .width(160.0)
+                .show_ui(ui, |ui| {
+                    for fs in TextFontStyle::ALL {
+                        if ui
+                            .selectable_value(&mut style.font_style, fs, fs.label())
+                            .changed()
+                        {
+                            manual_change = true;
+                        }
+                    }
+                });
+            ui.end_row();
+
+            ui.label("Font Size");
+            manual_change |= ui
+                .add(egui::Slider::new(&mut style.font_size, 10.0..=52.0).suffix(" px"))
+                .changed();
+            ui.end_row();
+
+            ui.label("Box Opacity");
+            manual_change |= ui
+                .add(egui::Slider::new(&mut style.box_opacity, 0.0..=1.0))
+                .changed();
+            ui.end_row();
+
+            ui.label("Border Opacity");
+            manual_change |= ui
+                .add(egui::Slider::new(&mut style.border_opacity, 0.0..=1.0))
+                .changed();
+            ui.end_row();
+
+            ui.label("Corner Radius");
+            manual_change |= ui
+                .add(egui::Slider::new(&mut style.corner_radius, 0.0..=18.0).suffix(" px"))
+                .changed();
+            ui.end_row();
+
+            ui.label("Padding X / Y");
+            ui.horizontal(|ui| {
+                manual_change |= ui
+                    .add(
+                        egui::DragValue::new(&mut style.padding_x)
+                            .prefix("X ")
+                            .speed(0.5)
+                            .range(4.0..=48.0),
+                    )
+                    .changed();
+                manual_change |= ui
+                    .add(
+                        egui::DragValue::new(&mut style.padding_y)
+                            .prefix("Y ")
+                            .speed(0.5)
+                            .range(4.0..=40.0),
+                    )
+                    .changed();
+            });
+            ui.end_row();
+
+            ui.label("Max Width");
+            manual_change |= ui
+                .add(egui::Slider::new(&mut style.max_width, 180.0..=960.0).suffix(" px"))
+                .changed();
+            ui.end_row();
+
+            ui.label("Anchor");
+            egui::ComboBox::from_id_salt("text_style_anchor_combo")
+                .selected_text(style.anchor.label())
+                .width(160.0)
+                .show_ui(ui, |ui| {
+                    for a in TextAnchor::ALL {
+                        if ui
+                            .selectable_value(&mut style.anchor, a, a.label())
+                            .changed()
+                        {
+                            manual_change = true;
+                        }
+                    }
+                });
+            ui.end_row();
+
+            let off_range = if style.anchor == TextAnchor::Custom {
+                0.0..=1.0
+            } else {
+                -0.4..=0.4
+            };
+            ui.label("Offset X %");
+            manual_change |= ui
+                .add(egui::Slider::new(&mut style.offset_x_pct, off_range.clone()))
+                .changed();
+            ui.end_row();
+
+            ui.label("Offset Y %");
+            manual_change |= ui
+                .add(egui::Slider::new(&mut style.offset_y_pct, off_range))
+                .changed();
+            ui.end_row();
+
+            ui.label("Typewriter Speed");
+            manual_change |= ui
+                .add(egui::Slider::new(&mut style.chars_per_sec, 5.0..=140.0).suffix(" ch/s"))
+                .changed();
+            ui.end_row();
+
+            ui.label("Colors");
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Text").small());
+                manual_change |= ui.color_edit_button_srgb(&mut style.text_rgb).changed();
+                ui.label(RichText::new("Speaker").small());
+                manual_change |= ui.color_edit_button_srgb(&mut style.speaker_rgb).changed();
+                ui.label(RichText::new("Box").small());
+                manual_change |= ui.color_edit_button_srgb(&mut style.box_rgb).changed();
+            });
+            ui.end_row();
+        });
+
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        manual_change |= ui
+            .checkbox(&mut style.typewriter_enabled, "Typewriter Reveal")
+            .changed();
+        manual_change |= ui.checkbox(&mut style.drop_shadow, "Drop Shadow").changed();
+        manual_change |= ui
+            .checkbox(&mut style.show_advance_arrow, "Advance Arrow ▸")
+            .changed();
+        manual_change |= ui
+            .checkbox(&mut style.show_speaker_header, "Speaker Header")
+            .changed();
+        manual_change |= ui.checkbox(&mut style.show_portrait, "Portrait").changed();
+        manual_change |= ui
+            .checkbox(&mut style.typewriter_blip_sound, "Blip SFX")
+            .changed();
+    });
+
+    if manual_change {
+        style.preset = TextStylePreset::Custom;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_style_presets_defaults_and_serde_roundtrip() {
+        let def = TextStyleConfig::default();
+        assert_eq!(def.preset, TextStylePreset::CinematicTypewriter);
+        assert_eq!(def.font_style, TextFontStyle::PixelMonospace);
+        assert!((def.font_size - 19.0).abs() < 1e-4);
+        assert_eq!(def.box_rgb, [8, 10, 14]);
+        assert!((def.box_opacity - 0.78).abs() < 1e-4);
+        assert_eq!(def.anchor, TextAnchor::BottomLeft);
+        assert!(def.typewriter_enabled);
+        assert!((def.chars_per_sec - 34.0).abs() < 1e-4);
+        assert!(def.show_advance_arrow);
+        assert!(!def.show_speaker_header);
+        assert!(!def.show_portrait);
+        assert!(def.typewriter_blip_sound);
+
+        let rpg = TextStyleConfig::from_preset(TextStylePreset::ClassicRpgBox);
+        assert!(rpg.show_speaker_header);
+        assert!(rpg.show_portrait);
+        assert_eq!(rpg.anchor, TextAnchor::BottomCenter);
+
+        for preset in TextStylePreset::ALL {
+            let mut cfg = TextStyleConfig::from_preset(preset);
+            assert_eq!(cfg.preset, preset);
+            assert!(!preset.label().is_empty());
+            cfg.apply_preset(preset);
+            assert_eq!(cfg.preset, preset);
+        }
+
+        // Verify partial legacy ExperienceUiConfig JSON deserializes text_style with default
+        let legacy = serde_json::json!({
+            "main_menu": { "enabled": true },
+            "hud": { "show_objective": true }
+        });
+        let loaded = ExperienceUiConfig::from_value(&legacy).expect("legacy ui config");
+        assert_eq!(loaded.text_style, TextStyleConfig::default());
+
+        // Full roundtrip with custom preset
+        let ui_cfg = ExperienceUiConfig {
+            text_style: TextStyleConfig::from_preset(TextStylePreset::NeonArcade),
+            ..Default::default()
+        };
+        let back = ExperienceUiConfig::from_value(&ui_cfg.to_value()).expect("roundtrip ui config");
+        assert_eq!(back, ui_cfg);
+    }
+
+    #[test]
+    fn typewriter_utf8_char_safe_slicing() {
+        let line = "All right — café ▸ 日本語!";
+        assert_eq!(slice_typewriter_text(line, 0, true), "");
+        assert_eq!(slice_typewriter_text(line, 11, true), "All right —");
+        assert_eq!(slice_typewriter_text(line, 16, true), "All right — café");
+        assert_eq!(slice_typewriter_text(line, 200, true), line);
+        assert_eq!(slice_typewriter_text(line, 3, false), line);
+    }
+
+    #[test]
+    fn headless_typewriter_box_and_text_style_editor_render_cleanly() {
+        let ctx = egui::Context::default();
+        let mut style = TextStyleConfig::default();
+        let choices = vec![
+            "Take a lantern".to_string(),
+            "Watch sunset fade to midnight".to_string(),
+        ];
+
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 420.0));
+                for preset in TextStylePreset::ALL {
+                    let s = TextStyleConfig::from_preset(preset);
+                    let act = draw_styled_typewriter_box(
+                        ui,
+                        viewport,
+                        "Chloe",
+                        "All right, this is here.",
+                        24,
+                        &choices,
+                        &s,
+                        1.25,
+                    );
+                    assert_eq!(act, StyledDialogueAction::None);
+                }
+                // Partial typing state
+                let act2 = draw_styled_typewriter_box(
+                    ui,
+                    viewport,
+                    "Chloe",
+                    "All right, this is here.",
+                    10,
+                    &[],
+                    &style,
+                    0.5,
+                );
+                assert_eq!(act2, StyledDialogueAction::None);
+
+                draw_text_style_editor(&mut style, ui);
+            });
+        });
+        out.textures_delta.clear();
+    }
 }

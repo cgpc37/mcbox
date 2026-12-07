@@ -1,5 +1,6 @@
 //! Pure camera & input translation math for modular player controller paradigms
-//! (`VanillaMinecraft`, `TopDownRpg`, `SideScroller2D`, `LaneRunner3D`, `ClassicDoomFps`, `LockedCinematic`).
+//! (`VanillaMinecraft`, `TopDownRpg`, `SideScroller2D`, `LaneRunner3D`, `ClassicDoomFps`,
+//! `OverTheShoulderFishing`, `LockedCinematic`).
 //!
 //! Real movement physics, collision, and jumping are owned natively by Horizon (`horizon-client`);
 //! this module computes camera pose overrides (`Hooks::camera_pose`) and WASD movement remapping
@@ -17,16 +18,18 @@ pub enum PlayerControllerMode {
     SideScroller2D,
     LaneRunner3D,
     ClassicDoomFps,
+    OverTheShoulderFishing,
     LockedCinematic,
 }
 
 impl PlayerControllerMode {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::VanillaMinecraft,
         Self::TopDownRpg,
         Self::SideScroller2D,
         Self::LaneRunner3D,
         Self::ClassicDoomFps,
+        Self::OverTheShoulderFishing,
         Self::LockedCinematic,
     ];
 
@@ -37,6 +40,7 @@ impl PlayerControllerMode {
             Self::SideScroller2D => "Side-Scroller 2D",
             Self::LaneRunner3D => "Lane Runner 3D",
             Self::ClassicDoomFps => "Classic DOOM FPS",
+            Self::OverTheShoulderFishing => "Over-Shoulder Fishing",
             Self::LockedCinematic => "Locked Cinematic",
         }
     }
@@ -57,6 +61,9 @@ impl PlayerControllerMode {
             }
             Self::ClassicDoomFps => {
                 "Classic DOOM first-person movement, strafing, aiming, and 4-weapon combat."
+            }
+            Self::OverTheShoulderFishing => {
+                "Cozy third-person over-the-shoulder fishing controls with cast & reel actions."
             }
             Self::LockedCinematic => {
                 "Player input locked while cutscene cameras or story dialogues play."
@@ -81,6 +88,8 @@ impl PlayerControllerMode {
             "doom" | "doomfps" | "classicdoom" | "classicdoomfps" | "doomcraft" | "fps" => {
                 Some(Self::ClassicDoomFps)
             }
+            "fishing" | "overshoulderfishing" | "overtheshoulderfishing" | "riverfrontfishing"
+            | "stardewfishing" => Some(Self::OverTheShoulderFishing),
             "locked" | "lockedcinematic" | "cinematic" | "cutscene" => Some(Self::LockedCinematic),
             _ => None,
         }
@@ -245,6 +254,14 @@ pub fn compute_mode_camera_override(
                 hide_first_person_hand: true,
             })
         }
+        PlayerControllerMode::OverTheShoulderFishing => {
+            let yaw_rad = player_yaw_deg.to_radians();
+            let forward = Vec3::new(-yaw_rad.sin(), 0.0, yaw_rad.cos());
+            let right = Vec3::new(-yaw_rad.cos(), 0.0, -yaw_rad.sin());
+            let position = player_pos - forward * 2.55 + right * 0.92 + Vec3::new(0.0, 1.92, 0.0);
+            let target = player_pos + forward * 12.5 + Vec3::new(0.0, 0.45, 0.0);
+            Some(ModeCameraOverride::look_at(position, target, 62.0))
+        }
     }
 }
 
@@ -328,7 +345,9 @@ pub fn remap_wasd_for_mode(
             sprint,
             sneak: false,
         },
-        PlayerControllerMode::LockedCinematic => RemappedMoveInput::default(),
+        PlayerControllerMode::OverTheShoulderFishing | PlayerControllerMode::LockedCinematic => {
+            RemappedMoveInput::default()
+        }
     }
 }
 

@@ -1,17 +1,23 @@
 //! Floating Viewport Overlays drawn inside a viewport canvas rect via `egui::Area` + `egui::Painter`:
-//! - Left vertical voxel tool rail (Place, Break, Paint, Brush, Box Fill, Eyedropper, First-Person Fly)
-//! - Bottom-centered 9-slot building hotbar (dark charcoal Studio style, zero fake Minecraft HUD)
+//! - Blender 4.2 left vertical T-Shelf tool rail (Select/Move/Rotate/Scale, Fast Minecraft Block
+//!   Construction including Extrude & Wall/Line, Schematics & Trigger Volumes, First-Person Fly)
+//! - Rich contextual Tool Settings flyout adjacent to the active construction tool
+//! - Bottom-centered 9-slot building hotbar (steel-blue `ACCENT_BLUE` highlight + quiet block name)
 //! - Top-right Blender-style XYZ axis orientation gizmo (per perspective viewport, click to snap, drag to orbit)
-//! - Top-left status/hint pill
+//! - Concise contextual top-left status pill (only when actively sculpting, axis-locked, recording, or in FP Fly)
 //! - Deterministic isometric cube fallback icon painter
 
 use super::theme;
 use super::workspace::Workspace;
-use super::{StudioState, ViewportCameraBinding, ViewportId};
+use super::{StudioCommand, StudioState, ViewportCameraBinding, ViewportId};
 use crate::camera::EditorCamera;
-use crate::voxel_edit::{DEFAULT_BLOCK_PALETTE, VoxelEditTool};
-use egui::{Align2, Area, Color32, CornerRadius, FontId, Id, Order, Pos2, Rect, Sense, Stroke, Vec2};
-use glam::Vec3;
+use crate::gizmo::GizmoMode;
+use crate::voxel_edit::{BrushShape, DEFAULT_BLOCK_PALETTE, ExtrudeMode, VoxelEditTool};
+use egui::{
+    Align2, Area, Color32, CornerRadius, FontId, Id, Order, Pos2, Rect, RichText, Sense, Stroke,
+    StrokeKind, Vec2,
+};
+use glam::{IVec3, Vec3};
 use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, PI};
 use studio_world::{BlockStateSpec, paint_block_icon};
@@ -355,14 +361,12 @@ pub fn draw_viewport_overlays(
         .map(|v| v.camera_binding)
         .unwrap_or_default();
 
-    let show_tool_rail = !in_play
-        && is_active
-        && (state.workspace == Workspace::Build || state.voxel.enabled)
-        && rect.width() >= 240.0
-        && rect.height() >= 260.0;
+    let show_voxel_groups = state.workspace == Workspace::Build || state.voxel.is_sculpting();
+    let show_tool_rail =
+        !in_play && is_active && rect.width() >= 240.0 && rect.height() >= 220.0;
     let show_hotbar = !in_play
         && is_active
-        && (state.workspace == Workspace::Build || state.voxel.enabled)
+        && show_voxel_groups
         && rect.width() >= 410.0
         && rect.height() >= 180.0;
     let show_axis_gizmo = !in_play
@@ -373,14 +377,17 @@ pub fn draw_viewport_overlays(
         && rect.width() >= 220.0
         && rect.height() >= 160.0;
 
-    // 1. Top-left status/hint pill (skip in PlayInHorizon when an Objective card owns top-left)
+    // 1. Concise top-left contextual status pill (ONLY when actively meaningful:
+    //    active recording, First-Person Fly, Axis Lock, or active voxel sculpting tool)
     let hide_pill_for_objective = in_play
         && state.engine_overrides.should_draw_custom_hud()
         && state.ui_config.hud.show_objective
         && !state.ui_config.hud.objective_text.trim().is_empty();
-    if !hide_pill_for_objective && rect.width() >= 180.0 {
+    let has_status_pill =
+        !hide_pill_for_objective && rect.width() >= 180.0 && contextual_status_pill(state, vp_id).is_some();
+    if has_status_pill {
         let right_reserve = if show_axis_gizmo { 104.0 } else { 16.0 };
-        draw_status_pill(state, ui.painter(), rect, right_reserve, binding);
+        draw_status_pill(state, ctx, rect, vp_id, right_reserve);
     }
 
     // 2. Top-right axis orientation gizmo
@@ -390,16 +397,24 @@ pub fn draw_viewport_overlays(
         out.hovered_overlay |= gizmo_res.hovered_overlay;
     }
 
-    // 3. Left vertical tool rail pill (Editor Build tools, active viewport only)
+    // 3. Left vertical Blender 4.2 T-Shelf tool rail + contextual Tool Settings flyout (active viewport only)
     if show_tool_rail {
-        let rail_res = draw_tool_rail(state, ctx, rect, show_hotbar, vp_id);
+        let rail_res = draw_tool_rail(
+            state,
+            ctx,
+            rect,
+            show_voxel_groups,
+            show_hotbar,
+            has_status_pill,
+            vp_id,
+        );
         out.consumed_pointer |= rail_res.consumed_pointer;
         out.hovered_overlay |= rail_res.hovered_overlay;
     }
 
-    // 4. Bottom-centered 9-slot building hotbar (Editor Build mode only)
+    // 4. Bottom-centered 9-slot building hotbar + quiet selected-block label (Build workspace or sculpting only)
     if show_hotbar {
-        let hotbar_res = draw_hotbar(state, ctx, rect, vp_id);
+        let hotbar_res = draw_hotbar(state, ctx, ui.painter(), rect, vp_id);
         out.consumed_pointer |= hotbar_res.consumed_pointer;
         out.hovered_overlay |= hotbar_res.hovered_overlay;
     }
@@ -407,316 +422,1307 @@ pub fn draw_viewport_overlays(
     out
 }
 
+/// Computes the concise contextual top-left viewport pill `(text, text_color, dot_color)`
+/// ONLY when an active live state needs immediate eye focus (active recording, First-Person Fly,
+/// active axis lock, or active voxel sculpting tool). Returns `None` in calm idle/Select/play states.
+pub fn contextual_status_pill(
+    state: &StudioState,
+    vp_id: ViewportId,
+) -> Option<(String, Color32, Color32)> {
+    if state.standalone_mode {
+        return None;
+    }
+
+    // 1. Live recording always takes visual priority (both Editor & Play-in-Editor)
+    if state.telemetry.mcpr_recording {
+        return Some((
+            "REC .mcpr".to_string(),
+            Color32::from_rgb(255, 206, 202),
+            theme::DANGER_RED,
+        ));
+    }
+    if state.flash_recording {
+        return Some((
+            format!("REC Flashback · {:.1}s", state.flash_clip.duration()),
+            Color32::from_rgb(255, 206, 202),
+            theme::DANGER_RED,
+        ));
+    }
+
+    let in_play = state.is_playing_experience();
+    let is_active = state.active_viewport_id == vp_id;
+    if in_play || !is_active {
+        return None;
+    }
+
+    // 2. Active First-Person Fly mode
+    if state.first_person_camera {
+        return Some((
+            "First-Person Fly · WASD · Space/C · Esc exits".to_string(),
+            theme::TEXT_PRIMARY,
+            theme::ACCENT_BLUE,
+        ));
+    }
+
+    // 3. Active Blender-style gizmo axis lock (`X` / `Y` / `Z`)
+    if let Some(axis) = state.gizmo.axis_lock {
+        return Some((
+            format!("Axis Lock: {}", axis.label()),
+            theme::TEXT_PRIMARY,
+            axis.color(false),
+        ));
+    }
+
+    // 4. Active Voxel Sculpting hover / stateful tool feedback (NEVER fires in Select mode!)
+    if state.voxel.is_sculpting() {
+        let block = block_display_name(&state.voxel.active_block_id);
+        let mirror_tag = match (state.voxel.mirror_x, state.voxel.mirror_z) {
+            (true, true) => " · M-XZ",
+            (true, false) => " · M-X",
+            (false, true) => " · M-Z",
+            (false, false) => "",
+        };
+        match state.voxel.tool {
+            VoxelEditTool::Select => {}
+            VoxelEditTool::Extrude => {
+                let mode = match state.voxel.extrude_mode {
+                    ExtrudeMode::Single => "Single",
+                    ExtrudeMode::CoplanarRegion => "Region",
+                };
+                let text = if let Some(h) = state.voxel.hovered {
+                    format!(
+                        "Extrude ({mode}, d={}) · {} @ ({}, {}, {}){mirror_tag}",
+                        state.voxel.extrude_depth, block, h.block.x, h.block.y, h.block.z
+                    )
+                } else {
+                    format!(
+                        "Extrude ({mode}, d={}) · {block}{mirror_tag}",
+                        state.voxel.extrude_depth
+                    )
+                };
+                return Some((text, theme::TEXT_PRIMARY, theme::ACCENT_BLUE));
+            }
+            VoxelEditTool::WallLine => {
+                let text = if state.voxel.wall_anchor.is_some() {
+                    if let Some(h) = state.voxel.hovered {
+                        format!(
+                            "Wall (H={}) · Pick end point @ ({}, {}, {}){mirror_tag}",
+                            state.voxel.wall_height, h.adjacent.x, h.adjacent.y, h.adjacent.z
+                        )
+                    } else {
+                        format!("Wall (H={}) · Pick end point{mirror_tag}", state.voxel.wall_height)
+                    }
+                } else if let Some(h) = state.voxel.hovered {
+                    format!(
+                        "Wall (H={}) · {} @ ({}, {}, {}){mirror_tag}",
+                        state.voxel.wall_height, block, h.adjacent.x, h.adjacent.y, h.adjacent.z
+                    )
+                } else {
+                    format!("Wall (H={}) · Pick start point{mirror_tag}", state.voxel.wall_height)
+                };
+                return Some((text, theme::TEXT_PRIMARY, theme::ACCENT_BLUE));
+            }
+            VoxelEditTool::BrushSphere => {
+                let shape = state.voxel.brush_shape;
+                let text = if let Some(h) = state.voxel.hovered {
+                    format!(
+                        "Brush ({}) · R={} · {} @ ({}, {}, {}){mirror_tag}",
+                        shape.label(),
+                        state.voxel.brush_radius,
+                        block,
+                        h.block.x,
+                        h.block.y,
+                        h.block.z
+                    )
+                } else if shape == BrushShape::Sphere {
+                    format!("Sculpt Brush · R={}{mirror_tag}", state.voxel.brush_radius)
+                } else {
+                    format!(
+                        "Brush ({}) · R={}{mirror_tag}",
+                        shape.label(),
+                        state.voxel.brush_radius
+                    )
+                };
+                return Some((text, theme::TEXT_PRIMARY, theme::ACCENT_BLUE));
+            }
+            VoxelEditTool::BoxFill => {
+                let text = if state.voxel.box_anchor.is_some() {
+                    if let Some(h) = state.voxel.hovered {
+                        format!(
+                            "Box Fill · Select end corner @ ({}, {}, {}){mirror_tag}",
+                            h.block.x, h.block.y, h.block.z
+                        )
+                    } else {
+                        format!("Box Fill · Select end corner{mirror_tag}")
+                    }
+                } else if let Some(h) = state.voxel.hovered {
+                    format!(
+                        "Box Fill · {} @ ({}, {}, {}){mirror_tag}",
+                        block, h.block.x, h.block.y, h.block.z
+                    )
+                } else {
+                    let mode = if state.voxel.box_hollow {
+                        "Hollow"
+                    } else {
+                        "Solid"
+                    };
+                    format!("Box Fill · {mode} · Click start corner{mirror_tag}")
+                };
+                return Some((text, theme::TEXT_PRIMARY, theme::CYAN));
+            }
+            VoxelEditTool::Place => {
+                if let Some(h) = state.voxel.hovered {
+                    return Some((
+                        format!(
+                            "Place · {} @ ({}, {}, {}){mirror_tag}",
+                            block, h.adjacent.x, h.adjacent.y, h.adjacent.z
+                        ),
+                        theme::TEXT_PRIMARY,
+                        theme::ACCENT_BLUE,
+                    ));
+                }
+            }
+            VoxelEditTool::Paint => {
+                if let Some(h) = state.voxel.hovered {
+                    let prefix = if state.voxel.paint_flood {
+                        "Flood Paint"
+                    } else {
+                        "Paint"
+                    };
+                    return Some((
+                        format!(
+                            "{prefix} · {} @ ({}, {}, {}){mirror_tag}",
+                            block, h.block.x, h.block.y, h.block.z
+                        ),
+                        theme::TEXT_PRIMARY,
+                        theme::ACCENT_BLUE,
+                    ));
+                }
+            }
+            VoxelEditTool::Break => {
+                if let Some(h) = state.voxel.hovered {
+                    return Some((
+                        format!(
+                            "Break @ ({}, {}, {}){mirror_tag}",
+                            h.block.x, h.block.y, h.block.z
+                        ),
+                        theme::TEXT_PRIMARY,
+                        theme::DANGER_RED,
+                    ));
+                }
+            }
+            VoxelEditTool::Eyedropper => {
+                if let Some(h) = state.voxel.hovered {
+                    return Some((
+                        format!("Eyedropper @ ({}, {}, {})", h.block.x, h.block.y, h.block.z),
+                        theme::TEXT_PRIMARY,
+                        theme::AMBER,
+                    ));
+                }
+            }
+            VoxelEditTool::SchematicSelect => {
+                let text = match (state.voxel.schematic_pos1, state.voxel.schematic_pos2) {
+                    (Some(p1), Some(p2)) => {
+                        let sz = (p1.max(p2) - p1.min(p2)) + IVec3::ONE;
+                        format!("Region: {}×{}×{} · Click Capture!", sz.x, sz.y, sz.z)
+                    }
+                    (Some(_), None) => "Region · Pick Pos 2".to_string(),
+                    _ => "Region · Pick Pos 1".to_string(),
+                };
+                return Some((text, theme::TEXT_PRIMARY, theme::AMBER));
+            }
+            VoxelEditTool::SchematicPaste => {
+                let name = state
+                    .schematics
+                    .selected_schematic()
+                    .map(|s| s.name.as_str())
+                    .unwrap_or("None");
+                let deg = u32::from(state.voxel.schematic_rotation % 4) * 90;
+                let text = if let Some(h) = state.voxel.hovered {
+                    format!(
+                        "Paste: {name} ({deg}°) @ ({}, {}, {}){mirror_tag}",
+                        h.adjacent.x, h.adjacent.y, h.adjacent.z
+                    )
+                } else {
+                    format!("Paste: {name} ({deg}°){mirror_tag}")
+                };
+                return Some((text, theme::TEXT_PRIMARY, theme::CYAN));
+            }
+            VoxelEditTool::PlaceTrigger => {
+                let text = if let Some(h) = state.voxel.hovered {
+                    format!(
+                        "Place Trigger @ ({}, {}, {})",
+                        h.adjacent.x, h.adjacent.y, h.adjacent.z
+                    )
+                } else {
+                    "Place Trigger · Click surface".to_string()
+                };
+                return Some((text, theme::TEXT_PRIMARY, theme::AMBER));
+            }
+        }
+    }
+
+    None
+}
+
 fn draw_status_pill(
     state: &StudioState,
-    painter: &egui::Painter,
+    ctx: &egui::Context,
     rect: Rect,
+    vp_id: ViewportId,
     right_reserve: f32,
-    binding: ViewportCameraBinding,
 ) {
-    let (text, text_col, dot_col) = if state.is_playing_experience() {
-        if state.telemetry.mcpr_recording {
-            (
-                "REC (.mcpr) | Play in Horizon | Shift+F5 returns to Editor".to_string(),
-                Color32::from_rgb(255, 196, 192),
-                theme::DANGER_RED,
-            )
-        } else if state.flash_recording {
-            (
-                format!(
-                    "REC Flashback ({:.1}s) | Play in Horizon | Shift+F5 Editor",
-                    state.flash_clip.duration()
-                ),
-                Color32::from_rgb(255, 196, 192),
-                theme::DANGER_RED,
-            )
-        } else {
-            (
-                "Play in Horizon | Shift+F5 returns to Studio Editor".to_string(),
-                theme::TEXT_PRIMARY,
-                theme::ACCENT_GREEN,
-            )
-        }
-    } else if binding.is_ortho() {
-        (
-            format!("{} | Drag Pan  Scroll Zoom", binding.label()),
-            theme::TEXT_PRIMARY,
-            theme::CYAN,
-        )
-    } else if binding == ViewportCameraBinding::DirectorTimeline {
-        (
-            "Director Camera (Tab Orbit) | Click Bone  G Move  R Rotate  I Key".to_string(),
-            theme::TEXT_PRIMARY,
-            theme::AMBER,
-        )
-    } else if binding == ViewportCameraBinding::LiveMinecraftPlayer {
-        (
-            "Live Horizon Player View | Press F5 to Play in Horizon".to_string(),
-            theme::TEXT_PRIMARY,
-            theme::ACCENT_GREEN,
-        )
-    } else if state.first_person_camera {
-        (
-            "First-Person Fly — WASD/QE Move  Shift Fast  Drag Look  Scroll Zoom  Esc/F exits"
-                .to_string(),
-            theme::TEXT_PRIMARY,
-            theme::ACCENT_GREEN,
-        )
-    } else if state.workspace == Workspace::Build && !state.voxel.enabled {
-        (
-            "Select/Move (V) | WASD/QE Fly  RMB Look  Scroll Zoom  G Move  R Rotate  Right-Click Insert"
-                .to_string(),
-            theme::TEXT_PRIMARY,
-            theme::CYAN,
-        )
-    } else if state.workspace == Workspace::Build || state.voxel.enabled {
-        let block = block_display_name(&state.voxel.active_block_id);
-        let coord = state
-            .voxel
-            .hovered
-            .map(|h| format!(" @ ({},{},{})", h.block.x, h.block.y, h.block.z))
-            .unwrap_or_default();
-        (
-            format!(
-                "{} | {}{} | WASD/QE Fly  RMB Look  Scroll Zoom  Right-Click Insert",
-                short_tool_name(state.voxel.tool),
-                block,
-                coord
-            ),
-            theme::TEXT_PRIMARY,
-            theme::ACCENT_GREEN,
-        )
-    } else if state.workspace == Workspace::Logic {
-        (
-            "Viewport Preview | Orbit Drag  Scroll Zoom".to_string(),
-            theme::TEXT_SECONDARY,
-            theme::CYAN,
-        )
-    } else if state.workspace == Workspace::Playtest {
-        (
-            "Playtest Ready | Press F5 or Play to enter real Horizon".to_string(),
-            theme::TEXT_PRIMARY,
-            theme::ACCENT_GREEN,
-        )
-    } else {
-        (
-            "Animate | Click Bone  Drag Gizmo  G Move  R Rotate  I Key  Space Play".to_string(),
-            theme::TEXT_PRIMARY,
-            theme::CYAN,
-        )
+    let Some((text, text_col, dot_col)) = contextual_status_pill(state, vp_id) else {
+        return;
     };
 
     let max_pill_w = (rect.width() - right_reserve - 24.0).max(80.0);
-    let font = FontId::proportional(11.5);
-    let mut display = text;
-    let galley = {
-        let g = painter.layout_no_wrap(display.clone(), font.clone(), text_col);
-        if g.size().x + 28.0 > max_pill_w {
-            while display.len() > 12 {
-                display.pop();
-                let candidate = format!("{}...", display.trim_end());
-                let cg = painter.layout_no_wrap(candidate.clone(), font.clone(), text_col);
-                if cg.size().x + 28.0 <= max_pill_w {
-                    display = candidate;
-                    break;
-                }
-            }
-            painter.layout_no_wrap(display, font, text_col)
-        } else {
-            g
-        }
-    };
-
     let pill_pos = rect.left_top() + Vec2::new(12.0, 10.0);
-    let pill_size = Vec2::new(galley.size().x + 24.0, galley.size().y + 10.0);
-    let pill_rect = Rect::from_min_size(pill_pos, pill_size);
 
-    painter.rect_filled(pill_rect, theme::CORNER_RADIUS_F32, theme::BG_OVERLAY_PILL);
-    painter.rect_stroke(
-        pill_rect,
-        theme::CORNER_RADIUS_F32,
-        Stroke::new(1.0, theme::BORDER_SUBTLE),
-        egui::StrokeKind::Inside,
-    );
-    painter.circle_filled(
-        Pos2::new(pill_rect.left() + 10.0, pill_rect.center().y),
-        3.5,
-        dot_col,
-    );
-    painter.galley(
-        Pos2::new(
-            pill_rect.left() + 18.0,
-            pill_rect.center().y - galley.size().y * 0.5,
-        ),
-        galley,
-        text_col,
-    );
+    Area::new(Id::unique(("viewport_status_pill", vp_id)))
+        .order(Order::Foreground)
+        .fixed_pos(pill_pos)
+        .interactable(false)
+        .show(ctx, |ui| {
+            theme::overlay_pill_frame()
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.set_max_width(max_pill_w);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let (dot_r, _) =
+                            ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                        ui.painter().circle_filled(dot_r.center(), 3.5, dot_col);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(text).size(11.0).color(text_col),
+                            )
+                            .truncate(),
+                        );
+                    });
+                });
+        });
 }
 
-fn short_tool_name(tool: VoxelEditTool) -> &'static str {
-    match tool {
-        VoxelEditTool::Place => "Place",
-        VoxelEditTool::Break => "Break",
-        VoxelEditTool::Paint => "Paint",
-        VoxelEditTool::BrushSphere => "Brush",
-        VoxelEditTool::BoxFill => "Box Fill",
-        VoxelEditTool::Eyedropper => "Eyedropper",
+/// Smoothly scales the Blender 4.2 T-Shelf button size from `28px` (at >= 560px height)
+/// down to `24px` (at <= 480px height) so all 16 tools stay crisp and never clip.
+pub fn tool_rail_button_size(viewport_height: f32) -> f32 {
+    if viewport_height >= 560.0 {
+        28.0
+    } else if viewport_height <= 480.0 {
+        24.0
+    } else {
+        let t = (viewport_height - 480.0) / 80.0;
+        (24.0 + 4.0 * t).round()
     }
 }
 
+fn tshelf_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(36, 36, 36, 238)) // #242424 Blender 4.2 T-Shelf matte
+        .stroke(Stroke::new(1.0, Color32::from_rgb(54, 54, 54)))
+        .corner_radius(CornerRadius::same(theme::CORNER_RADIUS_U8))
+        .inner_margin(egui::Margin::same(4))
+}
+
+fn draw_rail_hairline(ui: &mut egui::Ui, width: f32, height: f32) {
+    let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    ui.painter().line_segment(
+        [
+            Pos2::new(sep_rect.left() + 2.0, sep_rect.center().y),
+            Pos2::new(sep_rect.right() - 2.0, sep_rect.center().y),
+        ],
+        Stroke::new(1.0, Color32::from_rgb(58, 58, 58)),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_tool_rail(
     state: &mut StudioState,
     ctx: &egui::Context,
     viewport_rect: Rect,
+    show_voxel_groups: bool,
     has_hotbar: bool,
+    has_status_pill: bool,
     vp_id: ViewportId,
 ) -> OverlayInteraction {
     let mut out = OverlayInteraction::default();
-    let compact = viewport_rect.height() < 410.0;
-    let btn_sz = if compact { 26.0 } else { 32.0 };
-    let gap = 4.0;
-    let pad = 6.0;
-    let rail_h = pad * 2.0 + btn_sz * 8.0 + gap * 7.0 + 14.0;
-    let bottom_limit = if has_hotbar {
+    let btn_sz = tool_rail_button_size(viewport_rect.height());
+    let gap = if btn_sz <= 25.0 { 1.5 } else { 2.0 };
+    let sep_h = if btn_sz <= 25.0 { 3.5 } else { 4.5 };
+    let pad = 4.0;
+
+    let top_min = viewport_rect.top() + if has_status_pill { 38.0 } else { 10.0 };
+    let hotbar_overlaps_left = has_hotbar && viewport_rect.width() < 490.0;
+    let bottom_limit = if hotbar_overlaps_left {
         viewport_rect.bottom() - 82.0
     } else {
-        viewport_rect.bottom() - 12.0
+        viewport_rect.bottom() - 10.0
     };
-    let top_min = viewport_rect.top() + 46.0;
-    let desired_top = (viewport_rect.center().y - rail_h * 0.5)
-        .clamp(top_min, (bottom_limit - rail_h).max(top_min));
-    let pos = Pos2::new(viewport_rect.left() + 12.0, desired_top);
+    let avail_h = (bottom_limit - top_min).max(120.0);
+
+    let single_col_h = if show_voxel_groups {
+        pad * 2.0 + btn_sz * 16.0 + sep_h * 3.0 + gap * 18.0
+    } else {
+        pad * 2.0 + btn_sz * 5.0 + sep_h + gap * 5.0
+    };
+    let two_col = show_voxel_groups && single_col_h > avail_h + 2.0;
+    let rail_h = if two_col {
+        pad * 2.0 + btn_sz * 8.0 + sep_h * 3.0 + gap * 10.0
+    } else {
+        single_col_h
+    };
+
+    let desired_top = if rail_h >= avail_h - 12.0 {
+        top_min
+    } else {
+        (viewport_rect.center().y - rail_h * 0.5)
+            .clamp(top_min, (bottom_limit - rail_h).max(top_min))
+    };
+    let pos = Pos2::new(viewport_rect.left() + 10.0, desired_top);
+
+    let mut active_tool_btn_rect: Option<Rect> = None;
+
+    // Shared tool button painter helper
+    let paint_icon_btn = |ui: &mut egui::Ui,
+                          out: &mut OverlayInteraction,
+                          active: bool,
+                          idle_tint: Option<Color32>,
+                          tooltip: &str,
+                          paint_fn: &dyn Fn(&egui::Painter, Rect, Color32)|
+     -> (Rect, bool) {
+        let (btn_rect, resp) = ui.allocate_exact_size(Vec2::splat(btn_sz), Sense::click());
+        draw_tool_button_bg(ui.painter(), btn_rect, active, resp.hovered());
+        let icon_col = if active {
+            Color32::WHITE
+        } else if let Some(tint) = idle_tint {
+            if resp.hovered() {
+                Color32::from_rgb(255, 224, 128)
+            } else {
+                tint
+            }
+        } else if resp.hovered() {
+            Color32::WHITE
+        } else {
+            theme::TEXT_SECONDARY
+        };
+        let shrink = if btn_sz <= 24.0 { 4.0 } else { 4.5 };
+        paint_fn(ui.painter(), btn_rect.shrink(shrink), icon_col);
+        if resp.hovered() {
+            out.hovered_overlay = true;
+        }
+        let clicked = resp.clicked();
+        if clicked {
+            out.consumed_pointer = true;
+        }
+        resp.on_hover_text(tooltip);
+        (btn_rect, clicked)
+    };
 
     let area_resp = Area::new(Id::unique(("viewport_tool_rail", vp_id)))
         .order(Order::Foreground)
         .fixed_pos(pos)
         .interactable(true)
         .show(ctx, |ui| {
-            theme::overlay_pill_frame().show(ui, |ui| {
+            tshelf_frame().show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(gap);
+                let sep_w = if two_col { btn_sz * 2.0 + gap } else { btn_sz };
+                let is_sculpting = state.voxel.is_sculpting();
 
-                // Select / Move 3D Objects toggle (V): 1-click switch between Block Sculpting and 3D Gizmos
-                let select_active = !state.voxel.enabled;
-                let (sel_rect, sel_resp) =
-                    ui.allocate_exact_size(Vec2::splat(btn_sz), Sense::click());
-                draw_tool_button_bg(ui.painter(), sel_rect, select_active, sel_resp.hovered());
-                let sel_col = if select_active {
-                    theme::ACCENT_GREEN_BRIGHT
-                } else if sel_resp.hovered() {
-                    Color32::WHITE
-                } else {
-                    theme::TEXT_SECONDARY
+                // -----------------------------------------------------------------
+                // Group 1 — Selection & 3D Transform (ALWAYS visible at top!)
+                // -----------------------------------------------------------------
+                let mut draw_transform_slot = |ui: &mut egui::Ui, slot: usize| match slot {
+                    0 => {
+                        let (_, clicked) = paint_icon_btn(
+                            ui,
+                            &mut out,
+                            !is_sculpting,
+                            None,
+                            "Select Objects (V)\nClick or drag box to select Actors, Lights, Triggers, Props or Entities\nNever places blocks",
+                            &theme::paint_cursor_select,
+                        );
+                        if clicked {
+                            state.enter_object_select_mode();
+                        }
+                    }
+                    1 => {
+                        let (_, clicked) = paint_icon_btn(
+                            ui,
+                            &mut out,
+                            !is_sculpting && state.gizmo_mode == GizmoMode::Translate,
+                            None,
+                            "Move / Translate (G)\nDrag 3D axis arrows to move selected object",
+                            &theme::paint_move_arrows,
+                        );
+                        if clicked {
+                            state.set_transform_tool(GizmoMode::Translate);
+                        }
+                    }
+                    2 => {
+                        let (_, clicked) = paint_icon_btn(
+                            ui,
+                            &mut out,
+                            !is_sculpting && state.gizmo_mode == GizmoMode::Rotate,
+                            None,
+                            "Rotate (R)\nDrag 3D rotation rings to rotate selected object",
+                            &theme::paint_rotate_rings,
+                        );
+                        if clicked {
+                            state.set_transform_tool(GizmoMode::Rotate);
+                        }
+                    }
+                    _ => {
+                        let (_, clicked) = paint_icon_btn(
+                            ui,
+                            &mut out,
+                            !is_sculpting && state.gizmo_mode == GizmoMode::Scale,
+                            None,
+                            "Scale (T / Alt+S)\nDrag 3D scale handles to resize selected object",
+                            &theme::paint_scale_box,
+                        );
+                        if clicked {
+                            state.set_transform_tool(GizmoMode::Scale);
+                        }
+                    }
                 };
-                draw_select_move_icon(ui.painter(), sel_rect.shrink(5.0), sel_col);
-                if sel_resp.clicked() {
-                    state.enter_object_select_mode();
-                    out.consumed_pointer = true;
+
+                if two_col {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::splat(gap);
+                        draw_transform_slot(ui, 0);
+                        draw_transform_slot(ui, 1);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::splat(gap);
+                        draw_transform_slot(ui, 2);
+                        draw_transform_slot(ui, 3);
+                    });
+                } else {
+                    for slot in 0..4 {
+                        draw_transform_slot(ui, slot);
+                    }
                 }
-                if sel_resp.hovered() {
-                    out.hovered_overlay = true;
-                }
-                sel_resp.on_hover_text(
-                    "Select / Move Objects (V)\nClick & drag Lights, Actors, Triggers, Props or Entities in 3D",
-                );
 
-                let (top_sep, _) = ui.allocate_exact_size(Vec2::new(btn_sz, 5.0), Sense::hover());
-                ui.painter().line_segment(
-                    [
-                        Pos2::new(top_sep.left() + 3.0, top_sep.center().y),
-                        Pos2::new(top_sep.right() - 3.0, top_sep.center().y),
-                    ],
-                    Stroke::new(1.0, theme::BORDER_SUBTLE),
-                );
+                // -----------------------------------------------------------------
+                // Groups 2 & 3 — Fast Minecraft Construction + Schematics & Triggers
+                // -----------------------------------------------------------------
+                if show_voxel_groups {
+                    draw_rail_hairline(ui, sep_w, sep_h);
 
-                let tools: [(VoxelEditTool, &str, &str); 6] = [
-                    (
-                        VoxelEditTool::Place,
-                        "Place Block",
-                        "Place block on hovered face (Alt+1)",
-                    ),
-                    (
-                        VoxelEditTool::Break,
-                        "Break Block",
-                        "Break hovered block to air (Alt+2)",
-                    ),
-                    (
-                        VoxelEditTool::Paint,
-                        "Paint / Replace",
-                        "Replace hovered block in-place (Alt+3)",
-                    ),
-                    (
-                        VoxelEditTool::BrushSphere,
-                        "Sphere Brush",
-                        "3D sphere brush — Shift+Click carves (Alt+4)",
-                    ),
-                    (
-                        VoxelEditTool::BoxFill,
-                        "Box Fill",
-                        "Two-corner 3D box fill — Shift+Click carves (Alt+5)",
-                    ),
-                    (
-                        VoxelEditTool::Eyedropper,
-                        "Eyedropper",
-                        "Pick block under cursor (Alt+6 or Alt+Click)",
-                    ),
-                ];
+                    let construction_tools: [(VoxelEditTool, &str, &str); 8] = [
+                        (
+                            VoxelEditTool::Place,
+                            "Place Block",
+                            "Place Block (Alt+1)\nClick a face to place the active hotbar block",
+                        ),
+                        (
+                            VoxelEditTool::Extrude,
+                            "Extrude (E)",
+                            "Extrude Face / Region (E)\nClick a face to extrude floors, walls or pillars fast!",
+                        ),
+                        (
+                            VoxelEditTool::WallLine,
+                            "Wall / Line",
+                            "Wall / Line Builder\nClick start & end points to raise a wall or line",
+                        ),
+                        (
+                            VoxelEditTool::BoxFill,
+                            "Box Fill",
+                            "Box Fill (Alt+5)\nTwo-corner 3D box fill — Shift+Click carves air",
+                        ),
+                        (
+                            VoxelEditTool::BrushSphere,
+                            "Brush",
+                            "3D Sculpt Brush (Alt+4)\nSphere, Cylinder, or Disc brush — Shift+Click carves air",
+                        ),
+                        (
+                            VoxelEditTool::Paint,
+                            "Paint / Replace",
+                            "Paint / Replace (Alt+3)\nReplace hovered block or flood-replace coplanar surface",
+                        ),
+                        (
+                            VoxelEditTool::Eyedropper,
+                            "Eyedropper",
+                            "Eyedropper (Alt+6 or Middle-Click)\nSample hovered block into the active hotbar slot",
+                        ),
+                        (
+                            VoxelEditTool::Break,
+                            "Break Block",
+                            "Break Block (Alt+2)\nBreak hovered block to air",
+                        ),
+                    ];
 
-                for (tool, title, tip) in tools {
-                    let active = state.voxel.enabled && state.voxel.tool == tool;
-                    let (btn_rect, resp) =
-                        ui.allocate_exact_size(Vec2::splat(btn_sz), Sense::click());
-                    draw_tool_button_bg(ui.painter(), btn_rect, active, resp.hovered());
-                    let icon_col = if active {
-                        theme::ACCENT_GREEN_BRIGHT
-                    } else if resp.hovered() {
-                        Color32::WHITE
-                    } else {
-                        theme::TEXT_SECONDARY
+                    let draw_voxel_btn = |ui: &mut egui::Ui,
+                                          state: &mut StudioState,
+                                          out: &mut OverlayInteraction,
+                                          active_btn_rect: &mut Option<Rect>,
+                                          tool: VoxelEditTool,
+                                          title: &str,
+                                          tip: &str,
+                                          idle_tint: Option<Color32>| {
+                        let active = state.voxel.is_sculpting() && state.voxel.tool == tool;
+                        let (btn_rect, clicked) = paint_icon_btn(
+                            ui,
+                            out,
+                            active,
+                            idle_tint,
+                            tip,
+                            &|painter, r, col| draw_voxel_tool_icon(painter, r, tool, col),
+                        );
+                        if active {
+                            *active_btn_rect = Some(btn_rect);
+                        }
+                        if clicked {
+                            state.voxel.enabled = true;
+                            state.voxel.tool = tool;
+                            state.voxel.box_anchor = None;
+                            state.voxel.extrude_anchor = None;
+                            state.voxel.wall_anchor = None;
+                            state.gizmo.clear_axis_lock();
+                            state.status_message = format!("Tool: {title}");
+                        }
                     };
-                    draw_voxel_tool_icon(ui.painter(), btn_rect.shrink(5.0), tool, icon_col);
-                    if resp.clicked() {
-                        state.voxel.enabled = true;
-                        state.voxel.tool = tool;
-                        state.voxel.box_anchor = None;
-                        state.status_message = format!("Tool: {title}");
-                        out.consumed_pointer = true;
+
+                    if two_col {
+                        for pair in construction_tools.chunks(2) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::splat(gap);
+                                for &(tool, title, tip) in pair {
+                                    draw_voxel_btn(
+                                        ui,
+                                        state,
+                                        &mut out,
+                                        &mut active_tool_btn_rect,
+                                        tool,
+                                        title,
+                                        tip,
+                                        None,
+                                    );
+                                }
+                            });
+                        }
+                    } else {
+                        for &(tool, title, tip) in &construction_tools {
+                            draw_voxel_btn(
+                                ui,
+                                state,
+                                &mut out,
+                                &mut active_tool_btn_rect,
+                                tool,
+                                title,
+                                tip,
+                                None,
+                            );
+                        }
                     }
-                    if resp.hovered() {
-                        out.hovered_overlay = true;
+
+                    draw_rail_hairline(ui, sep_w, sep_h);
+
+                    let blueprint_tools: [(VoxelEditTool, &str, &str, Option<Color32>); 3] = [
+                        (
+                            VoxelEditTool::SchematicPaste,
+                            "Paste Schematic",
+                            "Paste Schematic in 3D\nClick to stamp selected schematic (R rotates 90°)",
+                            None,
+                        ),
+                        (
+                            VoxelEditTool::SchematicSelect,
+                            "Select Schematic Area",
+                            "Capture Schematic Region\nClick Pos 1 & Pos 2 to capture blocks as a Schematic",
+                            Some(theme::AMBER),
+                        ),
+                        (
+                            VoxelEditTool::PlaceTrigger,
+                            "Place Trigger Volume",
+                            "Place Interactive Trigger Volume\nClick in 3D to drop an invisible Walk-In Trigger Box",
+                            None,
+                        ),
+                    ];
+
+                    if two_col {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::splat(gap);
+                            let (t0, n0, tip0, tint0) = blueprint_tools[0];
+                            let (t1, n1, tip1, tint1) = blueprint_tools[1];
+                            draw_voxel_btn(
+                                ui,
+                                state,
+                                &mut out,
+                                &mut active_tool_btn_rect,
+                                t0,
+                                n0,
+                                tip0,
+                                tint0,
+                            );
+                            draw_voxel_btn(
+                                ui,
+                                state,
+                                &mut out,
+                                &mut active_tool_btn_rect,
+                                t1,
+                                n1,
+                                tip1,
+                                tint1,
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::splat(gap);
+                            let (t2, n2, tip2, tint2) = blueprint_tools[2];
+                            draw_voxel_btn(
+                                ui,
+                                state,
+                                &mut out,
+                                &mut active_tool_btn_rect,
+                                t2,
+                                n2,
+                                tip2,
+                                tint2,
+                            );
+                            let (_, clicked) = paint_icon_btn(
+                                ui,
+                                &mut out,
+                                state.first_person_camera,
+                                None,
+                                "First-Person Fly (F)\nWASD fly & drag look — Space Up / Ctrl or C Down work anytime! Esc or F exits",
+                                &draw_first_person_icon,
+                            );
+                            if clicked {
+                                state.toggle_first_person_camera();
+                            }
+                        });
+                    } else {
+                        for &(tool, title, tip, tint) in &blueprint_tools {
+                            draw_voxel_btn(
+                                ui,
+                                state,
+                                &mut out,
+                                &mut active_tool_btn_rect,
+                                tool,
+                                title,
+                                tip,
+                                tint,
+                            );
+                        }
                     }
-                    resp.on_hover_text(format!("{title}\n{tip}"));
                 }
 
-                let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(btn_sz, 5.0), Sense::hover());
-                ui.painter().line_segment(
-                    [
-                        Pos2::new(sep_rect.left() + 3.0, sep_rect.center().y),
-                        Pos2::new(sep_rect.right() - 3.0, sep_rect.center().y),
-                    ],
-                    Stroke::new(1.0, theme::BORDER_SUBTLE),
-                );
-
-                let fp_active = state.first_person_camera;
-                let (fp_rect, fp_resp) =
-                    ui.allocate_exact_size(Vec2::splat(btn_sz), Sense::click());
-                draw_tool_button_bg(ui.painter(), fp_rect, fp_active, fp_resp.hovered());
-                let fp_col = if fp_active {
-                    theme::ACCENT_GREEN_BRIGHT
-                } else if fp_resp.hovered() {
-                    Color32::WHITE
-                } else {
-                    theme::TEXT_SECONDARY
-                };
-                draw_first_person_icon(ui.painter(), fp_rect.shrink(5.0), fp_col);
-                if fp_resp.clicked() {
-                    state.toggle_first_person_camera();
-                    out.consumed_pointer = true;
+                // -----------------------------------------------------------------
+                // Group 4 — Camera: First-Person Fly (F)
+                // -----------------------------------------------------------------
+                if !two_col {
+                    draw_rail_hairline(ui, sep_w, sep_h);
+                    let (_, clicked) = paint_icon_btn(
+                        ui,
+                        &mut out,
+                        state.first_person_camera,
+                        None,
+                        "First-Person Fly (F)\nWASD fly & drag look — Space Up / Ctrl or C Down work anytime! Esc or F exits",
+                        &draw_first_person_icon,
+                    );
+                    if clicked {
+                        state.toggle_first_person_camera();
+                    }
                 }
-                if fp_resp.hovered() {
-                    out.hovered_overlay = true;
-                }
-                fp_resp.on_hover_text("First-Person Fly (F)\nWASD fly & look; Esc or F exits");
             });
+        });
+
+    let rail_rect = area_resp.response.rect;
+    if let Some(pointer) = ctx.input(|i| i.pointer.hover_pos())
+        && rail_rect.contains(pointer)
+    {
+        out.hovered_overlay = true;
+    }
+
+    // Inline contextual Tool Settings flyout adjacent to the active construction tool
+    if state.voxel.is_sculpting()
+        && viewport_rect.width() >= 280.0
+        && tool_has_settings_flyout(state.voxel.tool)
+    {
+        let target_y = active_tool_btn_rect
+            .map(|r| r.top())
+            .unwrap_or(rail_rect.top());
+        let flyout_pos = Pos2::new(
+            rail_rect.right() + 6.0,
+            target_y.clamp(top_min, (bottom_limit - 34.0).max(top_min)),
+        );
+        let max_flyout_w = (viewport_rect.right() - flyout_pos.x - 14.0).max(120.0);
+        let flyout_res =
+            draw_tool_settings_flyout(state, ctx, flyout_pos, max_flyout_w, vp_id);
+        out.consumed_pointer |= flyout_res.consumed_pointer;
+        out.hovered_overlay |= flyout_res.hovered_overlay;
+    }
+
+    out
+}
+
+/// Returns `true` if `tool` exposes contextual options in the Blender-style Tool Settings flyout.
+pub fn tool_has_settings_flyout(tool: VoxelEditTool) -> bool {
+    matches!(
+        tool,
+        VoxelEditTool::Extrude
+            | VoxelEditTool::WallLine
+            | VoxelEditTool::BrushSphere
+            | VoxelEditTool::BoxFill
+            | VoxelEditTool::Paint
+            | VoxelEditTool::SchematicPaste
+            | VoxelEditTool::SchematicSelect
+    )
+}
+
+fn draw_flyout_sep(ui: &mut egui::Ui) {
+    let (sep_r, _) = ui.allocate_exact_size(Vec2::new(4.0, 16.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            Pos2::new(sep_r.center().x, sep_r.top() + 1.0),
+            Pos2::new(sep_r.center().x, sep_r.bottom() - 1.0),
+        ],
+        Stroke::new(1.0, Color32::from_rgb(62, 62, 62)),
+    );
+}
+
+fn draw_mirror_flyout_controls(
+    ui: &mut egui::Ui,
+    state: &mut StudioState,
+    out: &mut OverlayInteraction,
+) {
+    draw_flyout_sep(ui);
+    let (icon_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+    let mirror_any = state.voxel.mirror_x || state.voxel.mirror_z;
+    theme::paint_mirror(
+        ui.painter(),
+        icon_r.shrink(1.0),
+        if mirror_any {
+            theme::ACCENT_BLUE
+        } else {
+            theme::TEXT_MUTED
+        },
+    );
+
+    let mx = draw_flyout_chip(
+        ui,
+        "M-X",
+        30.0,
+        state.voxel.mirror_x,
+        &format!(
+            "Mirror edits across X (origin X={})",
+            state.voxel.mirror_origin.x
+        ),
+    );
+    if mx.clicked() {
+        state.voxel.mirror_x = !state.voxel.mirror_x;
+        state.status_message = format!(
+            "Mirror X: {}",
+            if state.voxel.mirror_x { "ON" } else { "OFF" }
+        );
+        out.consumed_pointer = true;
+    }
+    if mx.hovered() {
+        out.hovered_overlay = true;
+    }
+
+    let mz = draw_flyout_chip(
+        ui,
+        "M-Z",
+        30.0,
+        state.voxel.mirror_z,
+        &format!(
+            "Mirror edits across Z (origin Z={})",
+            state.voxel.mirror_origin.z
+        ),
+    );
+    if mz.clicked() {
+        state.voxel.mirror_z = !state.voxel.mirror_z;
+        state.status_message = format!(
+            "Mirror Z: {}",
+            if state.voxel.mirror_z { "ON" } else { "OFF" }
+        );
+        out.consumed_pointer = true;
+    }
+    if mz.hovered() {
+        out.hovered_overlay = true;
+    }
+}
+
+/// Renders the slim Blender-style contextual Tool Settings bar next to the active construction tool.
+fn draw_tool_settings_flyout(
+    state: &mut StudioState,
+    ctx: &egui::Context,
+    pos: Pos2,
+    max_width: f32,
+    vp_id: ViewportId,
+) -> OverlayInteraction {
+    let mut out = OverlayInteraction::default();
+
+    let area_resp = Area::new(Id::unique(("viewport_tool_settings_flyout", vp_id)))
+        .order(Order::Foreground)
+        .fixed_pos(pos)
+        .interactable(true)
+        .show(ctx, |ui| {
+            tshelf_frame()
+                .inner_margin(egui::Margin::symmetric(7, 4))
+                .show(ui, |ui| {
+                    ui.set_max_width(max_width);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+                        match state.voxel.tool {
+                            VoxelEditTool::Extrude => {
+                                for (mode, label, tip) in [
+                                    (
+                                        ExtrudeMode::Single,
+                                        "Single",
+                                        "Extrude only the clicked voxel face",
+                                    ),
+                                    (
+                                        ExtrudeMode::CoplanarRegion,
+                                        "Region",
+                                        "Extrude the entire connected coplanar face region",
+                                    ),
+                                ] {
+                                    let resp = draw_flyout_chip(
+                                        ui,
+                                        label,
+                                        42.0,
+                                        state.voxel.extrude_mode == mode,
+                                        tip,
+                                    );
+                                    if resp.clicked() {
+                                        state.voxel.extrude_mode = mode;
+                                        state.status_message =
+                                            format!("Extrude Mode: {}", mode.label());
+                                        out.consumed_pointer = true;
+                                    }
+                                    if resp.hovered() {
+                                        out.hovered_overlay = true;
+                                    }
+                                }
+
+                                draw_flyout_sep(ui);
+                                ui.label(
+                                    RichText::new("Depth")
+                                        .size(10.5)
+                                        .color(theme::TEXT_SECONDARY),
+                                );
+                                let dec = draw_flyout_chip(
+                                    ui,
+                                    "-",
+                                    18.0,
+                                    false,
+                                    "Decrease extrude depth",
+                                );
+                                if dec.clicked() {
+                                    state.voxel.extrude_depth =
+                                        (state.voxel.extrude_depth - 1).clamp(1, 16);
+                                    out.consumed_pointer = true;
+                                }
+                                if dec.hovered() {
+                                    out.hovered_overlay = true;
+                                }
+
+                                let drag = ui.add(
+                                    egui::DragValue::new(&mut state.voxel.extrude_depth)
+                                        .range(1..=16)
+                                        .speed(0.15),
+                                );
+                                if drag.changed() || drag.dragged() {
+                                    out.consumed_pointer = true;
+                                }
+                                if drag.hovered() {
+                                    out.hovered_overlay = true;
+                                }
+
+                                let inc = draw_flyout_chip(
+                                    ui,
+                                    "+",
+                                    18.0,
+                                    false,
+                                    "Increase extrude depth",
+                                );
+                                if inc.clicked() {
+                                    state.voxel.extrude_depth =
+                                        (state.voxel.extrude_depth + 1).clamp(1, 16);
+                                    out.consumed_pointer = true;
+                                }
+                                if inc.hovered() {
+                                    out.hovered_overlay = true;
+                                }
+
+                                draw_mirror_flyout_controls(ui, state, &mut out);
+                            }
+                            VoxelEditTool::WallLine => {
+                                ui.label(
+                                    RichText::new("Height")
+                                        .size(10.5)
+                                        .color(theme::TEXT_SECONDARY),
+                                );
+                                let dec = draw_flyout_chip(
+                                    ui,
+                                    "-",
+                                    18.0,
+                                    false,
+                                    "Decrease wall height",
+                                );
+                                if dec.clicked() {
+                                    state.voxel.wall_height =
+                                        (state.voxel.wall_height - 1).clamp(1, 16);
+                                    out.consumed_pointer = true;
+                                }
+                                if dec.hovered() {
+                                    out.hovered_overlay = true;
+                                }
+
+                                let drag = ui.add(
+                                    egui::DragValue::new(&mut state.voxel.wall_height)
+                                        .range(1..=16)
+                                        .speed(0.15),
+                                );
+                                if drag.changed() || drag.dragged() {
+                                    out.consumed_pointer = true;
+                                }
+                                if drag.hovered() {
+                                    out.hovered_overlay = true;
+                                }
+
+                                let inc = draw_flyout_chip(
+                                    ui,
+                                    "+",
+                                    18.0,
+                                    false,
+                                    "Increase wall height",
+                                );
+                                if inc.clicked() {
+                                    state.voxel.wall_height =
+                                        (state.voxel.wall_height + 1).clamp(1, 16);
+                                    out.consumed_pointer = true;
+                                }
+                                if inc.hovered() {
+                                    out.hovered_overlay = true;
+                                }
+
+                                draw_mirror_flyout_controls(ui, state, &mut out);
+
+                                if state.voxel.wall_anchor.is_some() {
+                                    draw_flyout_sep(ui);
+                                    let clear_resp = theme::icon_button(
+                                        ui,
+                                        20.0,
+                                        false,
+                                        true,
+                                        "Clear wall start point",
+                                        theme::paint_close_x,
+                                    );
+                                    if clear_resp.clicked() {
+                                        state.voxel.wall_anchor = None;
+                                        state.status_message =
+                                            "Wall Line start point cleared".to_string();
+                                        out.consumed_pointer = true;
+                                    }
+                                    if clear_resp.hovered() {
+                                        out.hovered_overlay = true;
+                                    }
+                                }
+                            }
+                            VoxelEditTool::BrushSphere => {
+                                for shape in BrushShape::ALL {
+                                    let resp = draw_flyout_chip(
+                                        ui,
+                                        shape.label(),
+                                        38.0,
+                                        state.voxel.brush_shape == shape,
+                                        &format!("Set brush volume shape to {}", shape.label()),
+                                    );
+                                    if resp.clicked() {
+                                        state.voxel.brush_shape = shape;
+                                        state.status_message =
+                                            format!("Brush Shape: {}", shape.label());
+                                        out.consumed_pointer = true;
+                                    }
+                                    if resp.hovered() {
+                                        out.hovered_overlay = true;
+                                    }
+                                }
+
+                                draw_flyout_sep(ui);
+                                ui.label(
+                                    RichText::new("R")
+                                        .size(10.5)
+                                        .color(theme::TEXT_SECONDARY),
+                                );
+                                for r in 1..=5 {
+                                    let active = state.voxel.brush_radius == r;
+                                    let resp = draw_flyout_chip(
+                                        ui,
+                                        &format!("{r}"),
+                                        19.0,
+                                        active,
+                                        &format!("Set brush radius to {r}"),
+                                    );
+                                    if resp.clicked() {
+                                        state.voxel.brush_radius = r;
+                                        state.status_message = format!("Brush Radius: {r}");
+                                        out.consumed_pointer = true;
+                                    }
+                                    if resp.hovered() {
+                                        out.hovered_overlay = true;
+                                    }
+                                }
+
+                                draw_mirror_flyout_controls(ui, state, &mut out);
+                            }
+                            VoxelEditTool::BoxFill => {
+                                let solid_resp = draw_flyout_chip(
+                                    ui,
+                                    "Solid",
+                                    40.0,
+                                    !state.voxel.box_hollow,
+                                    "Fill the entire 3D box volume",
+                                );
+                                if solid_resp.clicked() {
+                                    state.voxel.box_hollow = false;
+                                    state.status_message = "Box Fill: Solid".to_string();
+                                    out.consumed_pointer = true;
+                                }
+                                if solid_resp.hovered() {
+                                    out.hovered_overlay = true;
+                                }
+
+                                let hollow_resp = draw_flyout_chip(
+                                    ui,
+                                    "Hollow",
+                                    46.0,
+                                    state.voxel.box_hollow,
+                                    "Build hollow outer walls only",
+                                );
+                                if hollow_resp.clicked() {
+                                    state.voxel.box_hollow = true;
+                                    state.status_message = "Box Fill: Hollow".to_string();
+                                    out.consumed_pointer = true;
+                                }
+                                if hollow_resp.hovered() {
+                                    out.hovered_overlay = true;
+                                }
+
+                                draw_mirror_flyout_controls(ui, state, &mut out);
+
+                                if state.voxel.box_anchor.is_some() {
+                                    draw_flyout_sep(ui);
+                                    let clear_resp = theme::icon_button(
+                                        ui,
+                                        20.0,
+                                        false,
+                                        true,
+                                        "Clear box start corner",
+                                        theme::paint_close_x,
+                                    );
+                                    if clear_resp.clicked() {
+                                        state.voxel.box_anchor = None;
+                                        state.status_message =
+                                            "Box Fill start corner cleared".to_string();
+                                        out.consumed_pointer = true;
+                                    }
+                                    if clear_resp.hovered() {
+                                        out.hovered_overlay = true;
+                                    }
+                                }
+                            }
+                            VoxelEditTool::Paint => {
+                                let single_resp = draw_flyout_chip(
+                                    ui,
+                                    "Single",
+                                    44.0,
+                                    !state.voxel.paint_flood,
+                                    "Replace only the clicked block in-place",
+                                );
+                                if single_resp.clicked() {
+                                    state.voxel.paint_flood = false;
+                                    state.status_message = "Paint Mode: Single Block".to_string();
+                                    out.consumed_pointer = true;
+                                }
+                                if single_resp.hovered() {
+                                    out.hovered_overlay = true;
+                                }
+
+                                let flood_resp = draw_flyout_chip(
+                                    ui,
+                                    "Flood",
+                                    42.0,
+                                    state.voxel.paint_flood,
+                                    "Flood-replace the connected coplanar surface with matching blocks",
+                                );
+                                if flood_resp.clicked() {
+                                    state.voxel.paint_flood = true;
+                                    state.status_message = "Paint Mode: Flood Surface".to_string();
+                                    out.consumed_pointer = true;
+                                }
+                                if flood_resp.hovered() {
+                                    out.hovered_overlay = true;
+                                }
+                            }
+                            VoxelEditTool::SchematicPaste => {
+                                let schem_name = state
+                                    .schematics
+                                    .selected_schematic()
+                                    .map(|s| s.name.clone())
+                                    .unwrap_or_else(|| "No Schematic".to_string());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(schem_name)
+                                            .strong()
+                                            .size(10.5)
+                                            .color(theme::TEXT_PRIMARY),
+                                    )
+                                    .truncate(),
+                                );
+
+                                draw_flyout_sep(ui);
+                                let deg = u32::from(state.voxel.schematic_rotation % 4) * 90;
+                                let rot_resp = draw_flyout_chip(
+                                    ui,
+                                    &format!("Rot {deg}°"),
+                                    52.0,
+                                    deg != 0,
+                                    "Rotate schematic 90° clockwise (R)",
+                                );
+                                if rot_resp.clicked() {
+                                    state.voxel.schematic_rotation =
+                                        (state.voxel.schematic_rotation + 1) % 4;
+                                    state.status_message = format!(
+                                        "Schematic Rotation: {}°",
+                                        u32::from(state.voxel.schematic_rotation) * 90
+                                    );
+                                    out.consumed_pointer = true;
+                                }
+                                if rot_resp.hovered() {
+                                    out.hovered_overlay = true;
+                                }
+
+                                let fx = draw_flyout_chip(
+                                    ui,
+                                    "Flip X",
+                                    40.0,
+                                    state.voxel.schematic_flip_x,
+                                    "Mirror schematic along X axis",
+                                );
+                                if fx.clicked() {
+                                    state.voxel.schematic_flip_x = !state.voxel.schematic_flip_x;
+                                    out.consumed_pointer = true;
+                                }
+                                if fx.hovered() {
+                                    out.hovered_overlay = true;
+                                }
+
+                                let fz = draw_flyout_chip(
+                                    ui,
+                                    "Flip Z",
+                                    40.0,
+                                    state.voxel.schematic_flip_z,
+                                    "Mirror schematic along Z axis",
+                                );
+                                if fz.clicked() {
+                                    state.voxel.schematic_flip_z = !state.voxel.schematic_flip_z;
+                                    out.consumed_pointer = true;
+                                }
+                                if fz.hovered() {
+                                    out.hovered_overlay = true;
+                                }
+
+                                let skip = draw_flyout_chip(
+                                    ui,
+                                    "Skip Air",
+                                    48.0,
+                                    state.voxel.schematic_skip_air,
+                                    "Skip air blocks when stamping schematic",
+                                );
+                                if skip.clicked() {
+                                    state.voxel.schematic_skip_air =
+                                        !state.voxel.schematic_skip_air;
+                                    out.consumed_pointer = true;
+                                }
+                                if skip.hovered() {
+                                    out.hovered_overlay = true;
+                                }
+                            }
+                            VoxelEditTool::SchematicSelect => {
+                                let summary = match (
+                                    state.voxel.schematic_pos1,
+                                    state.voxel.schematic_pos2,
+                                ) {
+                                    (Some(p1), Some(p2)) => {
+                                        let sz = (p1.max(p2) - p1.min(p2)) + IVec3::ONE;
+                                        format!(
+                                            "P1 ({},{},{}) · P2 ({},{},{}) [{}×{}×{}]",
+                                            p1.x, p1.y, p1.z, p2.x, p2.y, p2.z, sz.x, sz.y, sz.z
+                                        )
+                                    }
+                                    (Some(p1), None) => {
+                                        format!("P1 ({},{},{}) · Click Pos 2", p1.x, p1.y, p1.z)
+                                    }
+                                    _ => "Click Pos 1 & Pos 2 in 3D".to_string(),
+                                };
+                                ui.label(
+                                    RichText::new(summary)
+                                        .monospace()
+                                        .size(10.0)
+                                        .color(theme::TEXT_SECONDARY),
+                                );
+
+                                if let (Some(p1), Some(p2)) =
+                                    (state.voxel.schematic_pos1, state.voxel.schematic_pos2)
+                                {
+                                    let cap = draw_flyout_chip(
+                                        ui,
+                                        "Capture!",
+                                        56.0,
+                                        true,
+                                        "Capture selected 3D block region as a reusable Schematic",
+                                    );
+                                    if cap.clicked() {
+                                        let lo = p1.min(p2);
+                                        let hi = p1.max(p2);
+                                        let n = state.schematics.items.len() + 1;
+                                        let name = format!("Captured_{n:02}");
+                                        state.pending_commands.push(
+                                            StudioCommand::CaptureSchematic {
+                                                name: name.clone(),
+                                                min: lo,
+                                                max: hi,
+                                            },
+                                        );
+                                        state.status_message =
+                                            format!("Capturing schematic '{name}'...");
+                                        out.consumed_pointer = true;
+                                    }
+                                    if cap.hovered() {
+                                        out.hovered_overlay = true;
+                                    }
+                                }
+
+                                if state.voxel.schematic_pos1.is_some()
+                                    || state.voxel.schematic_pos2.is_some()
+                                {
+                                    let clr = draw_flyout_chip(
+                                        ui,
+                                        "Clear",
+                                        38.0,
+                                        false,
+                                        "Clear Pos 1 and Pos 2 selection",
+                                    );
+                                    if clr.clicked() {
+                                        state.voxel.schematic_pos1 = None;
+                                        state.voxel.schematic_pos2 = None;
+                                        state.status_message =
+                                            "Schematic region cleared".to_string();
+                                        out.consumed_pointer = true;
+                                    }
+                                    if clr.hovered() {
+                                        out.hovered_overlay = true;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    });
+                });
         });
 
     if let Some(pointer) = ctx.input(|i| i.pointer.hover_pos())
@@ -724,25 +1730,74 @@ fn draw_tool_rail(
     {
         out.hovered_overlay = true;
     }
+
     out
+}
+
+fn draw_flyout_chip(
+    ui: &mut egui::Ui,
+    label: &str,
+    min_width: f32,
+    active: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let font = FontId::proportional(10.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let desired = Vec2::new((galley.size().x + 10.0).max(min_width), 20.0);
+    let (rect, mut resp) = ui.allocate_exact_size(desired, Sense::click());
+
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        let (fill, border, fg) = if active {
+            (
+                theme::ACCENT_BLUE,
+                Color32::from_rgb(112, 156, 220),
+                Color32::WHITE,
+            )
+        } else if hovered {
+            (theme::BG_HOVER, theme::BORDER_STRONG, Color32::WHITE)
+        } else {
+            (theme::BG_ELEVATED, theme::BORDER_SUBTLE, theme::TEXT_SECONDARY)
+        };
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(theme::CHIP_RADIUS_U8),
+            fill,
+            Stroke::new(1.0, border),
+            StrokeKind::Inside,
+        );
+        let text_pos = Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        painter.galley_with_override_text_color(text_pos, galley, fg);
+    }
+
+    if !tooltip.is_empty() {
+        resp = resp.on_hover_text(tooltip);
+    }
+    resp
 }
 
 fn draw_tool_button_bg(painter: &egui::Painter, rect: Rect, active: bool, hovered: bool) {
     let (fill, stroke) = if active {
         (
-            theme::ACCENT_GREEN_FILL,
-            Stroke::new(1.5, theme::ACCENT_GREEN),
+            theme::ACCENT_BLUE,
+            Stroke::new(1.0, Color32::from_rgb(112, 156, 220)),
         )
     } else if hovered {
         (theme::BG_HOVER, Stroke::new(1.0, theme::BORDER_STRONG))
     } else {
         (
-            Color32::from_rgba_unmultiplied(40, 44, 52, 160),
+            Color32::from_rgba_unmultiplied(48, 48, 48, 120),
             Stroke::new(1.0, Color32::TRANSPARENT),
         )
     };
-    painter.rect_filled(rect, 5.0, fill);
-    painter.rect_stroke(rect, 5.0, stroke, egui::StrokeKind::Inside);
+    painter.rect_filled(rect, theme::CORNER_RADIUS_F32, fill);
+    painter.rect_stroke(rect, theme::CORNER_RADIUS_F32, stroke, egui::StrokeKind::Inside);
 }
 
 fn draw_voxel_tool_icon(painter: &egui::Painter, rect: Rect, tool: VoxelEditTool, col: Color32) {
@@ -765,14 +1820,14 @@ fn draw_voxel_tool_icon(painter: &egui::Painter, rect: Rect, tool: VoxelEditTool
             painter.line_segment([pts[5], mid], Stroke::new(1.2, col));
             painter.line_segment([pts[1], mid], Stroke::new(1.2, col));
             painter.line_segment([mid, pts[3]], Stroke::new(1.2, col));
-            let p = Pos2::new(rect.right() - 2.5, rect.top() + 2.5);
+            let p = Pos2::new(rect.right() - 2.0, rect.top() + 2.0);
             painter.line_segment(
-                [p - Vec2::new(3.0, 0.0), p + Vec2::new(3.0, 0.0)],
-                Stroke::new(1.6, theme::ACCENT_GREEN_BRIGHT),
+                [p - Vec2::new(2.8, 0.0), p + Vec2::new(2.8, 0.0)],
+                Stroke::new(1.5, col),
             );
             painter.line_segment(
-                [p - Vec2::new(0.0, 3.0), p + Vec2::new(0.0, 3.0)],
-                Stroke::new(1.6, theme::ACCENT_GREEN_BRIGHT),
+                [p - Vec2::new(0.0, 2.8), p + Vec2::new(0.0, 2.8)],
+                Stroke::new(1.5, col),
             );
         }
         VoxelEditTool::Break => {
@@ -856,30 +1911,14 @@ fn draw_voxel_tool_icon(painter: &egui::Painter, rect: Rect, tool: VoxelEditTool
             );
             painter.circle_filled(bulb, r * 0.34, col);
         }
+        VoxelEditTool::Select => theme::paint_cursor_select(painter, rect, col),
+        VoxelEditTool::Extrude => theme::paint_extrude(painter, rect, col),
+        VoxelEditTool::WallLine => theme::paint_wall_line(painter, rect, col),
+        VoxelEditTool::SchematicSelect | VoxelEditTool::SchematicPaste => {
+            theme::paint_schematic(painter, rect, col);
+        }
+        VoxelEditTool::PlaceTrigger => theme::paint_trigger_volume(painter, rect, col),
     }
-}
-
-fn draw_select_move_icon(painter: &egui::Painter, rect: Rect, col: Color32) {
-    let c = rect.center();
-    let r = rect.width().min(rect.height()) * 0.44;
-    let st = Stroke::new(1.5, col);
-    // Clean 4-way move gizmo crosshair icon
-    painter.line_segment([Pos2::new(c.x - r, c.y), Pos2::new(c.x + r, c.y)], st);
-    painter.line_segment([Pos2::new(c.x, c.y - r), Pos2::new(c.x, c.y + r)], st);
-    let head = r * 0.34;
-    // Top arrow
-    painter.line_segment([Pos2::new(c.x, c.y - r), Pos2::new(c.x - head, c.y - r + head)], st);
-    painter.line_segment([Pos2::new(c.x, c.y - r), Pos2::new(c.x + head, c.y - r + head)], st);
-    // Bottom arrow
-    painter.line_segment([Pos2::new(c.x, c.y + r), Pos2::new(c.x - head, c.y + r - head)], st);
-    painter.line_segment([Pos2::new(c.x, c.y + r), Pos2::new(c.x + head, c.y + r - head)], st);
-    // Left arrow
-    painter.line_segment([Pos2::new(c.x - r, c.y), Pos2::new(c.x - r + head, c.y - head)], st);
-    painter.line_segment([Pos2::new(c.x - r, c.y), Pos2::new(c.x - r + head, c.y + head)], st);
-    // Right arrow
-    painter.line_segment([Pos2::new(c.x + r, c.y), Pos2::new(c.x + r - head, c.y - head)], st);
-    painter.line_segment([Pos2::new(c.x + r, c.y), Pos2::new(c.x + r - head, c.y + head)], st);
-    painter.circle_filled(c, 2.0, col);
 }
 
 fn draw_first_person_icon(painter: &egui::Painter, rect: Rect, col: Color32) {
@@ -907,6 +1946,7 @@ fn draw_first_person_icon(painter: &egui::Painter, rect: Rect, col: Color32) {
 fn draw_hotbar(
     state: &mut StudioState,
     ctx: &egui::Context,
+    viewport_painter: &egui::Painter,
     viewport_rect: Rect,
     vp_id: ViewportId,
 ) -> OverlayInteraction {
@@ -915,13 +1955,13 @@ fn draw_hotbar(
     let slot_sz = if compact { 34.0 } else { 42.0 };
     let gap = 4.0;
     let side_w = 20.0;
-    let pad = 6.0;
+    let pad = 5.0;
     let bar_w = pad * 2.0 + side_w * 2.0 + gap * 10.0 + slot_sz * 9.0;
     let bar_h = pad * 2.0 + slot_sz;
 
     let pos = Pos2::new(
         (viewport_rect.center().x - bar_w * 0.5).max(viewport_rect.left() + 8.0),
-        viewport_rect.bottom() - bar_h - 12.0,
+        viewport_rect.bottom() - bar_h - 10.0,
     );
 
     let area_resp = Area::new(Id::unique(("viewport_hotbar", vp_id)))
@@ -929,7 +1969,9 @@ fn draw_hotbar(
         .fixed_pos(pos)
         .interactable(true)
         .show(ctx, |ui| {
-            theme::overlay_pill_frame().show(ui, |ui| {
+            tshelf_frame()
+                .inner_margin(egui::Margin::same(pad as i8))
+                .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::splat(gap);
 
@@ -990,27 +2032,27 @@ fn draw_hotbar(
 
                         let (fill, stroke) = if dnd_hover {
                             (
-                                theme::ACCENT_GREEN_FILL,
-                                Stroke::new(2.0, theme::ACCENT_GREEN_BRIGHT),
+                                theme::ACCENT_BLUE_FILL,
+                                Stroke::new(2.0, Color32::from_rgb(112, 156, 220)),
                             )
                         } else if selected {
                             (
-                                Color32::from_rgba_unmultiplied(54, 78, 48, 210),
-                                Stroke::new(2.0, theme::ACCENT_GREEN),
+                                theme::ACCENT_BLUE_FILL,
+                                Stroke::new(2.0, theme::ACCENT_BLUE),
                             )
                         } else if resp.hovered() {
                             (theme::BG_HOVER, Stroke::new(1.0, theme::BORDER_STRONG))
                         } else {
                             (
-                                Color32::from_rgba_unmultiplied(32, 36, 42, 215),
+                                Color32::from_rgba_unmultiplied(36, 36, 36, 220),
                                 Stroke::new(1.0, theme::BORDER_SUBTLE),
                             )
                         };
 
-                        ui.painter().rect_filled(slot_rect, 5.0, fill);
+                        ui.painter().rect_filled(slot_rect, theme::CORNER_RADIUS_F32, fill);
                         ui.painter().rect_stroke(
                             slot_rect,
-                            5.0,
+                            theme::CORNER_RADIUS_F32,
                             stroke,
                             egui::StrokeKind::Inside,
                         );
@@ -1030,7 +2072,7 @@ fn draw_hotbar(
                             format!("{}", idx + 1),
                             FontId::monospace(9.5),
                             if selected {
-                                theme::ACCENT_GREEN_BRIGHT
+                                Color32::WHITE
                             } else {
                                 theme::TEXT_MUTED
                             },
@@ -1055,7 +2097,7 @@ fn draw_hotbar(
                                     spec.to_state_string()
                                 };
                                 format!(
-                                    "Slot {} — {}\n{}\nClick or press {} to select\nDrag block here to replace | RMB clears",
+                                    "Slot {} - {}\n{}\nClick or press {} to select\nDrag block here to replace | RMB clears",
                                     idx + 1,
                                     block_display_name(&spec.id),
                                     state_line,
@@ -1100,6 +2142,40 @@ fn draw_hotbar(
         });
 
     let bar_rect = area_resp.response.rect;
+
+    // Quiet 1-line selected block display name pill centered cleanly just above the 9-slot hotbar
+    let (label_text, label_col) = match state.hotbar[state.selected_hotbar].as_ref() {
+        Some(spec) => (block_display_name(&spec.id), theme::TEXT_PRIMARY),
+        None if !state.voxel.active_block_id.trim().is_empty() => (
+            block_display_name(&state.voxel.active_block_id),
+            theme::TEXT_SECONDARY,
+        ),
+        None => ("Empty Slot".to_string(), theme::TEXT_MUTED),
+    };
+    let label_galley = viewport_painter.layout_no_wrap(
+        label_text,
+        FontId::proportional(11.0),
+        label_col,
+    );
+    let pill_size = label_galley.size() + Vec2::new(16.0, 6.0);
+    let label_center_y = (bar_rect.top() - pill_size.y * 0.5 - 6.0).max(viewport_rect.top() + 18.0);
+    let label_rect = Rect::from_center_size(Pos2::new(bar_rect.center().x, label_center_y), pill_size);
+    viewport_painter.rect(
+        label_rect,
+        CornerRadius::same(theme::CHIP_RADIUS_U8),
+        theme::BG_OVERLAY_PILL,
+        Stroke::new(1.0, theme::BORDER_SUBTLE),
+        StrokeKind::Inside,
+    );
+    viewport_painter.galley(
+        Pos2::new(
+            label_rect.center().x - label_galley.size().x * 0.5,
+            label_rect.center().y - label_galley.size().y * 0.5,
+        ),
+        label_galley,
+        label_col,
+    );
+
     if let Some(pointer) = ctx.input(|i| i.pointer.hover_pos())
         && bar_rect.contains(pointer)
     {
@@ -1112,7 +2188,7 @@ fn draw_hotbar(
     }
 
     if state.hotbar_settings_open {
-        let pop_pos = Pos2::new(pos.x, (pos.y - 92.0).max(viewport_rect.top() + 8.0));
+        let pop_pos = Pos2::new(pos.x, (pos.y - 102.0).max(viewport_rect.top() + 8.0));
         let pop_resp = Area::new(Id::unique(("viewport_hotbar_settings_pop", vp_id)))
             .order(Order::Foreground)
             .fixed_pos(pop_pos)
@@ -1145,7 +2221,7 @@ fn draw_hotbar(
 
 fn draw_chevron(painter: &egui::Painter, rect: Rect, up: bool, hovered: bool) {
     let col = if hovered {
-        theme::ACCENT_GREEN_BRIGHT
+        Color32::WHITE
     } else {
         theme::TEXT_SECONDARY
     };
@@ -1164,7 +2240,7 @@ fn draw_chevron(painter: &egui::Painter, rect: Rect, up: bool, hovered: bool) {
 
 fn draw_gear_icon(painter: &egui::Painter, rect: Rect, active: bool) {
     let col = if active {
-        theme::ACCENT_GREEN_BRIGHT
+        theme::ACCENT_BLUE
     } else {
         theme::TEXT_SECONDARY
     };
@@ -1181,7 +2257,7 @@ fn draw_gear_icon(painter: &egui::Painter, rect: Rect, active: bool) {
 fn draw_plus_minus_icon(painter: &egui::Painter, rect: Rect, is_plus: bool, hovered: bool) {
     let col = if hovered {
         if is_plus {
-            theme::ACCENT_GREEN_BRIGHT
+            Color32::from_rgb(112, 156, 220)
         } else {
             theme::DANGER_RED
         }
@@ -1366,4 +2442,179 @@ fn draw_axis_gizmo(
         });
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::PRIMARY_VIEWPORT_ID;
+    use crate::voxel_edit::VoxelHit;
+    use glam::IVec3;
+
+    #[test]
+    fn viewport_contextual_status_pill_declutters_idle_and_shows_active_states() {
+        let mut state = StudioState::default();
+        state.set_workspace(Workspace::Animate);
+        assert!(contextual_status_pill(&state, PRIMARY_VIEWPORT_ID).is_none());
+
+        // Play Mode without recording shows no top-left pill
+        state.enter_play_mode();
+        assert!(contextual_status_pill(&state, PRIMARY_VIEWPORT_ID).is_none());
+
+        // Active .mcpr recording shows concise REC pill
+        state.telemetry.mcpr_recording = true;
+        let (rec_text, _, _) =
+            contextual_status_pill(&state, PRIMARY_VIEWPORT_ID).expect("REC .mcpr pill");
+        assert_eq!(rec_text, "REC .mcpr");
+        state.telemetry.mcpr_recording = false;
+
+        // Active Flashback recording shows concise REC Flashback pill
+        state.flash_recording = true;
+        let (fb_text, _, _) =
+            contextual_status_pill(&state, PRIMARY_VIEWPORT_ID).expect("REC Flashback pill");
+        assert!(fb_text.starts_with("REC Flashback"));
+        state.flash_recording = false;
+        state.exit_play_mode();
+
+        // First-Person Fly shows concise fly pill
+        state.first_person_camera = true;
+        let (fly_text, _, _) =
+            contextual_status_pill(&state, PRIMARY_VIEWPORT_ID).expect("FP fly pill");
+        assert!(fly_text.contains("First-Person Fly") && fly_text.contains("Esc exits"));
+        state.first_person_camera = false;
+
+        // Build Mode: Place with no hover stays quiet; hovering a block shows coordinate
+        state.set_workspace(Workspace::Build);
+        state.voxel.tool = VoxelEditTool::Place;
+        state.voxel.hovered = None;
+        assert!(contextual_status_pill(&state, PRIMARY_VIEWPORT_ID).is_none());
+
+        state.voxel.hovered = Some(VoxelHit {
+            block: IVec3::new(12, 63, -3),
+            normal: IVec3::Y,
+            adjacent: IVec3::new(12, 64, -3),
+        });
+        let (place_text, _, _) =
+            contextual_status_pill(&state, PRIMARY_VIEWPORT_ID).expect("Place hover pill");
+        assert_eq!(place_text, "Place · Stone Bricks @ (12, 64, -3)");
+
+        // BrushSphere shows active radius
+        state.voxel.tool = VoxelEditTool::BrushSphere;
+        state.voxel.brush_radius = 3;
+        state.voxel.hovered = None;
+        let (brush_text, _, _) =
+            contextual_status_pill(&state, PRIMARY_VIEWPORT_ID).expect("Brush pill");
+        assert_eq!(brush_text, "Sculpt Brush · R=3");
+
+        // BoxFill with start corner prompts for end corner
+        state.voxel.tool = VoxelEditTool::BoxFill;
+        state.voxel.box_anchor = Some(IVec3::new(0, 64, 0));
+        let (box_text, _, _) =
+            contextual_status_pill(&state, PRIMARY_VIEWPORT_ID).expect("BoxFill pill");
+        assert_eq!(box_text, "Box Fill · Select end corner");
+
+        // Select mode NEVER produces a sculpting status pill even when voxel.enabled == true
+        state.voxel.enabled = true;
+        state.voxel.tool = VoxelEditTool::Select;
+        assert!(contextual_status_pill(&state, PRIMARY_VIEWPORT_ID).is_none());
+
+        // Axis Lock shows concise Axis Lock pill
+        state.gizmo.axis_lock = Some(crate::gizmo::GizmoAxis::X);
+        let (axis_text, _, _) =
+            contextual_status_pill(&state, PRIMARY_VIEWPORT_ID).expect("Axis Lock pill");
+        assert_eq!(axis_text, "Axis Lock: X");
+        state.gizmo.axis_lock = None;
+
+        // Extrude, WallLine, SchematicPaste, SchematicSelect, and PlaceTrigger status pills
+        state.voxel.tool = VoxelEditTool::Extrude;
+        state.voxel.extrude_mode = ExtrudeMode::CoplanarRegion;
+        state.voxel.extrude_depth = 4;
+        state.voxel.hovered = Some(VoxelHit {
+            block: IVec3::new(2, 64, -1),
+            normal: IVec3::Y,
+            adjacent: IVec3::new(2, 65, -1),
+        });
+        let (ext_text, _, _) =
+            contextual_status_pill(&state, PRIMARY_VIEWPORT_ID).expect("Extrude pill");
+        assert_eq!(ext_text, "Extrude (Region, d=4) · Stone Bricks @ (2, 64, -1)");
+
+        state.voxel.tool = VoxelEditTool::WallLine;
+        state.voxel.wall_height = 3;
+        state.voxel.wall_anchor = Some(IVec3::new(0, 64, 0));
+        state.voxel.hovered = None;
+        let (wall_text, _, _) =
+            contextual_status_pill(&state, PRIMARY_VIEWPORT_ID).expect("WallLine pill");
+        assert_eq!(wall_text, "Wall (H=3) · Pick end point");
+
+        state.voxel.tool = VoxelEditTool::SchematicPaste;
+        state.voxel.schematic_rotation = 1;
+        let (paste_text, _, _) =
+            contextual_status_pill(&state, PRIMARY_VIEWPORT_ID).expect("SchematicPaste pill");
+        assert_eq!(paste_text, "Paste: Stone Archway (90°)");
+
+        state.voxel.tool = VoxelEditTool::PlaceTrigger;
+        state.voxel.hovered = Some(VoxelHit {
+            block: IVec3::new(4, 63, 7),
+            normal: IVec3::Y,
+            adjacent: IVec3::new(4, 64, 7),
+        });
+        let (trig_text, _, _) =
+            contextual_status_pill(&state, PRIMARY_VIEWPORT_ID).expect("PlaceTrigger pill");
+        assert_eq!(trig_text, "Place Trigger @ (4, 64, 7)");
+    }
+
+    #[test]
+    fn viewport_overlays_flyout_and_hotbar_label_render_headlessly() {
+        assert_eq!(tool_rail_button_size(640.0), 28.0);
+        assert_eq!(tool_rail_button_size(560.0), 28.0);
+        assert_eq!(tool_rail_button_size(520.0), 26.0);
+        assert_eq!(tool_rail_button_size(480.0), 24.0);
+        assert_eq!(tool_rail_button_size(320.0), 24.0);
+
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        let mut state = StudioState::default();
+        state.set_workspace(Workspace::Build);
+        state.voxel.enabled = true;
+
+        let all_tools = [
+            VoxelEditTool::Select,
+            VoxelEditTool::Place,
+            VoxelEditTool::Extrude,
+            VoxelEditTool::WallLine,
+            VoxelEditTool::BoxFill,
+            VoxelEditTool::BrushSphere,
+            VoxelEditTool::Paint,
+            VoxelEditTool::Eyedropper,
+            VoxelEditTool::Break,
+            VoxelEditTool::SchematicPaste,
+            VoxelEditTool::SchematicSelect,
+            VoxelEditTool::PlaceTrigger,
+        ];
+
+        for height in [620.0f32, 500.0, 340.0] {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, height))),
+                ..Default::default()
+            };
+            for tool in all_tools {
+                state.voxel.tool = tool;
+                state.voxel.box_anchor =
+                    (tool == VoxelEditTool::BoxFill).then_some(IVec3::new(1, 64, 1));
+                state.voxel.wall_anchor =
+                    (tool == VoxelEditTool::WallLine).then_some(IVec3::new(0, 64, 0));
+                if tool == VoxelEditTool::SchematicSelect {
+                    state.voxel.schematic_pos1 = Some(IVec3::new(0, 64, 0));
+                    state.voxel.schematic_pos2 = Some(IVec3::new(4, 67, 4));
+                }
+                let mut out = ctx.run_ui(raw.clone(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let rect = ui.max_rect();
+                        let _ = draw_viewport_overlays(&mut state, ui, rect, PRIMARY_VIEWPORT_ID);
+                    });
+                });
+                out.textures_delta.clear();
+            }
+        }
+    }
 }

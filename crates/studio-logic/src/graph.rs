@@ -213,6 +213,67 @@ impl CompareOp {
     }
 }
 
+/// Arithmetic operator used by [`NodeKind::MathOp`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum MathOperator {
+    #[default]
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Min,
+    Max,
+}
+
+impl MathOperator {
+    pub const ALL: [Self; 7] = [
+        Self::Add,
+        Self::Sub,
+        Self::Mul,
+        Self::Div,
+        Self::Mod,
+        Self::Min,
+        Self::Max,
+    ];
+
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Sub => "-",
+            Self::Mul => "*",
+            Self::Div => "/",
+            Self::Mod => "%",
+            Self::Min => "min",
+            Self::Max => "max",
+        }
+    }
+
+    pub fn eval(self, a: f64, b: f64) -> f64 {
+        match self {
+            Self::Add => a + b,
+            Self::Sub => a - b,
+            Self::Mul => a * b,
+            Self::Div => {
+                if b.abs() < 1e-12 {
+                    0.0
+                } else {
+                    a / b
+                }
+            }
+            Self::Mod => {
+                if b.abs() < 1e-12 {
+                    0.0
+                } else {
+                    a % b
+                }
+            }
+            Self::Min => a.min(b),
+            Self::Max => a.max(b),
+        }
+    }
+}
+
 /// High-level node category used for palette grouping and header coloring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum NodeCategory {
@@ -351,6 +412,10 @@ fn default_volume() -> f32 {
     1.0
 }
 
+fn default_chance() -> f32 {
+    0.5
+}
+
 /// Discriminated node behavior & inline parameters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -391,6 +456,45 @@ pub enum NodeKind {
         #[serde(default)]
         repeat: bool,
     },
+    OnEntityDamaged {
+        #[serde(default)]
+        entity_filter: String,
+    },
+    OnEntityDied {
+        #[serde(default)]
+        entity_filter: String,
+    },
+    OnItemPickedUp {
+        #[serde(default)]
+        item: String,
+    },
+    OnKeyPressed {
+        #[serde(default)]
+        key: String,
+    },
+    OnVarChanged {
+        #[serde(default)]
+        name: String,
+    },
+    OnQuestUpdated {
+        #[serde(default)]
+        quest: String,
+        #[serde(default)]
+        stage: String,
+    },
+    OnCustomEvent {
+        #[serde(default)]
+        name: String,
+    },
+    OnSequencerMarker {
+        #[serde(default)]
+        marker: String,
+    },
+    OnTriggerExit {
+        #[serde(default)]
+        zone: String,
+    },
+    OnPlayerRespawned,
 
     // ── Dialogue ─────────────────────────────────────────────────────────────
     Dialogue {
@@ -568,6 +672,70 @@ pub enum NodeKind {
         #[serde(default = "default_true")]
         visible: bool,
     },
+
+    // ── V8 Reactive Bus, RPG, Scene, Save & Flow/Math Nodes ─────────────────
+    EmitEvent {
+        #[serde(default)]
+        name: String,
+    },
+    ModifyStat {
+        #[serde(default)]
+        target: String,
+        #[serde(default)]
+        stat: String,
+        #[serde(default)]
+        delta: f64,
+    },
+    StartQuest {
+        #[serde(default)]
+        quest: String,
+    },
+    AdvanceObjective {
+        #[serde(default)]
+        quest: String,
+        #[serde(default)]
+        objective: String,
+        #[serde(default = "default_one_u32")]
+        amount: u32,
+    },
+    SpawnPrefab {
+        #[serde(default)]
+        prefab: String,
+        #[serde(default)]
+        pos: [f32; 3],
+    },
+    LoadScene {
+        #[serde(default)]
+        scene: String,
+        #[serde(default)]
+        spawn: String,
+    },
+    SaveGame {
+        #[serde(default)]
+        slot: u8,
+    },
+    LoadGame {
+        #[serde(default)]
+        slot: u8,
+    },
+    GiveCustomItem {
+        #[serde(default)]
+        item: String,
+        #[serde(default = "default_one_u32")]
+        count: u32,
+    },
+    RandomChance {
+        #[serde(default = "default_chance")]
+        p: f32,
+    },
+    MathOp {
+        #[serde(default)]
+        op: MathOperator,
+        #[serde(default)]
+        a: f64,
+        #[serde(default)]
+        b: f64,
+    },
 }
 
 impl NodeKind {
@@ -577,12 +745,22 @@ impl NodeKind {
             self,
             Self::OnStart
                 | Self::OnTriggerEnter { .. }
+                | Self::OnTriggerExit { .. }
                 | Self::OnNpcInteract { .. }
                 | Self::OnBlockPlaced { .. }
                 | Self::OnBlockBreak { .. }
                 | Self::OnBlockPlace { .. }
                 | Self::OnEntityInteract { .. }
+                | Self::OnEntityDamaged { .. }
+                | Self::OnEntityDied { .. }
                 | Self::OnItemUsed { .. }
+                | Self::OnItemPickedUp { .. }
+                | Self::OnKeyPressed { .. }
+                | Self::OnVarChanged { .. }
+                | Self::OnQuestUpdated { .. }
+                | Self::OnCustomEvent { .. }
+                | Self::OnSequencerMarker { .. }
+                | Self::OnPlayerRespawned
                 | Self::OnTimer { .. }
         )
     }
@@ -685,6 +863,109 @@ impl NodeKind {
                 "On Timer",
                 NodeCategory::Event,
                 "⏱",
+                vec![],
+                vec![PortSpec::new("exec", PortKind::Exec)],
+            ),
+            Self::OnEntityDamaged { .. } => make(
+                "On Entity Damaged",
+                NodeCategory::Event,
+                "⚡",
+                vec![],
+                vec![
+                    PortSpec::new("exec", PortKind::Exec),
+                    PortSpec::new("entity", PortKind::Entity),
+                    PortSpec::new("amount", PortKind::Number),
+                    PortSpec::new("cause", PortKind::Text),
+                ],
+            ),
+            Self::OnEntityDied { .. } => make(
+                "On Entity Died",
+                NodeCategory::Event,
+                "⚡",
+                vec![],
+                vec![
+                    PortSpec::new("exec", PortKind::Exec),
+                    PortSpec::new("entity", PortKind::Entity),
+                    PortSpec::new("killer", PortKind::Entity),
+                ],
+            ),
+            Self::OnItemPickedUp { .. } => make(
+                "On Item Picked Up",
+                NodeCategory::Event,
+                "⚡",
+                vec![],
+                vec![
+                    PortSpec::new("exec", PortKind::Exec),
+                    PortSpec::new("item", PortKind::Text),
+                    PortSpec::new("count", PortKind::Number),
+                ],
+            ),
+            Self::OnKeyPressed { .. } => make(
+                "On Key Pressed",
+                NodeCategory::Event,
+                "⚡",
+                vec![],
+                vec![
+                    PortSpec::new("exec", PortKind::Exec),
+                    PortSpec::new("key", PortKind::Text),
+                ],
+            ),
+            Self::OnVarChanged { .. } => make(
+                "On Var Changed",
+                NodeCategory::Event,
+                "⚡",
+                vec![],
+                vec![
+                    PortSpec::new("exec", PortKind::Exec),
+                    PortSpec::new("name", PortKind::Text),
+                ],
+            ),
+            Self::OnQuestUpdated { .. } => make(
+                "On Quest Updated",
+                NodeCategory::Event,
+                "⚡",
+                vec![],
+                vec![
+                    PortSpec::new("exec", PortKind::Exec),
+                    PortSpec::new("quest", PortKind::Text),
+                    PortSpec::new("stage", PortKind::Text),
+                ],
+            ),
+            Self::OnCustomEvent { .. } => make(
+                "On Custom Event",
+                NodeCategory::Event,
+                "⚡",
+                vec![],
+                vec![
+                    PortSpec::new("exec", PortKind::Exec),
+                    PortSpec::new("name", PortKind::Text),
+                ],
+            ),
+            Self::OnSequencerMarker { .. } => make(
+                "On Sequencer Marker",
+                NodeCategory::Event,
+                "⚡",
+                vec![],
+                vec![
+                    PortSpec::new("exec", PortKind::Exec),
+                    PortSpec::new("sequence", PortKind::Text),
+                    PortSpec::new("marker", PortKind::Text),
+                ],
+            ),
+            Self::OnTriggerExit { .. } => make(
+                "On Trigger Exit",
+                NodeCategory::Event,
+                "⚡",
+                vec![],
+                vec![
+                    PortSpec::new("exec", PortKind::Exec),
+                    PortSpec::new("entity", PortKind::Entity),
+                ],
+            ),
+            Self::OnPlayerRespawned => make(
+                "On Player Respawned",
+                NodeCategory::Event,
+                "⚡",
                 vec![],
                 vec![PortSpec::new("exec", PortKind::Exec)],
             ),
@@ -955,6 +1236,95 @@ impl NodeKind {
                 ],
                 vec![PortSpec::new("out", PortKind::Exec)],
             ),
+            Self::EmitEvent { .. } => make(
+                "Emit Event",
+                NodeCategory::Action,
+                ">>",
+                vec![
+                    PortSpec::new("in", PortKind::Exec),
+                    PortSpec::new("value", PortKind::Text),
+                ],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::ModifyStat { .. } => make(
+                "Modify Stat",
+                NodeCategory::Action,
+                "+/-",
+                vec![
+                    PortSpec::new("in", PortKind::Exec),
+                    PortSpec::new("delta", PortKind::Number),
+                ],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::StartQuest { .. } => make(
+                "Start Quest",
+                NodeCategory::Action,
+                "★",
+                vec![PortSpec::new("in", PortKind::Exec)],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::AdvanceObjective { .. } => make(
+                "Advance Objective",
+                NodeCategory::Action,
+                "✓",
+                vec![PortSpec::new("in", PortKind::Exec)],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::SpawnPrefab { .. } => make(
+                "Spawn Prefab",
+                NodeCategory::Action,
+                "+P",
+                vec![PortSpec::new("in", PortKind::Exec)],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::LoadScene { .. } => make(
+                "Load Scene",
+                NodeCategory::Action,
+                "[]",
+                vec![PortSpec::new("in", PortKind::Exec)],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::SaveGame { .. } => make(
+                "Save Game",
+                NodeCategory::Action,
+                "S>",
+                vec![PortSpec::new("in", PortKind::Exec)],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::LoadGame { .. } => make(
+                "Load Game",
+                NodeCategory::Action,
+                "<L",
+                vec![PortSpec::new("in", PortKind::Exec)],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::GiveCustomItem { .. } => make(
+                "Give Custom Item",
+                NodeCategory::Action,
+                "+I",
+                vec![PortSpec::new("in", PortKind::Exec)],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::RandomChance { .. } => make(
+                "Random Chance",
+                NodeCategory::Flow,
+                "%",
+                vec![PortSpec::new("in", PortKind::Exec)],
+                vec![
+                    PortSpec::new("pass", PortKind::Exec),
+                    PortSpec::new("fail", PortKind::Exec),
+                ],
+            ),
+            Self::MathOp { .. } => make(
+                "Math Op",
+                NodeCategory::Data,
+                "#",
+                vec![
+                    PortSpec::new("a", PortKind::Number),
+                    PortSpec::new("b", PortKind::Number),
+                ],
+                vec![PortSpec::new("result", PortKind::Number)],
+            ),
         }
     }
 
@@ -1101,6 +1471,71 @@ impl NodeKind {
             Self::SetVanillaHudVisible {
                 layer: "all".to_string(),
                 visible: true,
+            },
+            Self::OnTriggerExit {
+                zone: "Archway_Encounter_Zone".to_string(),
+            },
+            Self::OnEntityDamaged {
+                entity_filter: "minecraft:zombie".to_string(),
+            },
+            Self::OnEntityDied {
+                entity_filter: "minecraft:zombie".to_string(),
+            },
+            Self::OnItemPickedUp {
+                item: "minecraft:emerald".to_string(),
+            },
+            Self::OnKeyPressed {
+                key: "k".to_string(),
+            },
+            Self::OnVarChanged {
+                name: "gold".to_string(),
+            },
+            Self::OnQuestUpdated {
+                quest: "restless_crypt".to_string(),
+                stage: String::new(),
+            },
+            Self::OnCustomEvent {
+                name: "boss_defeated".to_string(),
+            },
+            Self::OnSequencerMarker {
+                marker: "reveal".to_string(),
+            },
+            Self::OnPlayerRespawned,
+            Self::EmitEvent {
+                name: "custom_signal".to_string(),
+            },
+            Self::ModifyStat {
+                target: "player".to_string(),
+                stat: "hp".to_string(),
+                delta: -5.0,
+            },
+            Self::StartQuest {
+                quest: "restless_crypt".to_string(),
+            },
+            Self::AdvanceObjective {
+                quest: "restless_crypt".to_string(),
+                objective: "kill_zombies".to_string(),
+                amount: 1,
+            },
+            Self::SpawnPrefab {
+                prefab: "zombie_grunt".to_string(),
+                pos: [0.0, 64.0, 0.0],
+            },
+            Self::LoadScene {
+                scene: "crypt".to_string(),
+                spawn: "entry".to_string(),
+            },
+            Self::SaveGame { slot: 0 },
+            Self::LoadGame { slot: 0 },
+            Self::GiveCustomItem {
+                item: "health_potion".to_string(),
+                count: 1,
+            },
+            Self::RandomChance { p: 0.5 },
+            Self::MathOp {
+                op: MathOperator::Add,
+                a: 1.0,
+                b: 1.0,
             },
         ]
     }

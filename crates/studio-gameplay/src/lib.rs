@@ -8,8 +8,14 @@
 //! - [`menu_hud`]: modular Main Menu, custom Studio HUD overlays (Objective Tracker & Arcade
 //!   Score/Coins/Speed), cinematic title cards, NarrativeCraft speech bubbles, and prompts.
 //! - [`controller_modes`]: pure camera & WASD remapping math for `VanillaMinecraft`,
-//!   `TopDownRpg`, `SideScroller2D`, `LaneRunner3D`, `ClassicDoomFps`, and `LockedCinematic`.
+//!   `TopDownRpg`, `SideScroller2D`, `LaneRunner3D`, `ClassicDoomFps`, `OverTheShoulderFishing`,
+//!   and `LockedCinematic`.
 //! - [`npc_ai`]: autonomous NPC waypoint/follow/lead behaviors & world interaction triggers.
+//! - [`physics_sim`]: configurable, deterministic rigid-body block & 6-part Verlet ragdoll physics
+//!   colliding against real Minecraft 26.3 solid blocks, plus [`draw_physics_panel`].
+//! - [`fishing`]: **Riverfront Fishing — Stardew Horizon Edition** scenic river & forest builder,
+//!   opening boat-row intro, over-the-shoulder 3P camera, Stardew vertical fishing bar minigame,
+//!   8 fish species, and catch celebration showcase overlays.
 //! - [`surfer`]: **Minecraft Surfer** deterministic infinite 3-lane runner engine, permanent
 //!   Start Plaza, chunk-gated dynamic Horizon track streaming, cinematic intro cutscene,
 //!   Warden chaser AI, and custom arcade `egui` overlays.
@@ -17,17 +23,26 @@
 //!   Horizon Minecraft 26.3 E1M1 ("Sculk Hangar") worlds & mobs, 4 weapons, and `egui` overlays.
 //! - [`behavior`]: [`GameEvent`] bus and JSON-declarative [`BehaviorRegistry`] emitting
 //!   Horizon-native commands, mob spawns, gamerules, and Rhai hooks.
+//! - [`rpg`]: data-driven RPG & Adventure core (stats, status effects, items, inventories,
+//!   deterministic loot tables, shops, multi-stage quests, FSM enemies/NPCs, prefabs, spawners,
+//!   pure runtime [`RpgSession`], and atomic [`SaveSlot`] persistence).
 //! - [`panels`]: reusable `egui 0.38` panels ([`engine_overrides_panel`], [`rules_panel`],
-//!   [`behaviors_panel`], [`ui_menu_editor_panel`]).
+//!   [`behaviors_panel`], [`ui_menu_editor_panel`], [`game_data_panel`]) and Minecraft pixel-art
+//!   RPG HUD painters ([`draw_stat_bars_hud`], [`draw_quest_tracker_hud`], [`draw_toasts`],
+//!   [`draw_inventory_overlay`], [`draw_shop_overlay`]).
 
 pub mod behavior;
 pub mod controller_modes;
 pub mod doom_fps;
+pub mod fishing;
 pub mod menu_hud;
 pub mod npc_ai;
 pub mod overrides;
 pub mod panels;
+pub mod physics_sim;
+pub mod rpg;
 pub mod rules;
+pub mod sidescroller;
 pub mod surfer;
 
 pub use behavior::{
@@ -44,26 +59,56 @@ pub use doom_fps::{
     DoomWeaponKind, build_doom_e1m1_blocks, draw_doom_end_overlay,
     draw_doom_hud_and_weapon_overlay, draw_doom_menu_overlay, paint_doom_hud_and_weapon,
 };
+pub use fishing::{
+    CatchRecord, FishBehavior, FishGeometryHint, FishSpecies, FishingEngine, FishingEvents,
+    FishingInput, FishingMenuAction, FishingPhase, build_fishing_river_blocks,
+    draw_fishing_hud_overlay, draw_fishing_menu_overlay,
+};
 pub use menu_hud::{
     EXTENSION_KEY as UI_CONFIG_EXTENSION_KEY, ExperienceUiConfig, HudLayoutConfig, MainMenuConfig,
-    MenuButtonAction, MenuButtonDef, MenuStyle, SpeechBubbleState, TitleCardState,
+    MenuButtonAction, MenuButtonDef, MenuStyle, SpeechBubbleState, StyledDialogueAction,
+    TextAnchor, TextFontStyle, TextStyleConfig, TextStylePreset, TitleCardState,
     draw_custom_hud_overlay, draw_interaction_prompt, draw_main_menu_overlay,
-    draw_title_card_overlay, draw_world_speech_bubble,
+    draw_styled_typewriter_box, draw_text_style_editor, draw_title_card_overlay,
+    draw_world_speech_bubble, slice_typewriter_text,
 };
 pub use npc_ai::{
     DEFAULT_INTERACTION_COLOR_RGB, EXTENSION_KEY as NPC_WORLD_EXTENSION_KEY, InteractionKind,
-    NpcAgentState, NpcBehaviorKind, NpcWorldState, WorldInteraction,
+    NpcAgentState, NpcBehaviorKind, NpcWorldState, TriggerAction, WorldInteraction,
 };
 pub use overrides::{
     CameraOverrideMode, EXTENSION_KEY as ENGINE_OVERRIDES_EXTENSION_KEY, EngineOverrides,
-    HORIZON_VANILLA_HUD_LAYERS, HudOverrideMode, WorldSimMode, engine_overrides_panel,
+    HORIZON_VANILLA_HUD_LAYERS, HudOverrideMode, InteractKey, PlayGamemode, WorldSimMode,
+    engine_overrides_panel,
 };
 pub use panels::{
-    BehaviorsPanelState, behaviors_panel, rules_panel, ui_menu_editor_panel,
+    BehaviorsPanelState, GameDataAction, GameDataPanelState, GameDataSubTab, behaviors_panel,
+    draw_inventory_overlay, draw_quest_tracker_hud, draw_shop_overlay, draw_stat_bars_hud,
+    draw_toasts, game_data_panel, rules_panel, ui_menu_editor_panel,
+};
+pub use physics_sim::{
+    PhysicsBlock, PhysicsConfig, PhysicsEvents, PhysicsSimWorld, RagdollBody, RagdollConstraint,
+    RagdollJoint, RagdollLimb, RagdollLimbKind, RagdollParticle, draw_physics_panel,
+};
+pub use rpg::{
+    ActiveEffect, FsmAgent, FsmConfig, FsmOutput, FsmPerception, FsmState, HudQuestLine, Inventory,
+    ItemDef, ItemStack, ItemUse, LevelCurve, LootEntry, LootTable, ObjectiveDef, ObjectiveKind,
+    PrefabDef, PrefabInstance, PrefabVisual, QuestDef, QuestOutcome, QuestProgress, QuestSignal,
+    QuestStage, QuestStatus, QuestTracker, RPG_EXTENSION_KEY, Reward, RpgCommand, RpgOutcome,
+    RpgProject, RpgSession, RpgSessionSnapshot, SAVE_SLOT_VERSION, SaveSlot, ShopDef, ShopError,
+    ShopOffer, SpawnerDef, StatBlock, StatChange, StatDef, StatDelta, StatHud, StatModifier,
+    StatusEffectDef, list_slots, read_slot, save_path, write_slot,
 };
 pub use rules::{
     EXTENSION_KEY as RULES_EXTENSION_KEY, GameModePreset, GameRules, RULE_GROUPS, RuleField,
     RuleFieldKind, RuleValue,
+};
+pub use sidescroller::{
+    LuckyBlockReward, PlatformerParticle, SIDESCROLLER_EXTENSION_KEY, ScorePopup,
+    SideScrollerConfig, SideScrollerEnemy, SideScrollerEnemyKind, SideScrollerEngine,
+    SideScrollerEvents, SideScrollerInput, SideScrollerPhase, SideScrollerPickup,
+    SideScrollerUiAction, build_sidescroller_world_blocks, draw_sidescroller_config_panel,
+    draw_sidescroller_end_overlay, draw_sidescroller_hud_overlay, draw_sidescroller_menu_overlay,
 };
 pub use surfer::{
     DYNAMIC_START_Z, SurferBustedAction, SurferCoin, SurferConfig, SurferEngine, SurferEvents,
@@ -119,6 +164,25 @@ mod tests {
         ov.save_to_extensions(&mut ext);
         let loaded = EngineOverrides::load_from_extensions(&ext);
         assert_eq!(loaded, ov);
+
+        // Per-experience PlayGamemode, InteractKey & vanilla inventory blocking
+        let mut adv = EngineOverrides::vanilla_1to1();
+        adv.play_gamemode = PlayGamemode::Adventure;
+        adv.allow_vanilla_inventory = false;
+        adv.interact_key = InteractKey::KeyF;
+        assert_eq!(adv.play_gamemode.mc_gamemode_token(), Some("adventure"));
+        assert!(adv.vanilla_inventory_blocked());
+        assert!(!adv.vanilla_hotbar_blocked());
+        assert_eq!(
+            adv.format_interaction_prompt("[E] Speak with Elder Rowan"),
+            "[F] Speak with Elder Rowan"
+        );
+
+        let mut locked = EngineOverrides::vanilla_1to1();
+        locked.play_gamemode = PlayGamemode::CustomLocked;
+        assert_eq!(locked.play_gamemode.mc_gamemode_token(), Some("adventure"));
+        assert!(locked.vanilla_inventory_blocked());
+        assert!(locked.vanilla_hotbar_blocked());
     }
 
     #[test]
@@ -404,6 +468,7 @@ mod tests {
             rules: Some(&rules),
             player_health: Some(18.0),
             flags: BTreeMap::new(),
+            ..Default::default()
         };
 
         let actions = reg.dispatch(
@@ -517,6 +582,7 @@ mod tests {
                     mc_command: "/give @p minecraft:lantern 1".into(),
                     rhai_snippet: "log(\"Gave lantern\");".into(),
                     color_rgb: [255, 196, 48],
+                    ..WorldInteraction::default()
                 },
                 WorldInteraction {
                     id: "midnight_zone".into(),
@@ -530,6 +596,7 @@ mod tests {
                     mc_command: "/time set midnight".into(),
                     rhai_snippet: String::new(),
                     color_rgb: [120, 96, 255],
+                    ..WorldInteraction::default()
                 },
             ],
         };
@@ -1366,6 +1433,834 @@ mod tests {
                 engine.health = 0;
                 draw_doom_hud_and_weapon_overlay(ui, viewport, &engine);
                 assert!(draw_doom_end_overlay(ui, viewport, &engine).is_none());
+            });
+        });
+        out.textures_delta.clear();
+    }
+
+    // =========================================================================
+    // V8-W2: Data-Driven RPG & Adventure Core + Panels + Minecraft Pixel HUD
+    // =========================================================================
+
+    #[test]
+    fn stat_clamp_and_regen() {
+        let defs = vec![StatDef {
+            id: "hp".to_string(),
+            display_name: "Health".to_string(),
+            min: 0.0,
+            max: 100.0,
+            default: 100.0,
+            regen_per_s: 2.5,
+            color_rgb: [220, 50, 50],
+            hud: StatHud::Bar,
+        }];
+        let mut block = StatBlock::new(&defs);
+        assert_eq!(block.get("hp"), 100.0);
+
+        // Clamp below min
+        let dmg = block.add(&defs, "hp", -250.0);
+        assert_eq!(dmg.new, 0.0);
+        assert_eq!(block.get("hp"), 0.0);
+
+        // Regen ticks upward
+        let ch = block.tick(&defs, 4.0);
+        assert_eq!(ch.len(), 1);
+        assert!((block.get("hp") - 10.0).abs() < 1e-6);
+
+        // Clamp above max
+        let heal = block.add(&defs, "hp", 500.0);
+        assert_eq!(heal.new, 100.0);
+        assert!(block.tick(&defs, 1.0).is_empty(), "full stat should not emit change");
+    }
+
+    #[test]
+    fn status_effect_expires() {
+        let defs = vec![StatDef {
+            id: "hp".to_string(),
+            display_name: "Health".to_string(),
+            min: 0.0,
+            max: 100.0,
+            default: 100.0,
+            regen_per_s: 0.0,
+            color_rgb: [220, 50, 50],
+            hud: StatHud::Bar,
+        }];
+        let mut block = StatBlock::new(&defs);
+        let buff = StatusEffectDef {
+            id: "fortify".to_string(),
+            display_name: "Fortify".to_string(),
+            duration_s: 2.0,
+            modifiers: vec![StatModifier {
+                stat: "hp".to_string(),
+                flat_max: 25.0,
+                mult_max: 0.0,
+                regen_bonus: 0.0,
+            }],
+            tick: vec![StatDelta {
+                stat: "hp".to_string(),
+                per_s: -5.0,
+            }],
+        };
+
+        block.apply_effect(&buff);
+        assert_eq!(block.effective_max(&defs, "hp"), 125.0);
+        block.set(&defs, "hp", 120.0);
+        assert_eq!(block.get("hp"), 120.0);
+
+        // Tick 1s: still active, loses 5 HP -> 115
+        let _ = block.tick(&defs, 1.0);
+        assert_eq!(block.effects.len(), 1);
+        assert!((block.get("hp") - 115.0).abs() < 1e-6);
+
+        // Tick 1.5s more: active for remaining 1.0s (-5 -> 110), then expires and clamps back to 100!
+        let _ = block.tick(&defs, 1.5);
+        assert!(block.effects.is_empty());
+        assert_eq!(block.effective_max(&defs, "hp"), 100.0);
+        assert!((block.get("hp") - 100.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn level_curve_levels_up() {
+        let curve = LevelCurve {
+            xp_stat: "xp".to_string(),
+            level_stat: "level".to_string(),
+            base: 100.0,
+            growth: 1.5,
+        };
+        assert_eq!(curve.xp_for_level(1), 0.0);
+        assert_eq!(curve.xp_for_level(2), 100.0);
+        assert_eq!(curve.xp_for_level(3), 250.0);
+        assert_eq!(curve.level_for_xp(0.0), 1);
+        assert_eq!(curve.level_for_xp(99.9), 1);
+        assert_eq!(curve.level_for_xp(100.0), 2);
+        assert_eq!(curve.level_for_xp(250.0), 3);
+
+        // Verify RpgSession emits LevelUp when XP crosses threshold
+        let project = RpgProject::starter_fantasy();
+        let mut session = RpgSession::new(&project);
+        let outs = session.apply(
+            &project,
+            RpgCommand::ModifyStat {
+                target: "player".to_string(),
+                stat: "xp".to_string(),
+                delta: 100.0,
+            },
+        );
+        assert!(outs.iter().any(|o| matches!(o, RpgOutcome::LevelUp { level: 2 })));
+        assert_eq!(session.player.get("level"), 2.0);
+    }
+
+    #[test]
+    fn inventory_stack_and_overflow() {
+        let defs = vec![
+            ItemDef {
+                id: "potion".to_string(),
+                stackable: true,
+                max_stack: 4,
+                ..ItemDef::default()
+            },
+            ItemDef {
+                id: "sword".to_string(),
+                stackable: false,
+                max_stack: 99, // ignored because stackable == false
+                ..ItemDef::default()
+            },
+        ];
+        let mut inv = Inventory::new(2);
+        assert_eq!(inv.add(&defs, "potion", 6), 0);
+        assert_eq!(inv.slots.len(), 2);
+        assert_eq!(inv.count("potion"), 6);
+
+        // Capacity full (4 + 2 = 6, only 2 spaces left in slot 2) -> adding 5 overflows 3
+        let overflow = inv.add(&defs, "potion", 5);
+        assert_eq!(overflow, 3);
+        assert_eq!(inv.count("potion"), 8);
+        assert!(inv.has("potion", 8));
+        assert!(!inv.remove("potion", 9));
+        assert!(inv.remove("potion", 5));
+        assert_eq!(inv.count("potion"), 3);
+        assert_eq!(inv.slots.len(), 1);
+
+        // Non-stackable item takes remaining slot and overflows extras
+        assert_eq!(inv.add(&defs, "sword", 3), 2);
+        assert_eq!(inv.count("sword"), 1);
+        inv.clear();
+        assert!(inv.slots.is_empty());
+    }
+
+    #[test]
+    fn loot_roll_deterministic_by_seed() {
+        let table = LootTable {
+            id: "crypt_drop".to_string(),
+            rolls: 4,
+            entries: vec![
+                LootEntry {
+                    item: "rotten_fang".to_string(),
+                    weight: 5.0,
+                    min: 1,
+                    max: 3,
+                },
+                LootEntry {
+                    item: "health_potion".to_string(),
+                    weight: 2.0,
+                    min: 1,
+                    max: 2,
+                },
+                LootEntry {
+                    item: "ancient_relic".to_string(),
+                    weight: 1.0,
+                    min: 1,
+                    max: 1,
+                },
+            ],
+        };
+        let r1 = table.roll(1337);
+        let r2 = table.roll(1337);
+        assert_eq!(r1, r2, "same seed must yield identical loot drops");
+        assert!(!r1.is_empty());
+
+        // Different seeds should explore multiple outcomes across a small sample
+        let varied = (0..16u64).any(|s| table.roll(s) != r1);
+        assert!(varied, "distinct seeds should produce varied loot rolls");
+    }
+
+    #[test]
+    fn shop_buy_insufficient_gold_errors() {
+        let project = RpgProject::starter_fantasy();
+        let mut shop = project.shop("village_elder_shop").unwrap().clone();
+        let mut stats = StatBlock::new(&project.stats);
+        let mut inv = Inventory::new(4);
+
+        // Set gold below health_potion buy_price (20)
+        stats.set(&project.stats, "gold", 5.0);
+        let err = shop
+            .buy(0, &project.items, &project.stats, &mut inv, &mut stats)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            ShopError::InsufficientFunds {
+                required: 20,
+                available: 5
+            }
+        );
+        assert_eq!(inv.count("health_potion"), 0);
+        assert_eq!(stats.get("gold"), 5.0);
+    }
+
+    #[test]
+    fn shop_buy_and_sell_roundtrip_and_stock_tracking() {
+        let project = RpgProject::starter_fantasy();
+        let mut shop = project.shop("village_elder_shop").unwrap().clone();
+        let mut stats = StatBlock::new(&project.stats);
+        let mut inv = Inventory::new(4);
+        stats.set(&project.stats, "gold", 100.0);
+
+        // Offer 3 is iron_sword (buy 60, sell 30, stock Some(2))
+        shop.buy(3, &project.items, &project.stats, &mut inv, &mut stats)
+            .unwrap();
+        assert_eq!(inv.count("iron_sword"), 1);
+        assert_eq!(stats.get("gold"), 40.0);
+        assert_eq!(shop.offers[3].stock, Some(1));
+
+        shop.sell(3, &project.stats, &mut inv, &mut stats).unwrap();
+        assert_eq!(inv.count("iron_sword"), 0);
+        assert_eq!(stats.get("gold"), 70.0);
+        assert_eq!(shop.offers[3].stock, Some(2));
+    }
+
+    #[test]
+    fn quest_prereq_blocks_start() {
+        let project = RpgProject::starter_fantasy();
+        let mut tracker = QuestTracker::default();
+
+        // archers_ridge requires restless_crypt to be Completed
+        let blocked = tracker.start(&project.quests, "archers_ridge");
+        assert!(blocked.is_empty());
+        assert_eq!(tracker.status("archers_ridge"), QuestStatus::NotStarted);
+
+        // Manually mark prerequisite complete and start again
+        tracker.states.insert(
+            "restless_crypt".to_string(),
+            QuestProgress {
+                status: QuestStatus::Completed,
+                stage_index: 2,
+                objective_progress: BTreeMap::new(),
+            },
+        );
+        let started = tracker.start(&project.quests, "archers_ridge");
+        assert_eq!(started.len(), 1);
+        assert_eq!(tracker.status("archers_ridge"), QuestStatus::Active);
+    }
+
+    #[test]
+    fn quest_kill_objective_advances_and_completes_with_rewards() {
+        let defs = vec![QuestDef {
+            id: "slay_quest".to_string(),
+            title: "Zombie Hunt".to_string(),
+            description: "Slay 2 zombies".to_string(),
+            prerequisites: Vec::new(),
+            stages: vec![QuestStage {
+                id: "hunt".to_string(),
+                text: "Kill 2 zombies".to_string(),
+                objectives: vec![ObjectiveDef {
+                    id: "kill_z".to_string(),
+                    text: "Kill Zombies".to_string(),
+                    kind: ObjectiveKind::Kill {
+                        entity_or_prefab: "zombie_grunt".to_string(),
+                        count: 2,
+                    },
+                    optional: false,
+                }],
+            }],
+            rewards: vec![
+                Reward::Stat {
+                    stat: "gold".to_string(),
+                    delta: 50.0,
+                },
+                Reward::Item {
+                    item: "emerald_key".to_string(),
+                    count: 1,
+                },
+            ],
+            auto_start: false,
+        }];
+
+        let mut tracker = QuestTracker::default();
+        assert!(!tracker.start(&defs, "slay_quest").is_empty());
+
+        let o1 = tracker.on_signal(&defs, &QuestSignal::kill("zombie_grunt", 1));
+        assert!(o1.iter().any(|o| matches!(
+            o,
+            QuestOutcome::ObjectiveProgress {
+                current: 1,
+                target: 2,
+                ..
+            }
+        )));
+        assert_eq!(tracker.status("slay_quest"), QuestStatus::Active);
+
+        let lines = tracker.tracked_hud_lines(&defs);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].current, 1);
+        assert_eq!(lines[0].target, 2);
+
+        let o2 = tracker.on_signal(&defs, &QuestSignal::kill("zombie_grunt", 1));
+        assert_eq!(tracker.status("slay_quest"), QuestStatus::Completed);
+        let completed = o2.iter().find_map(|o| match o {
+            QuestOutcome::Completed { rewards, .. } => Some(rewards),
+            _ => None,
+        });
+        assert_eq!(completed.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn quest_multistage_flow() {
+        let project = RpgProject::starter_fantasy();
+        let mut tracker = QuestTracker::default();
+        tracker.start(&project.quests, "restless_crypt");
+        assert_eq!(tracker.status("restless_crypt"), QuestStatus::Active);
+
+        // Stage 1: Talk to Village Elder -> advances to clear_crypt
+        let s1 = tracker.on_signal(&project.quests, &QuestSignal::talk_to("villager_quest_giver"));
+        assert!(s1.iter().any(|o| matches!(
+            o,
+            QuestOutcome::StageAdvanced { stage, .. } if stage == "clear_crypt"
+        )));
+
+        // Stage 2: Kill 3 zombie_grunt + Collect 1 ancient_relic -> advances to return_elder
+        let _ = tracker.on_signal(&project.quests, &QuestSignal::kill("zombie_grunt", 3));
+        assert_eq!(tracker.states["restless_crypt"].stage_index, 1);
+        let s2 = tracker.on_signal(&project.quests, &QuestSignal::collect("ancient_relic", 1));
+        assert!(s2.iter().any(|o| matches!(
+            o,
+            QuestOutcome::StageAdvanced { stage, .. } if stage == "return_elder"
+        )));
+
+        // Stage 3: Return to Village Elder -> Completed!
+        let s3 = tracker.on_signal(&project.quests, &QuestSignal::talk_to("villager_quest_giver"));
+        assert!(s3.iter().any(|o| matches!(o, QuestOutcome::Completed { .. })));
+        assert_eq!(tracker.status("restless_crypt"), QuestStatus::Completed);
+    }
+
+    #[test]
+    fn fsm_idle_to_chase_to_attack_to_flee() {
+        let cfg = FsmConfig {
+            aggro_radius: 10.0,
+            leash_radius: 20.0,
+            attack_range: 2.0,
+            attack_cooldown_s: 1.0,
+            attack_damage: 8.0,
+            flee_below_hp_frac: 0.25,
+            move_speed: 4.0,
+            patrol: Vec::new(),
+        };
+        let mut agent = FsmAgent::new([0.0, 64.0, 0.0]);
+        assert_eq!(agent.state, FsmState::Idle);
+
+        // Player at distance 6 -> Idle -> Chase
+        let out_chase = agent.tick(
+            &cfg,
+            &FsmPerception {
+                player_pos: [6.0, 64.0, 0.0],
+                self_hp_frac: 1.0,
+                player_alive: true,
+            },
+            0.5,
+        );
+        assert_eq!(agent.state, FsmState::Chase);
+        assert!(out_chase.iter().any(|o| matches!(
+            o,
+            FsmOutput::StateChanged {
+                from: FsmState::Idle,
+                to: FsmState::Chase
+            }
+        )));
+        assert!(out_chase.iter().any(|o| matches!(o, FsmOutput::MoveTo(_))));
+
+        // Player steps into attack range -> Chase -> Attack + AttackPlayer
+        let out_atk = agent.tick(
+            &cfg,
+            &FsmPerception {
+                player_pos: [agent.pos[0] + 1.5, 64.0, 0.0],
+                self_hp_frac: 0.8,
+                player_alive: true,
+            },
+            0.2,
+        );
+        assert_eq!(agent.state, FsmState::Attack);
+        assert!(out_atk.iter().any(|o| matches!(
+            o,
+            FsmOutput::AttackPlayer { damage } if (*damage - 8.0).abs() < 1e-4
+        )));
+
+        // Low HP -> Attack -> Flee (moves away from player)
+        let x_before_flee = agent.pos[0];
+        let out_flee = agent.tick(
+            &cfg,
+            &FsmPerception {
+                player_pos: [agent.pos[0] + 1.5, 64.0, 0.0],
+                self_hp_frac: 0.15,
+                player_alive: true,
+            },
+            0.5,
+        );
+        assert_eq!(agent.state, FsmState::Flee);
+        assert!(out_flee.iter().any(|o| matches!(
+            o,
+            FsmOutput::StateChanged {
+                from: FsmState::Attack,
+                to: FsmState::Flee
+            }
+        )));
+        assert!(agent.pos[0] < x_before_flee, "fleeing agent should move away from player");
+    }
+
+    #[test]
+    fn fsm_leash_returns_to_patrol() {
+        let cfg = FsmConfig {
+            aggro_radius: 8.0,
+            leash_radius: 10.0,
+            attack_range: 2.0,
+            attack_cooldown_s: 1.0,
+            attack_damage: 5.0,
+            flee_below_hp_frac: 0.0,
+            move_speed: 5.0,
+            patrol: vec![[0.0, 64.0, 0.0], [4.0, 64.0, 0.0]],
+        };
+        let mut agent = FsmAgent::new([0.0, 64.0, 0.0]);
+
+        // Aggro player within 6m -> Chase
+        let _ = agent.tick(
+            &cfg,
+            &FsmPerception {
+                player_pos: [6.0, 64.0, 0.0],
+                self_hp_frac: 1.0,
+                player_alive: true,
+            },
+            0.5,
+        );
+        assert_eq!(agent.state, FsmState::Chase);
+
+        // Player retreats far past leash_radius (25m away) -> returns to Patrol!
+        let outs = agent.tick(
+            &cfg,
+            &FsmPerception {
+                player_pos: [25.0, 64.0, 0.0],
+                self_hp_frac: 1.0,
+                player_alive: true,
+            },
+            0.5,
+        );
+        assert_eq!(agent.state, FsmState::Patrol);
+        assert!(outs.iter().any(|o| matches!(
+            o,
+            FsmOutput::StateChanged {
+                from: FsmState::Chase,
+                to: FsmState::Patrol
+            }
+        )));
+    }
+
+    #[test]
+    fn session_damage_agent_drops_loot_and_emits_death_event() {
+        let project = RpgProject::starter_fantasy();
+        let mut session = RpgSession::new(&project);
+        let spawned = session.apply(
+            &project,
+            RpgCommand::SpawnPrefab {
+                prefab: "zombie_grunt".to_string(),
+                pos: [10.0, 64.0, 10.0],
+            },
+        );
+        let agent_id = spawned
+            .iter()
+            .find_map(|o| match o {
+                RpgOutcome::AgentSpawned { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .expect("zombie_grunt must spawn");
+
+        let outs = session.apply(
+            &project,
+            RpgCommand::DamageAgent {
+                id: agent_id.clone(),
+                amount: 999.0,
+            },
+        );
+        let died_loot = outs.iter().find_map(|o| match o {
+            RpgOutcome::AgentDied { id, loot, .. } if id == &agent_id => Some(loot.clone()),
+            _ => None,
+        });
+        let loot = died_loot.expect("lethal damage must emit AgentDied");
+        assert!(!loot.is_empty(), "zombie_loot must roll at least one drop");
+        assert!(
+            outs.iter()
+                .any(|o| matches!(o, RpgOutcome::EmitEvent(ev) if ev == "zombie.slain")),
+            "on_death_event must be emitted"
+        );
+        assert!(!session.agents[&agent_id].alive);
+    }
+
+    #[test]
+    fn save_slot_roundtrip_tempdir() {
+        let project = RpgProject::starter_fantasy();
+        let mut session = RpgSession::new(&project);
+        let _ = session.apply(
+            &project,
+            RpgCommand::GiveItem {
+                item: "health_potion".to_string(),
+                count: 3,
+            },
+        );
+        let _ = session.apply(
+            &project,
+            RpgCommand::ModifyStat {
+                target: "player".to_string(),
+                stat: "gold".to_string(),
+                delta: 75.0,
+            },
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "mcstudio_v8_save_slot_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut bb = BTreeMap::new();
+        bb.insert("crypt_unlocked".to_string(), serde_json::json!(true));
+        bb.insert("kills".to_string(), serde_json::json!(3));
+
+        let slot = SaveSlot {
+            version: SAVE_SLOT_VERSION,
+            slot: 2,
+            label: "Crypt Entrance".to_string(),
+            saved_unix_s: 1_760_000_000,
+            scene_id: "crypt".to_string(),
+            player_pos: [12.5, 64.0, -8.25],
+            player_yaw: 90.0,
+            blackboard: bb,
+            rpg: session.snapshot(),
+        };
+
+        let path = save_path(&dir, 2);
+        write_slot(&path, &slot).expect("atomic write_slot must succeed");
+        let loaded = read_slot(&path).expect("read_slot must succeed");
+        assert_eq!(loaded, slot);
+
+        // Overwrite atomically and list_slots
+        let mut slot_v2 = slot.clone();
+        slot_v2.label = "After Boss".to_string();
+        write_slot(&path, &slot_v2).expect("overwrite write_slot must succeed");
+
+        let listed = list_slots(&dir).expect("list_slots must succeed");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0], slot_v2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rpg_project_empty_json_defaults() {
+        let proj: RpgProject = serde_json::from_str("{}").expect("empty JSON must deserialize");
+        assert_eq!(proj, RpgProject::default());
+        assert!(proj.validate().is_empty());
+
+        // Check every persisted RPG struct deserializes from "{}" cleanly
+        let _: StatDef = serde_json::from_str("{}").unwrap();
+        let _: StatusEffectDef = serde_json::from_str("{}").unwrap();
+        let _: StatBlock = serde_json::from_str("{}").unwrap();
+        let _: LevelCurve = serde_json::from_str("{}").unwrap();
+        let _: ItemDef = serde_json::from_str("{}").unwrap();
+        let _: Inventory = serde_json::from_str("{}").unwrap();
+        let _: LootTable = serde_json::from_str("{}").unwrap();
+        let _: ShopDef = serde_json::from_str("{}").unwrap();
+        let _: QuestDef = serde_json::from_str("{}").unwrap();
+        let _: QuestTracker = serde_json::from_str("{}").unwrap();
+        let _: FsmConfig = serde_json::from_str("{}").unwrap();
+        let _: PrefabDef = serde_json::from_str("{}").unwrap();
+        let _: SpawnerDef = serde_json::from_str("{}").unwrap();
+        let _: SaveSlot = serde_json::from_str("{}").unwrap();
+    }
+
+    #[test]
+    fn behavior_old_json_still_loads() {
+        // Legacy pre-V8 BehaviorRegistry JSON with original triggers/conditions/actions
+        let legacy_json = r#"{
+            "behaviors": [{
+                "id": "legacy_torch",
+                "description": "Old rule",
+                "trigger": { "type": "BlockPlaced" },
+                "conditions": [{ "type": "BlockStateContains", "pattern": "torch" }],
+                "actions": [{ "type": "ShowMessage", "text": "Warm light", "seconds": 2.0 }],
+                "enabled": true
+            }]
+        }"#;
+        let reg: BehaviorRegistry =
+            serde_json::from_str(legacy_json).expect("legacy behavior JSON must load");
+        assert_eq!(reg.behaviors.len(), 1);
+        assert_eq!(reg.behaviors[0].id, "legacy_torch");
+        assert_eq!(reg.behaviors[0].trigger, GameEventKind::BlockPlaced);
+    }
+
+    #[test]
+    fn starter_fantasy_validates() {
+        let project = RpgProject::starter_fantasy();
+        let issues = project.validate();
+        assert!(
+            issues.is_empty(),
+            "starter_fantasy() must validate cleanly, got: {issues:?}"
+        );
+        assert_eq!(project.stats.len(), 6);
+        assert_eq!(project.items.len(), 8);
+        assert_eq!(project.loot_tables.len(), 2);
+        assert_eq!(project.shops.len(), 1);
+        assert_eq!(project.quests.len(), 2);
+        assert_eq!(project.prefabs.len(), 3);
+        assert_eq!(project.spawners.len(), 2);
+
+        // Extensions roundtrip
+        let mut ext = BTreeMap::new();
+        project.write_extensions(&mut ext);
+        let reloaded = RpgProject::from_extensions(&ext);
+        assert_eq!(reloaded, project);
+    }
+
+    #[test]
+    fn behavior_rpg_conditions_events_and_actions_dispatch() {
+        let mut reg = BehaviorRegistry::new();
+        reg.add(BehaviorDef {
+            id: "low_hp_quest_trigger".to_string(),
+            description: "Spawns backup and heals when a zombie dies during active quest".to_string(),
+            trigger: GameEventKind::EntityDied,
+            conditions: vec![
+                Condition::StatBelow {
+                    stat: "hp".to_string(),
+                    value: 50.0,
+                },
+                Condition::StatAbove {
+                    stat: "gold".to_string(),
+                    value: 10.0,
+                },
+                Condition::QuestState {
+                    quest: "restless_crypt".to_string(),
+                    state: "active".to_string(),
+                },
+                Condition::HasCustomItem {
+                    item: "health_potion".to_string(),
+                    count: 1,
+                },
+            ],
+            actions: vec![
+                BehaviorAction::ModifyStat {
+                    target: "player".to_string(),
+                    stat: "hp".to_string(),
+                    delta: 15.0,
+                },
+                BehaviorAction::StartQuest {
+                    quest: "archers_ridge".to_string(),
+                },
+                BehaviorAction::GiveCustomItem {
+                    item: "rotten_fang".to_string(),
+                    count: 2,
+                },
+                BehaviorAction::EmitEvent {
+                    name: "crypt.wave_clear".to_string(),
+                },
+                BehaviorAction::SpawnPrefab {
+                    prefab: "skeleton_archer".to_string(),
+                    offset: [0.0, 0.0, 4.0],
+                },
+            ],
+            rhai_hook: None,
+            enabled: true,
+        });
+
+        let mut ctx = BehaviorContext::default();
+        ctx.stats.insert("hp".to_string(), 35.0);
+        ctx.stats.insert("gold".to_string(), 25.0);
+        ctx.quest_states
+            .insert("restless_crypt".to_string(), "active".to_string());
+        ctx.items.insert("health_potion".to_string(), 2);
+
+        let emitted = reg.dispatch(
+            &GameEvent::EntityDied {
+                entity: "zombie_grunt".to_string(),
+                killer: "player".to_string(),
+            },
+            &ctx,
+        );
+        assert_eq!(emitted.len(), 5);
+
+        // Roundtrip JSON of new variants
+        let val = reg.to_value();
+        let back = BehaviorRegistry::from_value(&val).unwrap();
+        assert_eq!(back, reg);
+    }
+
+    #[test]
+    fn rpg_validation_flags_broken_references() {
+        let mut project = RpgProject::starter_fantasy();
+        project.spawners[0].prefab = "missing_prefab".to_string();
+        project.loot_tables[0].entries[0].item = "missing_item".to_string();
+        project.quests[1].prerequisites.push("missing_quest".to_string());
+
+        let issues = project.validate();
+        assert!(issues.iter().any(|e| e.contains("missing_prefab")));
+        assert!(issues.iter().any(|e| e.contains("missing_item")));
+        assert!(issues.iter().any(|e| e.contains("missing_quest")));
+    }
+
+    #[test]
+    fn session_spawners_use_item_and_snapshot_restore() {
+        let project = RpgProject::starter_fantasy();
+        let mut session = RpgSession::new(&project);
+        let spawned = session.spawn_initial_spawners(&project);
+        assert_eq!(spawned.len(), 4, "3 zombies + 1 villager from starter spawners");
+
+        let _ = session.apply(
+            &project,
+            RpgCommand::ModifyStat {
+                target: "player".to_string(),
+                stat: "hp".to_string(),
+                delta: -40.0,
+            },
+        );
+        let _ = session.apply(
+            &project,
+            RpgCommand::GiveItem {
+                item: "health_potion".to_string(),
+                count: 2,
+            },
+        );
+        let used = session.apply(
+            &project,
+            RpgCommand::UseItem {
+                item: "health_potion".to_string(),
+            },
+        );
+        assert!(used.iter().any(|o| matches!(o, RpgOutcome::ItemUsed { item, .. } if item == "health_potion")));
+        assert_eq!(session.inventory.count("health_potion"), 1);
+        assert_eq!(session.player.get("hp"), 95.0);
+
+        let snap = session.snapshot();
+        let mut restored = RpgSession::new(&project);
+        restored.restore(snap);
+        assert_eq!(restored, session);
+    }
+
+    #[test]
+    fn rpg_panels_and_hud_render_headlessly() {
+        let ctx = egui::Context::default();
+        let mut project = RpgProject::starter_fantasy();
+        let mut panel_state = GameDataPanelState::default();
+        let mut session = RpgSession::new(&project);
+        let _ = session.apply(
+            &project,
+            RpgCommand::GiveItem {
+                item: "health_potion".to_string(),
+                count: 4,
+            },
+        );
+        let _ = session.apply(
+            &project,
+            RpgCommand::GiveItem {
+                item: "iron_sword".to_string(),
+                count: 1,
+            },
+        );
+        let _ = session.apply(
+            &project,
+            RpgCommand::GiveItem {
+                item: "ancient_relic".to_string(),
+                count: 1,
+            },
+        );
+        let _ = session.apply(
+            &project,
+            RpgCommand::ApplyStatusEffect {
+                target: "player".to_string(),
+                effect: "regeneration".to_string(),
+            },
+        );
+
+        let hud_lines = session.quests.tracked_hud_lines(&project.quests);
+        let toasts = vec![
+            ("Quest Started: The Restless Crypt".to_string(), 3.0f32),
+            ("Level Up! Level 2".to_string(), 1.5f32),
+        ];
+        let shop = session
+            .shop_with_live_stock(&project, "village_elder_shop")
+            .unwrap();
+
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.set_min_size(egui::vec2(1280.0, 720.0));
+
+                // Render every sub-tab of game_data_panel
+                for tab in GameDataSubTab::ALL {
+                    panel_state.sub_tab = tab;
+                    panel_state.selected = Some(0);
+                    let _ = game_data_panel(ui, &mut project, &mut panel_state);
+                }
+
+                // Render all 5 Minecraft pixel-art RPG HUD overlays
+                let viewport = egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1280.0, 720.0),
+                );
+                draw_stat_bars_hud(ui.painter(), viewport, &project, &session.player);
+                draw_quest_tracker_hud(ui.painter(), viewport, &hud_lines);
+                draw_toasts(ui.painter(), viewport, &toasts);
+                let _ = draw_inventory_overlay(ui, viewport, &project, &session.inventory);
+                let _ = draw_shop_overlay(
+                    ui,
+                    viewport,
+                    &shop,
+                    &project,
+                    &session.inventory,
+                    &session.player,
+                );
             });
         });
         out.textures_delta.clear();

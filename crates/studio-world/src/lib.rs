@@ -3,20 +3,27 @@
 
 pub mod catalog;
 pub mod panels;
+pub mod regions;
 pub mod scenes;
+pub mod schematics;
 
 pub use catalog::{
     BlockCatalog, BlockCategory, BlockEntry, BlockStateSpec, PropertyKind, PropertySchema,
     canonical_block_id, classify, display_name, is_plant_or_flat_sprite, strip_namespace,
 };
 pub use panels::{
-    ACCENT_GREEN, CatalogPanelState, CatalogResponse, NewWorldProjectDraft, WorldProjectAction,
-    catalog_panel, paint_block_icon, world_projects_panel,
+    ACCENT_GREEN, CatalogPanelState, CatalogResponse, NewWorldProjectDraft, RegionsPanelAction,
+    WorldProjectAction, catalog_panel, paint_block_icon, regions_panel, world_projects_panel,
+};
+pub use regions::{
+    DEFAULT_TRANSITION_FADE_S, EXTENSION_KEY as SCENES_EXTENSION_KEY, Portal, SceneDef,
+    SceneRegistry, SceneRules, SceneTransitionPlan, SpawnPoint,
 };
 pub use scenes::{
     ShowcasePreset, WorldProject, WorldProjectManager, WorldTemplate, WorldTemplateKind,
     sanitize_folder_name,
 };
+pub use schematics::*;
 
 /// Converts user-entered seed text into a deterministic 64-bit signed world seed (`i64`)
 /// matching Minecraft / Horizon world-generation seeds.

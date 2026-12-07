@@ -7,6 +7,8 @@ description = "Minecraft block catalog, BlockState schema, and Horizon World-as-
 
 [dependencies]
 egui.workspace = true
+flate2 = "1.1"
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+studio-ui-kit = { path = "../studio-ui-kit" }

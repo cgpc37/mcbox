@@ -8,7 +8,8 @@ use crate::lights::{
     AtmosphereConfig, AtmospherePreset, LightKind, ParticleKind, SceneLight, kelvin_to_rgb,
 };
 use crate::postfx::{
-    ActorVisualFx, CameraCutClip, CinematicsState, LensPreset, PostFxPreset, PostFxStack,
+    ActorVisualFx, AspectRatioGuide, CameraCutClip, CinematicsState, DEFAULT_CUSTOM_WGSL_SNIPPET,
+    LensPreset, PostFxPreset, PostFxStack,
 };
 use egui::{
     Align2, Color32, CornerRadius, FontId, Margin, Mesh, Pos2, Rect, RichText, Sense, Shape,
@@ -16,22 +17,16 @@ use egui::{
 };
 use glam::Vec3;
 use std::f32::consts::TAU;
-
-// Cohesive Cinema 4D dark slate + MC Rust Studio palette
-const BG_CARD: Color32 = Color32::from_rgb(34, 38, 46);
-const BG_WELL: Color32 = Color32::from_rgb(22, 25, 31);
-const BG_ROW_SELECTED: Color32 = Color32::from_rgb(46, 76, 132);
-const BG_ROW_HOVER: Color32 = Color32::from_rgb(44, 49, 59);
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(54, 60, 72);
-const ACCENT_BLUE: Color32 = Color32::from_rgb(66, 122, 224);
-const ACCENT_GREEN: Color32 = Color32::from_rgb(91, 194, 54);
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(234, 238, 244);
-const TEXT_SECONDARY: Color32 = Color32::from_rgb(172, 180, 192);
-const TEXT_MUTED: Color32 = Color32::from_rgb(122, 130, 144);
-const AXIS_X: Color32 = Color32::from_rgb(228, 78, 78);
-const AXIS_Y: Color32 = Color32::from_rgb(91, 194, 54);
-const AXIS_Z: Color32 = Color32::from_rgb(72, 138, 240);
-const DANGER_RED: Color32 = Color32::from_rgb(218, 76, 76);
+use studio_ui_kit::icons::paint_close_x;
+use studio_ui_kit::tokens::{
+    ACCENT_GREEN, ACCENT_GREEN_SOLID_BG, AXIS_X, AXIS_Y, AXIS_Z, BG_ELEVATED, BG_VOID,
+    BORDER_SUBTLE, CHIP_RADIUS_U8, CORNER_RADIUS_U8, DANGER_RED, DANGER_RED_FILL, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
+};
+use studio_ui_kit::widgets::{
+    ButtonRole, PillTone, card_frame, collapsible_section, empty_state_card, icon_button,
+    property_row, property_slider, status_pill, styled_button,
+};
 
 /// Active sub-tab inside [`cinematics_panel`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -61,42 +56,80 @@ impl CinematicsTab {
     }
 }
 
+/// Live runtime actions emitted by [`cinematics_panel_with_actions`] for the host engine.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CinematicsPanelAction {
+    /// Smoothly interpolates the active [`PostFxStack`] toward `preset` over `duration_s` seconds.
+    StartPostFxTransition {
+        preset: PostFxPreset,
+        duration_s: f32,
+    },
+    /// Smoothly advances the Minecraft world time-of-day toward `target_ticks` over `duration_s`.
+    StartTimeTransition { target_ticks: i64, duration_s: f32 },
+    /// Hot-reloads the GPU PostFX fragment shader with the user's custom WGSL snippet.
+    ApplyCustomWgsl(String),
+    /// Resets the GPU PostFX fragment shader back to the built-in pipeline without custom WGSL.
+    ResetCustomWgsl,
+}
+
 /// Renders the Cinema 4D-style Cinematics inspector panel for lighting, atmosphere, particles,
 /// camera lens/DoF, GPU Post-FX stack, and per-actor visual FX.
-pub fn cinematics_panel(
+pub fn cinematics_panel(ui: &mut egui::Ui, state: &mut CinematicsState, actor_names: &[String]) {
+    let _ = cinematics_panel_with_actions(ui, state, actor_names, None);
+}
+
+/// Renders the upgraded Cinematics inspector panel and returns any live runtime actions triggered
+/// this frame (real-time transitions and live custom WGSL hot-reload).
+pub fn cinematics_panel_with_actions(
     ui: &mut egui::Ui,
     state: &mut CinematicsState,
     actor_names: &[String],
-) {
+    shader_error: Option<&str>,
+) -> Vec<CinematicsPanelAction> {
+    let mut actions = Vec::new();
     let tab_id = ui.scope_id().with("cinematics_active_tab");
     let mut active_tab = ui
         .data(|d| d.get_temp::<CinematicsTab>(tab_id))
-        .unwrap_or_default();
+        .unwrap_or_else(|| {
+            if state.postfx.enabled && state.postfx.grayscale_mix > 0.5 {
+                CinematicsTab::LensPostFx
+            } else {
+                CinematicsTab::default()
+            }
+        });
 
-    // Cinema 4D-style segmented top tab bar
+    // Studio segmented top tab bar
     egui::Frame::new()
-        .fill(BG_WELL)
+        .fill(BG_VOID)
         .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(6))
+        .corner_radius(CornerRadius::same(CORNER_RADIUS_U8))
         .inner_margin(Margin::same(3))
         .show(ui, |ui| {
             ui.columns(CinematicsTab::ALL.len(), |cols| {
                 for (i, &tab) in CinematicsTab::ALL.iter().enumerate() {
                     let selected = active_tab == tab;
                     let fill = if selected {
-                        ACCENT_BLUE
+                        ACCENT_GREEN_SOLID_BG
                     } else {
                         Color32::TRANSPARENT
                     };
-                    let text_color = if selected {
+                    let stroke = if selected {
+                        Stroke::new(1.0, ACCENT_GREEN)
+                    } else {
+                        Stroke::NONE
+                    };
+                    let mut text = RichText::new(tab.label()).size(11.5).color(if selected {
                         Color32::WHITE
                     } else {
                         TEXT_SECONDARY
-                    };
-                    let btn = egui::Button::new(RichText::new(tab.label()).size(11.5).color(text_color))
+                    });
+                    if selected {
+                        text = text.strong();
+                    }
+                    let btn = egui::Button::new(text)
                         .fill(fill)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(4))
+                        .stroke(stroke)
+                        .corner_radius(CornerRadius::same(CHIP_RADIUS_U8))
                         .min_size(Vec2::new(cols[i].available_width(), 22.0));
                     if cols[i].add(btn).clicked() {
                         active_tab = tab;
@@ -114,26 +147,17 @@ pub fn cinematics_panel(
         .show(ui, |ui| match active_tab {
             CinematicsTab::Lights => draw_lights_tab(ui, state),
             CinematicsTab::AtmosphereFx => draw_atmosphere_tab(ui, state),
-            CinematicsTab::LensPostFx => draw_lens_postfx_tab(ui, state, actor_names),
+            CinematicsTab::LensPostFx => {
+                draw_lens_postfx_tab(ui, state, actor_names, shader_error, &mut actions);
+            }
             CinematicsTab::ActorFx => draw_actor_fx_tab(ui, state, actor_names),
         });
-}
 
-fn section_card() -> egui::Frame {
-    egui::Frame::new()
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::same(8))
+    actions
 }
 
 fn section_header(ui: &mut egui::Ui, title: &str) {
-    ui.label(
-        RichText::new(title)
-            .size(11.0)
-            .strong()
-            .color(TEXT_MUTED),
-    );
+    ui.label(RichText::new(title).size(11.0).strong().color(TEXT_MUTED));
     ui.add_space(3.0);
 }
 
@@ -154,27 +178,15 @@ fn draw_vec3_row(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f64) -> bo
         );
         ui.label(RichText::new("X").color(AXIS_X).strong().size(11.0));
         changed |= ui
-            .add(
-                egui::DragValue::new(&mut v.x)
-                    .speed(speed)
-                    .max_decimals(2),
-            )
+            .add(egui::DragValue::new(&mut v.x).speed(speed).max_decimals(2))
             .changed();
         ui.label(RichText::new("Y").color(AXIS_Y).strong().size(11.0));
         changed |= ui
-            .add(
-                egui::DragValue::new(&mut v.y)
-                    .speed(speed)
-                    .max_decimals(2),
-            )
+            .add(egui::DragValue::new(&mut v.y).speed(speed).max_decimals(2))
             .changed();
         ui.label(RichText::new("Z").color(AXIS_Z).strong().size(11.0));
         changed |= ui
-            .add(
-                egui::DragValue::new(&mut v.z)
-                    .speed(speed)
-                    .max_decimals(2),
-            )
+            .add(egui::DragValue::new(&mut v.z).speed(speed).max_decimals(2))
             .changed();
     });
     changed
@@ -187,33 +199,35 @@ fn draw_vec3_row(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f64) -> bo
 fn draw_lights_tab(ui: &mut egui::Ui, state: &mut CinematicsState) {
     // Creation & Delete toolbar
     ui.horizontal_wrapped(|ui| {
-        if ui.button("+ Point").clicked() {
+        if styled_button(ui, "+ Point", ButtonRole::Secondary).clicked() {
             state
                 .lighting
                 .add_light(LightKind::Point, Vec3::new(0.0, 3.0, 0.0));
         }
-        if ui.button("+ Spot").clicked() {
+        if styled_button(ui, "+ Spot", ButtonRole::Secondary).clicked() {
             state
                 .lighting
                 .add_light(LightKind::default_spot(), Vec3::new(0.0, 5.0, 3.0));
         }
-        if ui.button("+ Area").clicked() {
+        if styled_button(ui, "+ Area", ButtonRole::Secondary).clicked() {
             state
                 .lighting
                 .add_light(LightKind::default_area(), Vec3::new(2.0, 4.0, 2.0));
         }
-        if ui.button("+ Sun").clicked() {
+        if styled_button(ui, "+ Sun", ButtonRole::Secondary).clicked() {
             state
                 .lighting
                 .add_light(LightKind::default_sun_override(), Vec3::new(0.0, 16.0, 0.0));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let can_delete = state.lighting.selected_light.is_some()
-                && !state.lighting.lights.is_empty();
-            let del_btn = egui::Button::new(
-                RichText::new("Delete").color(if can_delete { DANGER_RED } else { TEXT_MUTED }),
-            );
-            if ui.add_enabled(can_delete, del_btn).clicked()
+            let can_delete =
+                state.lighting.selected_light.is_some() && !state.lighting.lights.is_empty();
+            if ui
+                .add_enabled_ui(can_delete, |ui| {
+                    styled_button(ui, "Delete", ButtonRole::Danger)
+                })
+                .inner
+                .clicked()
                 && let Some(idx) = state.lighting.selected_light
             {
                 state.lighting.remove_light(idx);
@@ -224,35 +238,40 @@ fn draw_lights_tab(ui: &mut egui::Ui, state: &mut CinematicsState) {
     ui.add_space(6.0);
 
     // Light Objects list card
-    section_card().show(ui, |ui| {
+    card_frame().show(ui, |ui| {
         section_header(
             ui,
             &format!("SCENE LIGHTS ({})", state.lighting.lights.len()),
         );
         if state.lighting.lights.is_empty() {
-            ui.label(
-                RichText::new("No lights yet. Use + Point / + Spot / + Area above.")
-                    .color(TEXT_MUTED)
-                    .size(11.5),
-            );
+            if empty_state_card(
+                ui,
+                "No Scene Lights",
+                "Add a Point, Spot, Area, or Sun light above to illuminate your scene.",
+                Some("+ Add Point Light"),
+            ) {
+                state
+                    .lighting
+                    .add_light(LightKind::Point, Vec3::new(0.0, 3.0, 0.0));
+            }
         } else {
             let mut next_selected = state.lighting.selected_light;
             for (idx, light) in state.lighting.lights.iter_mut().enumerate() {
                 let is_sel = next_selected == Some(idx);
                 let fill = if is_sel {
-                    BG_ROW_SELECTED
+                    ACCENT_GREEN_SOLID_BG
                 } else {
-                    BG_WELL
+                    BG_VOID
                 };
                 let stroke = if is_sel {
-                    Stroke::new(1.0, ACCENT_BLUE)
+                    Stroke::new(1.0, ACCENT_GREEN)
                 } else {
                     Stroke::new(1.0, Color32::TRANSPARENT)
                 };
                 egui::Frame::new()
                     .fill(fill)
                     .stroke(stroke)
-                    .corner_radius(CornerRadius::same(4))
+                    .corner_radius(CornerRadius::same(CHIP_RADIUS_U8))
                     .inner_margin(Margin::symmetric(6, 4))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -264,7 +283,8 @@ fn draw_lights_tab(ui: &mut egui::Ui, state: &mut CinematicsState) {
                             };
                             let (dot_rect, _) =
                                 ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                            ui.painter().circle_filled(dot_rect.center(), 4.5, dot_color);
+                            ui.painter()
+                                .circle_filled(dot_rect.center(), 4.5, dot_color);
                             ui.painter().circle_stroke(
                                 dot_rect.center(),
                                 4.5,
@@ -273,7 +293,7 @@ fn draw_lights_tab(ui: &mut egui::Ui, state: &mut CinematicsState) {
 
                             // Kind badge
                             egui::Frame::new()
-                                .fill(BG_ROW_HOVER)
+                                .fill(BG_ELEVATED)
                                 .corner_radius(CornerRadius::same(3))
                                 .inner_margin(Margin::symmetric(4, 1))
                                 .show(ui, |ui| {
@@ -326,16 +346,13 @@ fn draw_lights_tab(ui: &mut egui::Ui, state: &mut CinematicsState) {
 }
 
 fn draw_selected_light_inspector(ui: &mut egui::Ui, light: &mut SceneLight) {
-    section_card().show(ui, |ui| {
+    card_frame().show(ui, |ui| {
         section_header(ui, "LIGHT ATTRIBUTES");
 
         // Name + Enabled + Type selector
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Name").color(TEXT_SECONDARY).size(11.5));
-            ui.add(
-                egui::TextEdit::singleline(&mut light.name)
-                    .desired_width(140.0),
-            );
+        property_row(ui, "Name", None, |ui, control_w| {
+            let edit_w = (control_w - 46.0).max(64.0);
+            ui.add(egui::TextEdit::singleline(&mut light.name).desired_width(edit_w));
             ui.checkbox(&mut light.enabled, "On");
         });
 
@@ -374,34 +391,41 @@ fn draw_selected_light_inspector(ui: &mut egui::Ui, light: &mut SceneLight) {
                 inner_angle_deg,
                 outer_angle_deg,
             } => {
-                if draw_vec3_row(ui, "Direction", direction, 0.02) && direction.length_squared() > 1e-6
+                if draw_vec3_row(ui, "Direction", direction, 0.02)
+                    && direction.length_squared() > 1e-6
                 {
                     *direction = direction.normalize();
                 }
-                ui.add(
-                    egui::Slider::new(inner_angle_deg, 1.0..=85.0)
-                        .text("Inner Cone")
-                        .suffix("°"),
+                property_slider(
+                    ui,
+                    "Inner Cone",
+                    inner_angle_deg,
+                    1.0..=85.0,
+                    "°",
+                    Some("Inner spotlight cone angle"),
                 );
                 if *outer_angle_deg < *inner_angle_deg + 1.0 {
                     *outer_angle_deg = (*inner_angle_deg + 1.0).min(120.0);
                 }
-                ui.add(
-                    egui::Slider::new(outer_angle_deg, 2.0..=120.0)
-                        .text("Outer Cone")
-                        .suffix("°"),
+                property_slider(
+                    ui,
+                    "Outer Cone",
+                    outer_angle_deg,
+                    2.0..=120.0,
+                    "°",
+                    Some("Outer spotlight falloff angle"),
                 );
                 if *inner_angle_deg > *outer_angle_deg - 1.0 {
                     *inner_angle_deg = (*outer_angle_deg - 1.0).max(1.0);
                 }
             }
             LightKind::Area { size, direction } => {
-                if draw_vec3_row(ui, "Direction", direction, 0.02) && direction.length_squared() > 1e-6
+                if draw_vec3_row(ui, "Direction", direction, 0.02)
+                    && direction.length_squared() > 1e-6
                 {
                     *direction = direction.normalize();
                 }
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Size").color(TEXT_SECONDARY).size(11.5));
+                property_row(ui, "Size", None, |ui, _| {
                     ui.add(
                         egui::DragValue::new(&mut size[0])
                             .speed(0.1)
@@ -420,22 +444,14 @@ fn draw_selected_light_inspector(ui: &mut egui::Ui, light: &mut SceneLight) {
                 azimuth_deg,
                 elevation_deg,
             } => {
-                ui.add(
-                    egui::Slider::new(azimuth_deg, 0.0..=360.0)
-                        .text("Azimuth")
-                        .suffix("°"),
-                );
-                ui.add(
-                    egui::Slider::new(elevation_deg, -15.0..=90.0)
-                        .text("Elevation")
-                        .suffix("°"),
-                );
+                property_slider(ui, "Azimuth", azimuth_deg, 0.0..=360.0, "°", None);
+                property_slider(ui, "Elevation", elevation_deg, -15.0..=90.0, "°", None);
             }
         }
 
         ui.separator();
 
-        // Color & Blackbody Kelvin Temperature section
+        // Color & Blackbody Kelvin Temperature section (compact inline bar + swatch)
         section_header(ui, "COLOR & TEMPERATURE");
         ui.horizontal(|ui| {
             ui.checkbox(&mut light.use_kelvin, "Use Kelvin");
@@ -455,70 +471,75 @@ fn draw_selected_light_inspector(ui: &mut egui::Ui, light: &mut SceneLight) {
 
         ui.add_space(4.0);
 
-        // Interactive Blackbody Kelvin gradient bar (1000K..12000K)
+        // Interactive Blackbody Kelvin gradient bar (1000K..12000K) stays open inline
         if draw_kelvin_gradient_bar(ui, &mut light.kelvin) {
             light.use_kelvin = true;
             light.color_rgb = kelvin_to_rgb(light.kelvin);
         }
-        if ui
-            .add(
-                egui::Slider::new(&mut light.kelvin, 1000.0..=12000.0)
-                    .text("Kelvin")
-                    .suffix(" K")
-                    .max_decimals(0),
-            )
-            .changed()
+        if property_slider(
+            ui,
+            "Kelvin",
+            &mut light.kelvin,
+            1000.0..=12000.0,
+            " K",
+            Some("Blackbody color temperature"),
+        )
+        .changed()
         {
             light.use_kelvin = true;
             light.color_rgb = kelvin_to_rgb(light.kelvin);
         }
-        ui.horizontal_wrapped(|ui| {
-            for (label, k) in [
-                ("Candle", 1900.0),
-                ("Lantern", 2800.0),
-                ("Daylight", 6500.0),
-                ("Moon", 9500.0),
-            ] {
-                if ui.small_button(label).clicked() {
-                    light.kelvin = k;
-                    light.use_kelvin = true;
-                    light.color_rgb = kelvin_to_rgb(k);
+
+        ui.add_space(4.0);
+
+        // Fold bulky HSV Color Wheel & Presets so light inspector stays compact and scannable
+        collapsible_section(
+            ui,
+            "cinematics_color_wheel_presets",
+            "Color Wheel & Presets",
+            None,
+            false,
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (label, k) in [
+                        ("Candle", 1900.0),
+                        ("Lantern", 2800.0),
+                        ("Daylight", 6500.0),
+                        ("Moon", 9500.0),
+                    ] {
+                        if ui.small_button(label).clicked() {
+                            light.kelvin = k;
+                            light.use_kelvin = true;
+                            light.color_rgb = kelvin_to_rgb(k);
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                let mut active_rgb = light.effective_rgb();
+                if draw_hsv_color_wheel(ui, &mut active_rgb) {
+                    light.color_rgb = active_rgb;
+                    light.use_kelvin = false;
                 }
-            }
-        });
-
-        ui.add_space(6.0);
-
-        // Interactive Custom HSV Color Wheel + Value Bar
-        let mut active_rgb = light.effective_rgb();
-        if draw_hsv_color_wheel(ui, &mut active_rgb) {
-            light.color_rgb = active_rgb;
-            light.use_kelvin = false;
-        }
+            },
+        );
 
         ui.separator();
 
         // Power & Volumetric Cone section
         section_header(ui, "POWER & VOLUME");
-        ui.add(
-            egui::Slider::new(&mut light.intensity, 0.0..=10.0)
-                .text("Intensity")
-                .max_decimals(2),
-        );
-        ui.add(
-            egui::Slider::new(&mut light.range, 1.0..=64.0)
-                .text("Range")
-                .suffix(" blk")
-                .max_decimals(1),
-        );
+        property_slider(ui, "Intensity", &mut light.intensity, 0.0..=10.0, "", None);
+        property_slider(ui, "Range", &mut light.range, 1.0..=64.0, " blk", None);
         ui.horizontal(|ui| {
             ui.checkbox(&mut light.volumetric_cone, "Volumetric Cone");
         });
         if light.volumetric_cone {
-            ui.add(
-                egui::Slider::new(&mut light.volumetric_opacity, 0.0..=1.0)
-                    .text("Cone Opacity")
-                    .max_decimals(2),
+            property_slider(
+                ui,
+                "Cone Opacity",
+                &mut light.volumetric_opacity,
+                0.0..=1.0,
+                "",
+                None,
             );
         }
     });
@@ -570,7 +591,10 @@ fn draw_kelvin_gradient_bar(ui: &mut egui::Ui, kelvin: &mut f32) -> bool {
         Stroke::new(2.5, Color32::BLACK),
     );
     painter.line_segment(
-        [Pos2::new(nx, rect.top() + 1.0), Pos2::new(nx, rect.bottom() - 1.0)],
+        [
+            Pos2::new(nx, rect.top() + 1.0),
+            Pos2::new(nx, rect.bottom() - 1.0),
+        ],
         Stroke::new(1.5, Color32::WHITE),
     );
 
@@ -702,7 +726,10 @@ fn draw_hsv_color_wheel(ui: &mut egui::Ui, rgb: &mut [f32; 3]) -> bool {
             );
             let vy = val_rect.top() + (1.0 - v) * val_rect.height();
             painter.line_segment(
-                [Pos2::new(val_rect.left(), vy), Pos2::new(val_rect.right(), vy)],
+                [
+                    Pos2::new(val_rect.left(), vy),
+                    Pos2::new(val_rect.right(), vy),
+                ],
                 Stroke::new(2.0, Color32::WHITE),
             );
         }
@@ -755,7 +782,7 @@ fn draw_hsv_color_wheel(ui: &mut egui::Ui, rgb: &mut [f32; 3]) -> bool {
 
 fn draw_atmosphere_tab(ui: &mut egui::Ui, state: &mut CinematicsState) {
     // Atmosphere Presets
-    section_card().show(ui, |ui| {
+    card_frame().show(ui, |ui| {
         section_header(ui, "ATMOSPHERE PRESETS");
         ui.horizontal_wrapped(|ui| {
             for &preset in AtmospherePreset::PRESETS {
@@ -770,14 +797,14 @@ fn draw_atmosphere_tab(ui: &mut egui::Ui, state: &mut CinematicsState) {
     ui.add_space(6.0);
 
     // Fog & Haze controls
-    section_card().show(ui, |ui| {
+    card_frame().show(ui, |ui| {
         section_header(ui, "FOG & AERIAL HAZE");
         let atmo = &mut state.lighting.atmosphere;
         let mut edited = false;
 
         edited |= ui.checkbox(&mut atmo.fog_enabled, "Fog Enabled").changed();
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Fog Color").color(TEXT_SECONDARY).size(11.5));
             edited |= egui::color_picker::color_edit_button_rgb(ui, &mut atmo.fog_color).changed();
             ui.add_space(8.0);
@@ -790,32 +817,22 @@ fn draw_atmosphere_tab(ui: &mut egui::Ui, state: &mut CinematicsState) {
                 egui::color_picker::color_edit_button_rgb(ui, &mut atmo.ambient_tint).changed();
         });
 
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut atmo.fog_start, 0.0..=200.0)
-                    .text("Fog Start")
-                    .suffix(" blk")
-                    .max_decimals(1),
-            )
+        edited |= property_slider(ui, "Fog Start", &mut atmo.fog_start, 0.0..=200.0, " blk", None)
             .changed();
         if atmo.fog_end < atmo.fog_start + 1.0 {
             atmo.fog_end = (atmo.fog_start + 1.0).min(400.0);
         }
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut atmo.fog_end, 1.0..=400.0)
-                    .text("Fog End")
-                    .suffix(" blk")
-                    .max_decimals(1),
-            )
+        edited |= property_slider(ui, "Fog End", &mut atmo.fog_end, 1.0..=400.0, " blk", None)
             .changed();
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut atmo.haze_intensity, 0.0..=1.0)
-                    .text("Haze Intensity")
-                    .max_decimals(2),
-            )
-            .changed();
+        edited |= property_slider(
+            ui,
+            "Haze Intensity",
+            &mut atmo.haze_intensity,
+            0.0..=1.0,
+            "",
+            None,
+        )
+        .changed();
 
         if edited {
             atmo.preset = AtmospherePreset::Custom;
@@ -825,7 +842,7 @@ fn draw_atmosphere_tab(ui: &mut egui::Ui, state: &mut CinematicsState) {
     ui.add_space(6.0);
 
     // Particle Emitters
-    section_card().show(ui, |ui| {
+    card_frame().show(ui, |ui| {
         section_header(
             ui,
             &format!("PARTICLE EMITTERS ({})", state.lighting.emitters.len()),
@@ -840,9 +857,7 @@ fn draw_atmosphere_tab(ui: &mut egui::Ui, state: &mut CinematicsState) {
                 ParticleKind::Snow,
             ] {
                 if ui.small_button(format!("+ {}", kind.label())).clicked() {
-                    state
-                        .lighting
-                        .add_emitter(kind, Vec3::new(0.0, 1.0, 0.0));
+                    state.lighting.add_emitter(kind, Vec3::new(0.0, 1.0, 0.0));
                 }
             }
         });
@@ -850,39 +865,45 @@ fn draw_atmosphere_tab(ui: &mut egui::Ui, state: &mut CinematicsState) {
         ui.add_space(6.0);
 
         if state.lighting.emitters.is_empty() {
-            ui.label(
-                RichText::new("No particle emitters. Add Fire, Smoke, Magic, or Embers above.")
-                    .color(TEXT_MUTED)
-                    .size(11.5),
-            );
+            if empty_state_card(
+                ui,
+                "No Particle Emitters",
+                "Add Fire, Smoke, Magic, or Embers above to bring motion to the scene.",
+                Some("+ Add Magic Emitter"),
+            ) {
+                state
+                    .lighting
+                    .add_emitter(ParticleKind::Magic, Vec3::new(0.0, 1.0, 0.0));
+            }
         } else {
             let mut remove_idx = None;
             for (idx, emitter) in state.lighting.emitters.iter_mut().enumerate() {
                 egui::Frame::new()
-                    .fill(BG_WELL)
+                    .fill(BG_VOID)
                     .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                    .corner_radius(CornerRadius::same(5))
+                    .corner_radius(CornerRadius::same(CORNER_RADIUS_U8))
                     .inner_margin(Margin::same(6))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut emitter.enabled, "");
                             egui::color_picker::color_edit_button_rgb(ui, &mut emitter.color_rgb);
+                            let name_w = (ui.available_width() - 84.0).max(60.0);
                             ui.add(
-                                egui::TextEdit::singleline(&mut emitter.name)
-                                    .desired_width(115.0),
+                                egui::TextEdit::singleline(&mut emitter.name).desired_width(name_w),
                             );
-                            ui.label(
-                                RichText::new(emitter.kind.label())
-                                    .size(10.5)
-                                    .color(TEXT_MUTED),
-                            );
+                            status_pill(ui, emitter.kind.label(), PillTone::Neutral);
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if ui
-                                        .small_button(RichText::new("x").color(DANGER_RED))
-                                        .on_hover_text("Delete emitter")
-                                        .clicked()
+                                    if icon_button(
+                                        ui,
+                                        20.0,
+                                        false,
+                                        true,
+                                        "Delete emitter",
+                                        paint_close_x,
+                                    )
+                                    .clicked()
                                     {
                                         remove_idx = Some(idx);
                                     }
@@ -890,26 +911,16 @@ fn draw_atmosphere_tab(ui: &mut egui::Ui, state: &mut CinematicsState) {
                             );
                         });
                         draw_vec3_row(ui, "Position", &mut emitter.position, 0.1);
-                        ui.add(
-                            egui::Slider::new(&mut emitter.rate, 1.0..=120.0)
-                                .text("Rate")
-                                .suffix("/s")
-                                .max_decimals(0),
-                        );
-                        ui.add(
-                            egui::Slider::new(&mut emitter.size, 0.05..=2.5)
-                                .text("Size")
-                                .max_decimals(2),
-                        );
-                        ui.add(
-                            egui::Slider::new(&mut emitter.spread, 0.0..=8.0)
-                                .text("Spread")
-                                .max_decimals(2),
-                        );
-                        ui.add(
-                            egui::Slider::new(&mut emitter.rise_speed, -5.0..=8.0)
-                                .text("Rise Speed")
-                                .max_decimals(2),
+                        property_slider(ui, "Rate", &mut emitter.rate, 1.0..=120.0, "/s", None);
+                        property_slider(ui, "Size", &mut emitter.size, 0.05..=2.5, "", None);
+                        property_slider(ui, "Spread", &mut emitter.spread, 0.0..=8.0, "", None);
+                        property_slider(
+                            ui,
+                            "Rise Speed",
+                            &mut emitter.rise_speed,
+                            -5.0..=8.0,
+                            "",
+                            None,
                         );
                     });
                 ui.add_space(4.0);
@@ -929,17 +940,18 @@ fn draw_lens_postfx_tab(
     ui: &mut egui::Ui,
     state: &mut CinematicsState,
     actor_names: &[String],
+    shader_error: Option<&str>,
+    actions: &mut Vec<CinematicsPanelAction>,
 ) {
-    // 1. Camera Lens & DoF
-    section_card().show(ui, |ui| {
+    // 1. Camera Lens & DoF (essential compact card)
+    card_frame().show(ui, |ui| {
         ui.horizontal(|ui| {
             section_header(ui, "CAMERA LENS & DOF");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("vFOV {:.1}°", state.lens.effective_vertical_fov_deg()))
-                        .monospace()
-                        .size(11.0)
-                        .color(ACCENT_GREEN),
+                status_pill(
+                    ui,
+                    &format!("vFOV {:.1}°", state.lens.effective_vertical_fov_deg()),
+                    PillTone::Success,
                 );
             });
         });
@@ -962,39 +974,43 @@ fn draw_lens_postfx_tab(
         });
 
         ui.add_space(4.0);
-        ui.add(
-            egui::Slider::new(&mut state.lens.focal_length_mm, 12.0..=200.0)
-                .text("Focal Length")
-                .suffix(" mm")
-                .max_decimals(1),
+        property_slider(
+            ui,
+            "Focal Length",
+            &mut state.lens.focal_length_mm,
+            12.0..=200.0,
+            " mm",
+            Some("35mm full-frame equivalent focal length"),
         );
-        ui.add(
-            egui::Slider::new(&mut state.lens.aperture_fstop, 1.4..=16.0)
-                .text("Aperture")
-                .prefix("f/")
-                .max_decimals(1),
+        property_slider(
+            ui,
+            "Aperture (f/)",
+            &mut state.lens.aperture_fstop,
+            1.4..=16.0,
+            "",
+            Some("Lower f-stop creates stronger Depth of Field blur"),
         );
 
-        ui.separator();
+        ui.add_space(2.0);
         ui.checkbox(&mut state.lens.dof_enabled, "Depth of Field (DoF)");
         if state.lens.dof_enabled {
-            ui.add(
-                egui::Slider::new(&mut state.lens.focus_distance, 0.5..=120.0)
-                    .text("Focus Distance")
-                    .suffix(" blk")
-                    .max_decimals(1),
+            property_slider(
+                ui,
+                "Focus Distance",
+                &mut state.lens.focus_distance,
+                0.5..=120.0,
+                " blk",
+                None,
             );
-            ui.add(
-                egui::Slider::new(&mut state.lens.dof_strength, 0.0..=2.0)
-                    .text("DoF Strength")
-                    .max_decimals(2),
+            property_slider(
+                ui,
+                "DoF Strength",
+                &mut state.lens.dof_strength,
+                0.0..=2.0,
+                "",
+                None,
             );
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Auto-Focus")
-                        .color(TEXT_SECONDARY)
-                        .size(11.5),
-                );
+            property_row(ui, "Auto-Focus", None, |ui, control_w| {
                 let cur_label = state
                     .lens
                     .auto_focus_actor
@@ -1003,6 +1019,7 @@ fn draw_lens_postfx_tab(
                     .unwrap_or("Manual Distance");
                 egui::ComboBox::from_id_salt("cinematics_autofocus_actor")
                     .selected_text(cur_label)
+                    .width((control_w - 4.0).max(80.0))
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
                             &mut state.lens.auto_focus_actor,
@@ -1023,12 +1040,12 @@ fn draw_lens_postfx_tab(
 
     ui.add_space(6.0);
 
-    // 2. GPU Post-FX Stack
-    section_card().show(ui, |ui| {
+    // 2. GPU Post-FX Stack (Enable + Presets on top, 4 collapsible slider groups below)
+    card_frame().show(ui, |ui| {
         ui.horizontal(|ui| {
             section_header(ui, "POST-FX STACK");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Reset").clicked() {
+                if styled_button(ui, "Reset", ButtonRole::Ghost).clicked() {
                     state.postfx = PostFxStack::from_preset(PostFxPreset::Clean);
                 }
                 ui.checkbox(&mut state.postfx.enabled, "Enabled");
@@ -1046,278 +1063,737 @@ fn draw_lens_postfx_tab(
         });
 
         ui.add_space(4.0);
-        let p = &mut state.postfx;
-        let mut edited = false;
 
-        ui.label(RichText::new("Color Grading").size(11.0).color(TEXT_MUTED));
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut p.exposure, -2.0..=2.0)
-                    .text("Exposure")
-                    .suffix(" EV")
-                    .max_decimals(2),
-            )
-            .changed();
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut p.contrast, 0.2..=2.0)
-                    .text("Contrast")
-                    .max_decimals(2),
-            )
-            .changed();
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut p.saturation, 0.0..=2.0)
-                    .text("Saturation")
-                    .max_decimals(2),
-            )
-            .changed();
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut p.temperature, -1.0..=1.0)
-                    .text("Temperature")
-                    .max_decimals(2),
-            )
-            .changed();
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut p.tint, -1.0..=1.0)
-                    .text("Tint")
-                    .max_decimals(2),
-            )
-            .changed();
-
-        ui.separator();
-        ui.label(RichText::new("Optics & Film").size(11.0).color(TEXT_MUTED));
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut p.vignette, 0.0..=1.0)
-                    .text("Vignette")
-                    .max_decimals(2),
-            )
-            .changed();
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut p.chromatic_aberration, 0.0..=1.0)
-                    .text("Chromatic Aberration")
-                    .max_decimals(2),
-            )
-            .changed();
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut p.film_grain, 0.0..=1.0)
-                    .text("Film Grain")
-                    .max_decimals(2),
-            )
-            .changed();
-
-        ui.separator();
-        ui.label(RichText::new("Stylized & Retro").size(11.0).color(TEXT_MUTED));
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut p.glitch_intensity, 0.0..=1.0)
-                    .text("Glitch")
-                    .max_decimals(2),
-            )
-            .changed();
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut p.vhs_intensity, 0.0..=1.0)
-                    .text("VHS / CRT")
-                    .max_decimals(2),
-            )
-            .changed();
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut p.retro_pixel_size, 1.0..=12.0)
-                    .text("Retro Pixelate")
-                    .suffix(" px")
-                    .max_decimals(1),
-            )
-            .changed();
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut p.retro_color_steps, 0.0..=32.0)
-                    .text("Posterize Steps")
-                    .max_decimals(0),
-            )
-            .changed();
-
-        ui.separator();
-        ui.label(RichText::new("Framing & Transitions").size(11.0).color(TEXT_MUTED));
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut p.letterbox_aspect, 0.0..=2.76)
-                    .text("Letterbox")
-                    .max_decimals(2),
-            )
-            .changed();
+        // Custom Saved Presets bar
+        let draft_id = ui.scope_id().with("cinematics_custom_preset_draft");
+        let mut preset_draft = ui
+            .data(|d| d.get_temp::<String>(draft_id))
+            .unwrap_or_default();
         ui.horizontal(|ui| {
-            for (lbl, aspect) in [("Off", 0.0), ("1.85:1", 1.85), ("2.39:1", 2.39)] {
-                if ui.small_button(lbl).clicked() {
-                    p.letterbox_aspect = aspect;
-                    edited = true;
+            let edit_w = (ui.available_width() - 96.0).max(80.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut preset_draft)
+                    .hint_text("Custom preset name...")
+                    .desired_width(edit_w),
+            );
+            let can_save = !preset_draft.trim().is_empty();
+            if ui
+                .add_enabled_ui(can_save, |ui| {
+                    styled_button(ui, "Save Preset", ButtonRole::Secondary)
+                })
+                .inner
+                .clicked()
+            {
+                let mut saved_stack = state.postfx.clone();
+                saved_stack.preset = PostFxPreset::Custom;
+                if state.save_custom_preset(preset_draft.clone(), saved_stack) {
+                    preset_draft.clear();
                 }
             }
         });
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut p.fade_black, 0.0..=1.0)
-                    .text("Fade to Black")
-                    .max_decimals(2),
-            )
-            .changed();
-        edited |= ui
-            .add(
-                egui::Slider::new(&mut p.flash_white, 0.0..=1.0)
-                    .text("Flash White")
-                    .max_decimals(2),
-            )
-            .changed();
+        ui.data_mut(|d| d.insert_temp(draft_id, preset_draft));
+
+        if !state.custom_presets.is_empty() {
+            ui.add_space(3.0);
+            let mut apply_idx: Option<usize> = None;
+            let mut delete_idx: Option<usize> = None;
+            ui.horizontal_wrapped(|ui| {
+                for (idx, preset) in state.custom_presets.iter().enumerate() {
+                    egui::Frame::new()
+                        .fill(BG_VOID)
+                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(CHIP_RADIUS_U8))
+                        .inner_margin(Margin::symmetric(5, 2))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(&preset.name)
+                                                .size(11.0)
+                                                .color(TEXT_PRIMARY),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_text("Apply custom FX preset")
+                                    .clicked()
+                                {
+                                    apply_idx = Some(idx);
+                                }
+                                if icon_button(
+                                    ui,
+                                    16.0,
+                                    false,
+                                    true,
+                                    "Remove custom preset",
+                                    paint_close_x,
+                                )
+                                .clicked()
+                                {
+                                    delete_idx = Some(idx);
+                                }
+                            });
+                        });
+                }
+            });
+            if let Some(idx) = apply_idx
+                && let Some(preset) = state.custom_presets.get(idx)
+            {
+                state.postfx = preset.stack.clone();
+            }
+            if let Some(idx) = delete_idx {
+                state.remove_custom_preset(idx);
+            }
+        }
+
+        ui.add_space(6.0);
+        let mut edited = false;
+
+        // Group 1: Color Grading (default_open: true)
+        collapsible_section(
+            ui,
+            "cinematics_pfx_color_grading",
+            "Color Grading",
+            None,
+            true,
+            |ui| {
+                let p = &mut state.postfx;
+                edited |=
+                    property_slider(ui, "Exposure", &mut p.exposure, -2.0..=2.0, " EV", None)
+                        .changed();
+                edited |=
+                    property_slider(ui, "Contrast", &mut p.contrast, 0.2..=2.0, "", None).changed();
+                edited |= property_slider(ui, "Saturation", &mut p.saturation, 0.0..=2.0, "", None)
+                    .changed();
+                edited |=
+                    property_slider(ui, "Temperature", &mut p.temperature, -1.0..=1.0, "", None)
+                        .changed();
+                edited |= property_slider(ui, "Tint", &mut p.tint, -1.0..=1.0, "", None).changed();
+                edited |= property_slider(
+                    ui,
+                    "Grayscale",
+                    &mut p.grayscale_mix,
+                    0.0..=1.0,
+                    "",
+                    Some("Grayscale B&W Mix"),
+                )
+                .changed();
+            },
+        );
+
+        ui.add_space(4.0);
+
+        // Group 2: Optics, Blur & Bloom (default_open: false)
+        let optics_active = state.postfx.vignette > 0.01
+            || state.postfx.bloom_glow > 0.01
+            || state.postfx.chromatic_aberration > 0.01
+            || state.postfx.film_grain > 0.01
+            || state.postfx.blur_strength > 0.01
+            || state.postfx.radial_blur > 0.01
+            || state.postfx.static_noise > 0.01
+            || state.postfx.invert_mix > 0.01;
+        collapsible_section(
+            ui,
+            "cinematics_pfx_optics_blur",
+            "Optics, Blur & Bloom",
+            optics_active.then_some(("Active", PillTone::Info)),
+            false,
+            |ui| {
+                let p = &mut state.postfx;
+                edited |=
+                    property_slider(ui, "Vignette", &mut p.vignette, 0.0..=1.0, "", None).changed();
+                edited |= property_slider(ui, "Bloom Glow", &mut p.bloom_glow, 0.0..=1.0, "", None)
+                    .changed();
+                edited |= property_slider(
+                    ui,
+                    "Chromatic Ab.",
+                    &mut p.chromatic_aberration,
+                    0.0..=1.0,
+                    "",
+                    Some("Chromatic Aberration"),
+                )
+                .changed();
+                edited |= property_slider(ui, "Film Grain", &mut p.film_grain, 0.0..=1.0, "", None)
+                    .changed();
+                edited |= property_slider(
+                    ui,
+                    "Lens Blur",
+                    &mut p.blur_strength,
+                    0.0..=1.0,
+                    "",
+                    Some("Blur / Difuminado"),
+                )
+                .changed();
+                edited |= property_slider(
+                    ui,
+                    "Radial Blur",
+                    &mut p.radial_blur,
+                    0.0..=1.0,
+                    "",
+                    Some("Radial Zoom Blur"),
+                )
+                .changed();
+                edited |=
+                    property_slider(ui, "Static Noise", &mut p.static_noise, 0.0..=1.0, "", None)
+                        .changed();
+                edited |=
+                    property_slider(ui, "Invert Colors", &mut p.invert_mix, 0.0..=1.0, "", None)
+                        .changed();
+            },
+        );
+
+        ui.add_space(4.0);
+
+        // Group 3: Retro CRT, VHS & Censor (auto-open if retro effect active)
+        let retro_active = state.postfx.fisheye_curvature > 0.01
+            || state.postfx.crt_scanlines > 0.01
+            || state.postfx.crt_phosphor_mask > 0.01
+            || state.postfx.crt_bezel > 0.01
+            || state.postfx.crt_flicker > 0.01
+            || state.postfx.lcd_green_mix > 0.01
+            || state.postfx.glitch_intensity > 0.01
+            || state.postfx.vhs_intensity > 0.01
+            || state.postfx.retro_pixel_size > 1.05
+            || state.postfx.retro_color_steps > 0.5
+            || state.postfx.censor_mosaic > 0.01;
+        collapsible_section(
+            ui,
+            "cinematics_pfx_retro_crt",
+            "Retro CRT, VHS & Censor",
+            retro_active.then_some(("Active", PillTone::Warn)),
+            retro_active,
+            |ui| {
+                let p = &mut state.postfx;
+                edited |= property_slider(
+                    ui,
+                    "Fisheye Curve",
+                    &mut p.fisheye_curvature,
+                    0.0..=1.0,
+                    "",
+                    Some("Fisheye / CRT tube curvature"),
+                )
+                .changed();
+                edited |= property_slider(
+                    ui,
+                    "CRT Scanlines",
+                    &mut p.crt_scanlines,
+                    0.0..=1.0,
+                    "",
+                    None,
+                )
+                .changed();
+                edited |= property_slider(
+                    ui,
+                    "Phosphor Mask",
+                    &mut p.crt_phosphor_mask,
+                    0.0..=1.0,
+                    "",
+                    Some("RGB CRT Phosphor Mask"),
+                )
+                .changed();
+                edited |= property_slider(
+                    ui,
+                    "CRT Bezel",
+                    &mut p.crt_bezel,
+                    0.0..=1.0,
+                    "",
+                    Some("CRT Glass Bezel"),
+                )
+                .changed();
+                edited |= property_slider(
+                    ui,
+                    "CRT Flicker",
+                    &mut p.crt_flicker,
+                    0.0..=1.0,
+                    "",
+                    Some("CRT Flicker / Hum"),
+                )
+                .changed();
+                edited |= property_slider(
+                    ui,
+                    "GameBoy LCD",
+                    &mut p.lcd_green_mix,
+                    0.0..=1.0,
+                    "",
+                    Some("GameBoy LCD green tint"),
+                )
+                .changed();
+                edited |= property_slider(ui, "Glitch", &mut p.glitch_intensity, 0.0..=1.0, "", None)
+                    .changed();
+                edited |= property_slider(
+                    ui,
+                    "VHS Wobble",
+                    &mut p.vhs_intensity,
+                    0.0..=1.0,
+                    "",
+                    Some("VHS Tape Wobble & Scanlines"),
+                )
+                .changed();
+                edited |= property_slider(
+                    ui,
+                    "Retro Pixelate",
+                    &mut p.retro_pixel_size,
+                    1.0..=12.0,
+                    " px",
+                    None,
+                )
+                .changed();
+                edited |= property_slider(
+                    ui,
+                    "Posterize Steps",
+                    &mut p.retro_color_steps,
+                    0.0..=32.0,
+                    "",
+                    None,
+                )
+                .changed();
+                edited |= property_slider(
+                    ui,
+                    "Censor Mosaic",
+                    &mut p.censor_mosaic,
+                    0.0..=1.0,
+                    "",
+                    None,
+                )
+                .changed();
+
+                // Region rect controls for targeted or full-screen censorship
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("Censor Rect")
+                            .size(10.5)
+                            .color(TEXT_SECONDARY),
+                    );
+                    edited |= ui
+                        .add(
+                            egui::DragValue::new(&mut p.censor_rect[0])
+                                .speed(0.01)
+                                .range(0.0..=1.0)
+                                .prefix("X0: ")
+                                .max_decimals(2),
+                        )
+                        .changed();
+                    edited |= ui
+                        .add(
+                            egui::DragValue::new(&mut p.censor_rect[1])
+                                .speed(0.01)
+                                .range(0.0..=1.0)
+                                .prefix("Y0: ")
+                                .max_decimals(2),
+                        )
+                        .changed();
+                    edited |= ui
+                        .add(
+                            egui::DragValue::new(&mut p.censor_rect[2])
+                                .speed(0.01)
+                                .range(0.0..=1.0)
+                                .prefix("X1: ")
+                                .max_decimals(2),
+                        )
+                        .changed();
+                    edited |= ui
+                        .add(
+                            egui::DragValue::new(&mut p.censor_rect[3])
+                                .speed(0.01)
+                                .range(0.0..=1.0)
+                                .prefix("Y1: ")
+                                .max_decimals(2),
+                        )
+                        .changed();
+                    if p.censor_rect[2] < p.censor_rect[0] {
+                        p.censor_rect[2] = p.censor_rect[0];
+                    }
+                    if p.censor_rect[3] < p.censor_rect[1] {
+                        p.censor_rect[3] = p.censor_rect[1];
+                    }
+                    if ui.small_button("Full").clicked() {
+                        p.censor_rect = [0.0, 0.0, 1.0, 1.0];
+                        edited = true;
+                    }
+                    if ui.small_button("Center Face").clicked() {
+                        p.censor_rect = [0.35, 0.25, 0.65, 0.65];
+                        edited = true;
+                    }
+                });
+            },
+        );
+
+        ui.add_space(4.0);
+
+        // Group 4: Framing & Live Transitions (default_open: false)
+        let framing_active = state.lens.aspect_guide != AspectRatioGuide::Free
+            || state.postfx.letterbox_aspect > 0.01
+            || state.postfx.fade_black > 0.01
+            || state.postfx.flash_white > 0.01;
+        collapsible_section(
+            ui,
+            "cinematics_pfx_framing_transitions",
+            "Framing & Live Transitions",
+            framing_active.then_some(("Active", PillTone::Info)),
+            false,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Aspect Guide").size(11.0).color(TEXT_MUTED));
+                    let [rw, rh] = state.lens.aspect_guide.recommended_resolution();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{rw}x{rh}"))
+                                .monospace()
+                                .size(10.5)
+                                .color(TEXT_SECONDARY),
+                        );
+                    });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for &guide in AspectRatioGuide::ALL {
+                        let selected = state.lens.aspect_guide == guide;
+                        if ui
+                            .selectable_label(selected, guide.short_label())
+                            .on_hover_text(guide.label())
+                            .clicked()
+                        {
+                            state.lens.aspect_guide = guide;
+                        }
+                    }
+                });
+
+                ui.add_space(4.0);
+                {
+                    let p = &mut state.postfx;
+                    edited |= property_slider(
+                        ui,
+                        "Letterbox",
+                        &mut p.letterbox_aspect,
+                        0.0..=2.76,
+                        "",
+                        None,
+                    )
+                    .changed();
+                    ui.horizontal(|ui| {
+                        for (lbl, aspect) in [("Off", 0.0), ("1.85:1", 1.85), ("2.39:1", 2.39)] {
+                            if ui.small_button(lbl).clicked() {
+                                p.letterbox_aspect = aspect;
+                                edited = true;
+                            }
+                        }
+                    });
+                    edited |= property_slider(
+                        ui,
+                        "Fade to Black",
+                        &mut p.fade_black,
+                        0.0..=1.0,
+                        "",
+                        None,
+                    )
+                    .changed();
+                    edited |= property_slider(
+                        ui,
+                        "Flash White",
+                        &mut p.flash_white,
+                        0.0..=1.0,
+                        "",
+                        None,
+                    )
+                    .changed();
+                }
+
+                ui.separator();
+                ui.label(
+                    RichText::new("1-Click Live Transitions")
+                        .size(11.0)
+                        .color(TEXT_SECONDARY),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("Fade to B&W (2.5s)").clicked() {
+                        actions.push(CinematicsPanelAction::StartPostFxTransition {
+                            preset: PostFxPreset::Noir,
+                            duration_s: 2.5,
+                        });
+                    }
+                    if ui.small_button("Fade to Clean (2.0s)").clicked() {
+                        actions.push(CinematicsPanelAction::StartPostFxTransition {
+                            preset: PostFxPreset::Clean,
+                            duration_s: 2.0,
+                        });
+                    }
+                    if ui.small_button("Sunset -> Night (4.0s)").clicked() {
+                        actions.push(CinematicsPanelAction::StartTimeTransition {
+                            target_ticks: 18_000,
+                            duration_s: 4.0,
+                        });
+                    }
+                    if ui.small_button("Fast Dawn (3.0s)").clicked() {
+                        actions.push(CinematicsPanelAction::StartTimeTransition {
+                            target_ticks: 23_000,
+                            duration_s: 3.0,
+                        });
+                    }
+                    if ui.small_button("VHS Glitch (1.5s)").clicked() {
+                        actions.push(CinematicsPanelAction::StartPostFxTransition {
+                            preset: PostFxPreset::Vhs1994,
+                            duration_s: 1.5,
+                        });
+                    }
+                    if ui.small_button("Retro CRT (1.5s)").clicked() {
+                        actions.push(CinematicsPanelAction::StartPostFxTransition {
+                            preset: PostFxPreset::RetroCrt,
+                            duration_s: 1.5,
+                        });
+                    }
+                    if ui.small_button("Fisheye Arcade (1.2s)").clicked() {
+                        actions.push(CinematicsPanelAction::StartPostFxTransition {
+                            preset: PostFxPreset::FisheyeArcade,
+                            duration_s: 1.2,
+                        });
+                    }
+                });
+            },
+        );
 
         if edited {
-            p.preset = PostFxPreset::Custom;
+            state.postfx.preset = PostFxPreset::Custom;
         }
     });
 
     ui.add_space(6.0);
 
-    // 3. Multi-Camera Cuts Strip Preview
-    section_card().show(ui, |ui| {
-        ui.horizontal(|ui| {
-            section_header(
-                ui,
-                &format!("CAMERA CUTS ({})", state.camera_cuts.cuts.len()),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("+ Cut").clicked() {
-                    let next_id = state
+    // 3. Custom WGSL Shader (auto-open if enabled or has compile error)
+    let wgsl_badge = if shader_error.is_some() {
+        ("Error", PillTone::Danger)
+    } else if state.postfx.custom_wgsl_enabled {
+        ("Active", PillTone::Success)
+    } else {
+        ("Idle", PillTone::Neutral)
+    };
+    let wgsl_default_open = state.postfx.custom_wgsl_enabled || shader_error.is_some();
+    collapsible_section(
+        ui,
+        "cinematics_custom_wgsl_shader",
+        "Custom WGSL Shader",
+        Some(wgsl_badge),
+        wgsl_default_open,
+        |ui| {
+            card_frame().show(ui, |ui| {
+                ui.checkbox(&mut state.postfx.custom_wgsl_enabled, "Enable Custom WGSL");
+                property_slider(
+                    ui,
+                    "Custom Strength",
+                    &mut state.postfx.custom_strength,
+                    0.0..=1.0,
+                    "",
+                    None,
+                );
+
+                ui.add_space(4.0);
+                ui.add(
+                    egui::TextEdit::multiline(&mut state.postfx.custom_wgsl_snippet)
+                        .font(egui::TextStyle::Monospace)
+                        .code_editor()
+                        .desired_rows(8)
+                        .desired_width(f32::INFINITY),
+                );
+
+                if let Some(err) = shader_error {
+                    ui.add_space(4.0);
+                    egui::Frame::new()
+                        .fill(DANGER_RED_FILL)
+                        .stroke(Stroke::new(1.0, DANGER_RED))
+                        .corner_radius(CornerRadius::same(CHIP_RADIUS_U8))
+                        .inner_margin(Margin::same(6))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(err)
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(Color32::from_rgb(255, 178, 178)),
+                            );
+                        });
+                }
+
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if styled_button(ui, "Compile & Apply Live", ButtonRole::Primary).clicked() {
+                        state.postfx.custom_wgsl_enabled = true;
+                        if state.postfx.custom_strength <= 0.01 {
+                            state.postfx.custom_strength = 1.0;
+                        }
+                        state.postfx.preset = PostFxPreset::Custom;
+                        actions.push(CinematicsPanelAction::ApplyCustomWgsl(
+                            state.postfx.custom_wgsl_snippet.clone(),
+                        ));
+                    }
+                    if styled_button(ui, "Reset Shader", ButtonRole::Secondary).clicked() {
+                        state.postfx.custom_wgsl_enabled = false;
+                        state.postfx.custom_strength = 0.0;
+                        state.postfx.custom_wgsl_snippet = DEFAULT_CUSTOM_WGSL_SNIPPET.to_string();
+                        actions.push(CinematicsPanelAction::ResetCustomWgsl);
+                    }
+                });
+            });
+        },
+    );
+
+    ui.add_space(6.0);
+
+    // 4. Multi-Camera Cuts
+    let cut_count_str = state.camera_cuts.cuts.len().to_string();
+    let cuts_badge = (!state.camera_cuts.cuts.is_empty())
+        .then_some((cut_count_str.as_str(), PillTone::Info));
+    collapsible_section(
+        ui,
+        "cinematics_multi_camera_cuts",
+        "Multi-Camera Cuts",
+        cuts_badge,
+        !state.camera_cuts.cuts.is_empty(),
+        |ui| {
+            card_frame().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Sequence camera angles and lenses over time.")
+                            .small()
+                            .color(TEXT_MUTED),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if styled_button(ui, "+ Cut", ButtonRole::Secondary).clicked() {
+                            let next_id = state
+                                .camera_cuts
+                                .cuts
+                                .iter()
+                                .map(|c| c.id)
+                                .max()
+                                .unwrap_or(0)
+                                + 1;
+                            let start = state
+                                .camera_cuts
+                                .cuts
+                                .last()
+                                .map(|c| c.end_time)
+                                .unwrap_or(0.0);
+                            let palette: [[u8; 3]; 5] = [
+                                [74, 134, 232],
+                                [82, 168, 98],
+                                [214, 158, 66],
+                                [196, 102, 68],
+                                [156, 86, 188],
+                            ];
+                            state.camera_cuts.add_cut(CameraCutClip {
+                                id: next_id,
+                                camera_name: format!("Camera {next_id}"),
+                                start_time: start,
+                                end_time: start + 3.0,
+                                color_rgb: palette[((next_id - 1) as usize) % palette.len()],
+                                lens: state.lens.preset,
+                            });
+                        }
+                    });
+                });
+
+                if state.camera_cuts.cuts.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "No camera cut strips yet. Click + Cut to sequence multiple lenses.",
+                        )
+                        .color(TEXT_MUTED)
+                        .size(11.0),
+                    );
+                } else {
+                    ui.add_space(4.0);
+                    // Compact Stage-style color bar preview
+                    let avail_w = ui.available_width().max(120.0);
+                    let total_end = state
                         .camera_cuts
                         .cuts
                         .iter()
-                        .map(|c| c.id)
-                        .max()
-                        .unwrap_or(0)
-                        + 1;
-                    let start = state
-                        .camera_cuts
-                        .cuts
-                        .last()
                         .map(|c| c.end_time)
-                        .unwrap_or(0.0);
-                    let palette: [[u8; 3]; 5] = [
-                        [74, 134, 232],
-                        [82, 168, 98],
-                        [214, 158, 66],
-                        [196, 102, 68],
-                        [156, 86, 188],
-                    ];
-                    state.camera_cuts.add_cut(CameraCutClip {
-                        id: next_id,
-                        camera_name: format!("Camera {next_id}"),
-                        start_time: start,
-                        end_time: start + 3.0,
-                        color_rgb: palette[((next_id - 1) as usize) % palette.len()],
-                        lens: state.lens.preset,
-                    });
+                        .fold(1.0_f64, f64::max);
+                    let (strip_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(avail_w, 18.0), Sense::hover());
+                    let painter = ui.painter();
+                    painter.rect_filled(strip_rect, 3.0, BG_VOID);
+                    for clip in &state.camera_cuts.cuts {
+                        let x0 = strip_rect.left()
+                            + ((clip.start_time / total_end).clamp(0.0, 1.0) as f32)
+                                * strip_rect.width();
+                        let x1 = strip_rect.left()
+                            + ((clip.end_time / total_end).clamp(0.0, 1.0) as f32)
+                                * strip_rect.width();
+                        if x1 > x0 + 1.0 {
+                            let r = Rect::from_min_max(
+                                Pos2::new(x0, strip_rect.top() + 1.0),
+                                Pos2::new(x1 - 1.0, strip_rect.bottom() - 1.0),
+                            );
+                            let col = Color32::from_rgb(
+                                clip.color_rgb[0],
+                                clip.color_rgb[1],
+                                clip.color_rgb[2],
+                            );
+                            painter.rect_filled(r, 2.0, col);
+                            if r.width() > 38.0 {
+                                painter.text(
+                                    r.left_center() + Vec2::new(4.0, 0.0),
+                                    Align2::LEFT_CENTER,
+                                    &clip.camera_name,
+                                    FontId::proportional(9.5),
+                                    Color32::WHITE,
+                                );
+                            }
+                        }
+                    }
+
+                    ui.add_space(4.0);
+                    let mut del_cut = None;
+                    for (idx, clip) in state.camera_cuts.cuts.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut clip.camera_name)
+                                    .desired_width(82.0),
+                            );
+                            ui.add(
+                                egui::DragValue::new(&mut clip.start_time)
+                                    .speed(0.1)
+                                    .range(0.0..=600.0)
+                                    .suffix("s"),
+                            );
+                            ui.label("-");
+                            ui.add(
+                                egui::DragValue::new(&mut clip.end_time)
+                                    .speed(0.1)
+                                    .range(0.0..=600.0)
+                                    .suffix("s"),
+                            );
+                            if clip.end_time < clip.start_time + 0.1 {
+                                clip.end_time = clip.start_time + 0.1;
+                            }
+                            if icon_button(
+                                ui,
+                                20.0,
+                                false,
+                                true,
+                                "Remove camera cut",
+                                paint_close_x,
+                            )
+                            .clicked()
+                            {
+                                del_cut = Some(idx);
+                            }
+                        });
+                    }
+                    if let Some(idx) = del_cut {
+                        state.camera_cuts.cuts.remove(idx);
+                    }
                 }
             });
-        });
-
-        if state.camera_cuts.cuts.is_empty() {
-            ui.label(
-                RichText::new("No camera cut strips yet. Click + Cut to sequence multiple lenses.")
-                    .color(TEXT_MUTED)
-                    .size(11.0),
-            );
-        } else {
-            // Compact Cinema 4D Stage-style color bar preview
-            let avail_w = ui.available_width().max(120.0);
-            let total_end = state
-                .camera_cuts
-                .cuts
-                .iter()
-                .map(|c| c.end_time)
-                .fold(1.0_f64, f64::max);
-            let (strip_rect, _) =
-                ui.allocate_exact_size(Vec2::new(avail_w, 18.0), Sense::hover());
-            let painter = ui.painter();
-            painter.rect_filled(strip_rect, 3.0, BG_WELL);
-            for clip in &state.camera_cuts.cuts {
-                let x0 = strip_rect.left()
-                    + ((clip.start_time / total_end).clamp(0.0, 1.0) as f32) * strip_rect.width();
-                let x1 = strip_rect.left()
-                    + ((clip.end_time / total_end).clamp(0.0, 1.0) as f32) * strip_rect.width();
-                if x1 > x0 + 1.0 {
-                    let r = Rect::from_min_max(
-                        Pos2::new(x0, strip_rect.top() + 1.0),
-                        Pos2::new(x1 - 1.0, strip_rect.bottom() - 1.0),
-                    );
-                    let col = Color32::from_rgb(
-                        clip.color_rgb[0],
-                        clip.color_rgb[1],
-                        clip.color_rgb[2],
-                    );
-                    painter.rect_filled(r, 2.0, col);
-                    if r.width() > 38.0 {
-                        painter.text(
-                            r.left_center() + Vec2::new(4.0, 0.0),
-                            Align2::LEFT_CENTER,
-                            &clip.camera_name,
-                            FontId::proportional(9.5),
-                            Color32::WHITE,
-                        );
-                    }
-                }
-            }
-
-            ui.add_space(4.0);
-            let mut del_cut = None;
-            for (idx, clip) in state.camera_cuts.cuts.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut clip.camera_name).desired_width(86.0),
-                    );
-                    ui.add(
-                        egui::DragValue::new(&mut clip.start_time)
-                            .speed(0.1)
-                            .range(0.0..=600.0)
-                            .suffix("s"),
-                    );
-                    ui.label("-");
-                    ui.add(
-                        egui::DragValue::new(&mut clip.end_time)
-                            .speed(0.1)
-                            .range(0.0..=600.0)
-                            .suffix("s"),
-                    );
-                    if clip.end_time < clip.start_time + 0.1 {
-                        clip.end_time = clip.start_time + 0.1;
-                    }
-                    if ui
-                        .small_button(RichText::new("x").color(DANGER_RED))
-                        .clicked()
-                    {
-                        del_cut = Some(idx);
-                    }
-                });
-            }
-            if let Some(idx) = del_cut {
-                state.camera_cuts.cuts.remove(idx);
-            }
-        }
-    });
+        },
+    );
 }
 
 // ---------------------------------------------------------------------------
 // Tab 4: Actor FX (Per-Actor Opacity, Tint, Glitch Jitter, Emissive, Scale)
 // ---------------------------------------------------------------------------
 
-fn draw_actor_fx_tab(
-    ui: &mut egui::Ui,
-    state: &mut CinematicsState,
-    actor_names: &[String],
-) {
+fn draw_actor_fx_tab(ui: &mut egui::Ui, state: &mut CinematicsState, actor_names: &[String]) {
     // Merge scene actors and existing actor_fx keys in deterministic order
     let mut candidates: Vec<String> = actor_names.to_vec();
     for key in state.actor_fx.keys() {
@@ -1336,26 +1812,26 @@ fn draw_actor_fx_tab(
         selected_actor = first.clone();
     }
 
-    section_card().show(ui, |ui| {
+    card_frame().show(ui, |ui| {
         section_header(ui, "PER-ACTOR VISUAL FX");
 
         if candidates.is_empty() {
-            ui.label(
-                RichText::new("No actors in the current sequence.")
-                    .color(TEXT_MUTED)
-                    .size(11.5),
-            );
-            if ui.button("+ Add 'Hero' Override").clicked() {
+            if empty_state_card(
+                ui,
+                "No Scene Actors",
+                "Add an animated actor to the sequence or create a manual FX override.",
+                Some("+ Add 'Hero' Override"),
+            ) {
                 state
                     .actor_fx
                     .insert("Hero".to_string(), ActorVisualFx::default());
                 selected_actor = "Hero".to_string();
             }
         } else {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Actor").color(TEXT_SECONDARY).size(11.5));
+            property_row(ui, "Actor", None, |ui, control_w| {
                 egui::ComboBox::from_id_salt("cinematics_actor_fx_combo")
                     .selected_text(&selected_actor)
+                    .width((control_w - 4.0).max(80.0))
                     .show_ui(ui, |ui| {
                         for name in &candidates {
                             ui.selectable_value(&mut selected_actor, name.clone(), name.as_str());
@@ -1371,47 +1847,31 @@ fn draw_actor_fx_tab(
                 .unwrap_or_default();
             let mut changed = false;
 
-            changed |= ui
-                .add(
-                    egui::Slider::new(&mut fx.opacity, 0.0..=1.0)
-                        .text("Opacity")
-                        .max_decimals(2),
-                )
-                .changed();
+            changed |= property_slider(ui, "Opacity", &mut fx.opacity, 0.0..=1.0, "", None).changed();
 
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Tint RGB").color(TEXT_SECONDARY).size(11.5));
+            property_row(ui, "Tint RGB", None, |ui, _| {
                 changed |=
                     egui::color_picker::color_edit_button_rgb(ui, &mut fx.tint_rgb).changed();
             });
 
-            changed |= ui
-                .add(
-                    egui::Slider::new(&mut fx.glitch_jitter, 0.0..=1.0)
-                        .text("Glitch Jitter")
-                        .max_decimals(2),
-                )
-                .changed();
+            changed |=
+                property_slider(ui, "Glitch Jitter", &mut fx.glitch_jitter, 0.0..=1.0, "", None)
+                    .changed();
 
-            changed |= ui
-                .add(
-                    egui::Slider::new(&mut fx.emissive_boost, 0.0..=3.0)
-                        .text("Emissive Boost")
-                        .max_decimals(2),
-                )
-                .changed();
+            changed |= property_slider(
+                ui,
+                "Emissive Boost",
+                &mut fx.emissive_boost,
+                0.0..=3.0,
+                "",
+                None,
+            )
+            .changed();
 
-            changed |= ui
-                .add(
-                    egui::Slider::new(&mut fx.scale, 0.1..=4.0)
-                        .text("Scale")
-                        .suffix("x")
-                        .max_decimals(2),
-                )
-                .changed();
+            changed |= property_slider(ui, "Scale", &mut fx.scale, 0.1..=4.0, "x", None).changed();
 
             ui.add_space(4.0);
-            if ui.small_button("Reset Actor FX").clicked() {
+            if styled_button(ui, "Reset Actor FX", ButtonRole::Secondary).clicked() {
                 state.actor_fx.remove(&selected_actor);
                 changed = false;
             }

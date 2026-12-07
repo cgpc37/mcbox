@@ -1,8 +1,8 @@
 //! Real-time, zero-asset, pure-Rust procedural stereo audio engine for MC Rust Studio.
 //!
-//! Synthesizes tactile Editor/UI/Narrative sounds, Minecraft Surfer arcade SFX, classic
-//! DOOMCRAFT: Deep Dark FPS SFX, and three original MIT procedural music beds with zero
-//! external asset dependencies and zero `unsafe` code.
+//! Synthesizes tactile Editor/UI/Narrative sounds, cozy fishing & physics SFX, Minecraft Surfer
+//! arcade SFX, classic DOOMCRAFT: Deep Dark FPS SFX, and four original MIT procedural music beds
+//! with zero external asset dependencies and zero `unsafe` code.
 //!
 //! # Real-Time Audio Safety & Multi-Channel Support
 //! - Audio playback commands flow from the UI/gameplay thread into the `cpal` callback over
@@ -70,11 +70,22 @@ pub enum StudioSfx {
     DoomPlayerHurt,
     DoomPlayerDie,
     DoomVictory,
+
+    // Cozy Fishing, Typewriter & Physics
+    TypewriterTick,
+    FishCast,
+    WaterSplash,
+    FishBite,
+    ReelClick,
+    CatchFanfare,
+    FishEscaped,
+    RowOar,
+    PhysicsThud,
 }
 
 impl StudioSfx {
     /// Total number of sound effect variants.
-    pub const COUNT: usize = 28;
+    pub const COUNT: usize = 37;
 
     /// Complete ordered list of every [`StudioSfx`] variant.
     pub const ALL: [StudioSfx; Self::COUNT] = [
@@ -106,6 +117,15 @@ impl StudioSfx {
         Self::DoomPlayerHurt,
         Self::DoomPlayerDie,
         Self::DoomVictory,
+        Self::TypewriterTick,
+        Self::FishCast,
+        Self::WaterSplash,
+        Self::FishBite,
+        Self::ReelClick,
+        Self::CatchFanfare,
+        Self::FishEscaped,
+        Self::RowOar,
+        Self::PhysicsThud,
     ];
 
     #[inline]
@@ -139,6 +159,15 @@ impl StudioSfx {
             Self::DoomPlayerHurt => 25,
             Self::DoomPlayerDie => 26,
             Self::DoomVictory => 27,
+            Self::TypewriterTick => 28,
+            Self::FishCast => 29,
+            Self::WaterSplash => 30,
+            Self::FishBite => 31,
+            Self::ReelClick => 32,
+            Self::CatchFanfare => 33,
+            Self::FishEscaped => 34,
+            Self::RowOar => 35,
+            Self::PhysicsThud => 36,
         }
     }
 
@@ -154,7 +183,10 @@ impl StudioSfx {
             | Self::BustedAlarm
             | Self::DoomPickup
             | Self::DoomPlayerDie
-            | Self::DoomVictory => 0.0,
+            | Self::DoomVictory
+            | Self::FishBite
+            | Self::CatchFanfare
+            | Self::FishEscaped => 0.0,
             Self::UiClick | Self::DialogueBlip => 0.015,
             Self::BlockPlace
             | Self::BlockBreak
@@ -170,8 +202,13 @@ impl StudioSfx {
             | Self::DoomSkeletonDie
             | Self::DoomCreeperHiss
             | Self::DoomCreeperExplode
-            | Self::DoomPlayerHurt => 0.03,
-            Self::WardenRoar | Self::DoomBfg | Self::DoomWardenRoar => 0.02,
+            | Self::DoomPlayerHurt
+            | Self::FishCast
+            | Self::WaterSplash
+            | Self::ReelClick
+            | Self::RowOar
+            | Self::PhysicsThud => 0.03,
+            Self::WardenRoar | Self::DoomBfg | Self::DoomWardenRoar | Self::TypewriterTick => 0.02,
         }
     }
 }
@@ -187,9 +224,23 @@ pub enum MusicMode {
     DoomMetal,
     /// Calm warm atmospheric fifths/ninths pad shimmer.
     NarrativeAmbient,
+    /// Warm peaceful riverside acoustic/kalimba pentatonic arpeggio + soft flowing-water breeze bed.
+    RiverFishing,
 }
 
 impl MusicMode {
+    /// Total number of background music mode variants (including [`MusicMode::Off`]).
+    pub const COUNT: usize = 5;
+
+    /// Complete ordered list of every [`MusicMode`] variant.
+    pub const ALL: [MusicMode; Self::COUNT] = [
+        Self::Off,
+        Self::SurferArcade,
+        Self::DoomMetal,
+        Self::NarrativeAmbient,
+        Self::RiverFishing,
+    ];
+
     #[inline]
     const fn to_u8(self) -> u8 {
         match self {
@@ -197,6 +248,7 @@ impl MusicMode {
             Self::SurferArcade => 1,
             Self::DoomMetal => 2,
             Self::NarrativeAmbient => 3,
+            Self::RiverFishing => 4,
         }
     }
 
@@ -206,6 +258,7 @@ impl MusicMode {
             1 => Self::SurferArcade,
             2 => Self::DoomMetal,
             3 => Self::NarrativeAmbient,
+            4 => Self::RiverFishing,
             _ => Self::Off,
         }
     }
@@ -1091,7 +1144,7 @@ fn polish_clip_edges(buf: &mut [[f32; 2]], sample_rate: f32) {
 }
 
 // ============================================================================
-// Procedural Stereo SFX Synthesizer (All 28 StudioSfx Variants)
+// Procedural Stereo SFX Synthesizer (All 37 StudioSfx Variants)
 // ============================================================================
 
 fn synthesize_sfx_stereo(sfx: StudioSfx, sample_rate: u32) -> Vec<[f32; 2]> {
@@ -1130,6 +1183,17 @@ fn synthesize_sfx_stereo(sfx: StudioSfx, sample_rate: u32) -> Vec<[f32; 2]> {
         StudioSfx::DoomPlayerHurt => synth_doom_player_hurt(sr),
         StudioSfx::DoomPlayerDie => synth_doom_player_die(sr),
         StudioSfx::DoomVictory => synth_doom_victory(sr),
+
+        // Cozy Fishing, Typewriter & Physics
+        StudioSfx::TypewriterTick => synth_typewriter_tick(sr),
+        StudioSfx::FishCast => synth_fish_cast(sr),
+        StudioSfx::WaterSplash => synth_water_splash(sr),
+        StudioSfx::FishBite => synth_fish_bite(sr),
+        StudioSfx::ReelClick => synth_reel_click(sr),
+        StudioSfx::CatchFanfare => synth_catch_fanfare(sr),
+        StudioSfx::FishEscaped => synth_fish_escaped(sr),
+        StudioSfx::RowOar => synth_row_oar(sr),
+        StudioSfx::PhysicsThud => synth_physics_thud(sr),
     };
     polish_clip_edges(&mut buf, sr);
     buf
@@ -2143,9 +2207,403 @@ fn synth_doom_victory(sr: f32) -> Vec<[f32; 2]> {
     out
 }
 
+// --- Cozy Fishing, Typewriter & Physics -------------------------------------
+
+fn synth_typewriter_tick(sr: f32) -> Vec<[f32; 2]> {
+    // Ultra-short (~22 ms) warm felt-damped mechanical/pixel dialogue character blip.
+    // Softly low-passed so rapid 34 chars/s typing stays cozy and never harsh.
+    let mut out = alloc_frames(sr, 0.022);
+    let mut rng = XorShift64::new(0x4001);
+    let mut svf = SvfFilter::new();
+    let mut lp = OnePoleLp::new();
+    let mut ph = 0.0_f32;
+
+    for (i, frame) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        let hz = 430.0 + 340.0 * (-t * 220.0).exp();
+        let dt = hz / sr;
+        ph = (ph + dt).fract();
+
+        let body =
+            ((TAU * ph).sin() * 0.72 + tri_wave(ph) * 0.28) * ad_env(t, 0.0014, 0.0068) * 0.44;
+        let (_, click, _) = svf.process(rng.next_bipolar(), 1750.0, 2.0, sr);
+        let keycap = click * ad_env(t, 0.0007, 0.0032) * 0.22;
+        let warm = lp.process(body + keycap, 2150.0, sr) * 0.92;
+        *frame = [warm * 0.99, warm * 1.01];
+    }
+    out
+}
+
+fn synth_fish_cast(sr: f32) -> Vec<[f32; 2]> {
+    // Airy fishing-line whip swoosh (~220 ms) panning smoothly across the water.
+    let mut out = alloc_frames(sr, 0.22);
+    let mut rng = XorShift64::new(0x4002);
+    let mut svf_air = SvfFilter::new();
+    let mut svf_line = SvfFilter::new();
+    let mut rod_ph = 0.0_f32;
+
+    for (i, frame) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        let u = (t / 0.22).clamp(0.0, 1.0);
+        let u_arc = u.powf(0.68);
+        let arc = (std::f32::consts::PI * u_arc).sin();
+
+        let air_hz = 460.0 + 2850.0 * arc;
+        let line_hz = 1750.0 + 2600.0 * (arc * arc);
+        let (_, air, _) = svf_air.process(rng.next_bipolar(), air_hz, 2.2, sr);
+        let (_, line, _) = svf_line.process(rng.next_bipolar(), line_hz, 3.4, sr);
+
+        let rod_hz = 195.0 + 360.0 * arc;
+        rod_ph += TAU * rod_hz / sr;
+        let rod = rod_ph.sin() * 0.20 * arc;
+
+        let tail = (1.0 - u * 0.35).max(0.0);
+        let s = (air * 0.68 + line * 0.34 + rod) * arc * tail * 0.64;
+        let pan = -0.32 + 0.64 * u;
+        *frame = [s * (1.0 - pan), s * (1.0 + pan)];
+    }
+    out
+}
+
+fn synth_water_splash(sr: f32) -> Vec<[f32; 2]> {
+    // Sparkling bubbly water plop + filtered noise splash (~260 ms).
+    let mut out = alloc_frames(sr, 0.26);
+    let mut rng = XorShift64::new(0x4003);
+    let mut svf_l = SvfFilter::new();
+    let mut svf_r = SvfFilter::new();
+    let mut svf_sparkle = SvfFilter::new();
+    let mut plop_ph = 0.0_f32;
+
+    // Secondary sparkling Minnaert micro-bubbles: (onset, base_hz, rise_hz, amp, pan)
+    const BUBBLES: [(f32, f32, f32, f32, f32); 3] = [
+        (0.040, 520.0, 640.0, 0.34, -0.32),
+        (0.086, 710.0, 760.0, 0.28, 0.36),
+        (0.136, 590.0, 680.0, 0.22, -0.24),
+    ];
+
+    for (i, frame) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        let u = (t / 0.26).clamp(0.0, 1.0);
+
+        // Primary rising Minnaert water-cavity plop (260 Hz -> 680 Hz)
+        let plop_hz = 260.0 + 420.0 * (1.0 - (-t * 34.0).exp());
+        plop_ph += TAU * plop_hz / sr;
+        let plop = (plop_ph.sin() * 0.80 + (plop_ph * 2.0).sin() * 0.16 * (-t * 28.0).exp())
+            * ad_env(t, 0.002, 0.046)
+            * 0.56;
+
+        // Stereo filtered splash spray + crisp droplet sparkle
+        let spray_cut = 1950.0 * (-u * 2.4).exp() + 580.0;
+        let (_, spl, _) = svf_l.process(rng.next_bipolar(), spray_cut, 1.4, sr);
+        let (_, spr, _) = svf_r.process(rng.next_bipolar(), spray_cut * 1.08, 1.4, sr);
+        let (_, spk, _) = svf_sparkle.process(rng.next_bipolar(), 3500.0, 2.0, sr);
+
+        let spray_env = ad_env(t, 0.005, 0.075);
+        let sparkle_env = ad_env(t - 0.012, 0.006, 0.055);
+        let mut l = plop + spl * spray_env * 0.52 + spk * sparkle_env * 0.22;
+        let mut r = plop + spr * spray_env * 0.52 + spk * sparkle_env * 0.20;
+
+        // Sparkling stereo bubble cascade (exact integrated rising-chirp phase)
+        for &(onset, base_hz, rise_hz, amp, pan) in &BUBBLES {
+            let dt = t - onset;
+            if dt >= 0.0 {
+                let k = 44.0_f32;
+                let phase =
+                    TAU * ((base_hz + rise_hz) * dt + (rise_hz / k) * ((-k * dt).exp() - 1.0));
+                let b = phase.sin() * ad_env(dt, 0.0015, 0.026) * amp;
+                l += b * (1.0 - pan);
+                r += b * (1.0 + pan);
+            }
+        }
+
+        *frame = [l * 0.82, r * 0.82];
+    }
+    out
+}
+
+fn synth_fish_bite(sr: f32) -> Vec<[f32; 2]> {
+    // Urgent bright wooden-bell + water-gulp "!" alert chime (~200 ms).
+    let mut out = alloc_frames(sr, 0.20);
+    let mut rng = XorShift64::new(0x4004);
+    let mut svf = SvfFilter::new();
+    let mut gulp_ph = 0.0_f32;
+
+    // Alerting ascending perfect-fifth wooden-bell hits: E6 -> B6
+    let bells: [(f32, f32, f32, f32); 2] = [
+        (0.004, midi_to_hz(88.0), 0.052, -0.18),
+        (0.056, midi_to_hz(95.0), 0.068, 0.18),
+    ];
+
+    for (i, frame) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+
+        // Bobber yank / water-gulp transient
+        let gulp_hz = 250.0 + 380.0 * (1.0 - (-t * 42.0).exp()) - 140.0 * (-t * 95.0).exp();
+        gulp_ph += TAU * gulp_hz / sr;
+        let (_, splash, _) = svf.process(rng.next_bipolar(), 1500.0, 1.8, sr);
+        let gulp = (gulp_ph.sin() * 0.52 + splash * 0.28) * ad_env(t, 0.0015, 0.032) * 0.72;
+
+        let mut l = gulp;
+        let mut r = gulp;
+
+        for &(onset, hz, decay, pan) in &bells {
+            let dt = t - onset;
+            if dt >= 0.0 {
+                let env = ad_env(dt, 0.0015, decay);
+                let mallet = (TAU * hz * 3.1 * dt).sin() * ad_env(dt, 0.0006, 0.006) * 0.22;
+                let bell = (TAU * hz * dt).sin() * 0.66
+                    + (TAU * hz * 2.0 * dt).sin() * 0.20 * (-dt * 24.0).exp()
+                    + (TAU * hz * 2.756 * dt).sin() * 0.18 * (-dt * 38.0).exp()
+                    + mallet;
+                let s = bell * env * 0.54;
+                l += s * (1.0 - pan);
+                r += s * (1.0 + pan);
+            }
+        }
+
+        *frame = [l * 0.86, r * 0.86];
+    }
+    out
+}
+
+fn synth_reel_click(sr: f32) -> Vec<[f32; 2]> {
+    // Crisp mechanical fishing-reel ratchet tick (~35 ms).
+    let mut out = alloc_frames(sr, 0.035);
+    let mut rng = XorShift64::new(0x4005);
+    let mut svf = SvfFilter::new();
+    let mut spool_ph = 0.0_f32;
+
+    for (i, frame) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        let (_, pawl, _) = svf.process(rng.next_bipolar(), 3550.0, 3.6, sr);
+        let click = pawl * ad_env(t, 0.0005, 0.0048) * 0.72;
+        let gear = (TAU * 2420.0 * t).sin() * (-t * 220.0).exp() * 0.42
+            + (TAU * 4180.0 * t).sin() * (-t * 320.0).exp() * 0.28;
+
+        let spool_hz = 740.0 * (-t * 140.0).exp() + 420.0;
+        spool_ph += TAU * spool_hz / sr;
+        let housing = spool_ph.sin() * ad_env(t, 0.0008, 0.0085) * 0.38;
+
+        let s = (click + gear + housing) * 0.56;
+        *frame = [s * 0.98, s * 1.02];
+    }
+    out
+}
+
+fn synth_catch_fanfare(sr: f32) -> Vec<[f32; 2]> {
+    // Joyful Stardew-inspired ascending G-major9 marimba/kalimba victory fanfare (~780 ms).
+    let mut out = alloc_frames(sr, 0.78);
+    // (onset, hz, decay, amp, pan)
+    let notes: [(f32, f32, f32, f32, f32); 10] = [
+        // Sunny ascending major-9th arpeggio: G5 -> B5 -> D6 -> F#6 -> A6
+        (0.000, midi_to_hz(79.0), 0.11, 0.42, -0.30),
+        (0.072, midi_to_hz(83.0), 0.11, 0.44, 0.26),
+        (0.144, midi_to_hz(86.0), 0.12, 0.46, -0.22),
+        (0.216, midi_to_hz(90.0), 0.13, 0.48, 0.26),
+        (0.292, midi_to_hz(93.0), 0.16, 0.50, -0.14),
+        // Blooming Gmaj9 victory chord chime: G4 + G5 + B5 + D6 + A6
+        (0.380, midi_to_hz(67.0), 0.24, 0.34, 0.00),
+        (0.380, midi_to_hz(79.0), 0.24, 0.34, -0.24),
+        (0.380, midi_to_hz(83.0), 0.24, 0.30, 0.24),
+        (0.380, midi_to_hz(86.0), 0.25, 0.30, -0.14),
+        (0.380, midi_to_hz(93.0), 0.26, 0.32, 0.14),
+    ];
+
+    for (i, frame) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        let mut l = 0.0_f32;
+        let mut r = 0.0_f32;
+
+        for &(onset, hz, decay, amp, pan) in &notes {
+            let dt = t - onset;
+            if dt >= 0.0 {
+                let env = ad_env(dt, 0.0025, decay);
+                let shimmer = if onset >= 0.35 {
+                    1.0 + 0.05 * (TAU * 11.0 * dt).sin()
+                } else {
+                    1.0
+                };
+                let tine = (TAU * hz * dt).sin() * 0.68
+                    + (TAU * hz * 2.0 * dt).sin() * 0.20 * (-dt * 16.0).exp()
+                    + (TAU * hz * 4.0 * dt).sin() * 0.12 * (-dt * 28.0).exp()
+                    + (TAU * hz * 2.95 * dt).sin() * 0.14 * ad_env(dt, 0.0008, 0.008);
+                let s = tine * env * shimmer * amp;
+                l += s * (1.0 - pan);
+                r += s * (1.0 + pan);
+            }
+        }
+
+        *frame = [l * 0.62, r * 0.62];
+    }
+    out
+}
+
+fn synth_fish_escaped(sr: f32) -> Vec<[f32; 2]> {
+    // Gentle descending sad-plop two-note sigh (~340 ms).
+    let mut out = alloc_frames(sr, 0.34);
+    let mut rng = XorShift64::new(0x4007);
+    let mut svf = SvfFilter::new();
+    let mut lp_l = OnePoleLp::new();
+    let mut lp_r = OnePoleLp::new();
+    let mut n1_ph = 0.0_f32;
+    let mut n2_ph = 0.0_f32;
+    let mut plop_ph = 0.0_f32;
+
+    let d5 = midi_to_hz(74.0);
+    let b4 = midi_to_hz(71.0);
+    let a4 = midi_to_hz(69.0);
+
+    for (i, frame) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        let mut l = 0.0_f32;
+        let mut r = 0.0_f32;
+
+        // Note 1: warm D5 with slight downward droop
+        if t < 0.18 {
+            let hz1 = d5 * (1.0 - 0.03 * (t / 0.14).min(1.0));
+            n1_ph += TAU * hz1 / sr;
+            let tone1 = (n1_ph.sin() * 0.78 + (n1_ph * 2.0).sin() * 0.16 * (-t * 20.0).exp())
+                * ad_env(t, 0.005, 0.068)
+                * 0.44;
+            l += tone1 * 1.16;
+            r += tone1 * 0.84;
+        }
+
+        // Note 2: gentle sigh gliding B4 -> A4
+        let dt2 = t - 0.120;
+        if dt2 >= 0.0 {
+            let u2 = (dt2 / 0.22).clamp(0.0, 1.0);
+            let hz2 = b4 + (a4 - b4) * (1.0 - (-u2 * 3.8).exp());
+            n2_ph += TAU * hz2 / sr;
+            let tone2 = (n2_ph.sin() * 0.80 + (n2_ph * 2.0).sin() * 0.14 * (-dt2 * 16.0).exp())
+                * ad_env(dt2, 0.007, 0.110)
+                * 0.48;
+            l += tone2 * 0.84;
+            r += tone2 * 1.16;
+        }
+
+        // Soft descending water-slip plop
+        let tp = t - 0.010;
+        if tp >= 0.0 {
+            let plop_hz = 155.0 + 235.0 * (-tp * 26.0).exp();
+            plop_ph += TAU * plop_hz / sr;
+            let (_, hush, _) = svf.process(rng.next_bipolar(), 880.0, 1.5, sr);
+            let plop = (plop_ph.sin() * 0.42 + hush * 0.24) * ad_env(tp, 0.004, 0.044) * 0.65;
+            l += plop;
+            r += plop;
+        }
+
+        let warm_l = lp_l.process(l, 2400.0, sr) * 0.85;
+        let warm_r = lp_r.process(r, 2400.0, sr) * 0.85;
+        *frame = [warm_l, warm_r];
+    }
+    out
+}
+
+fn synth_row_oar(sr: f32) -> Vec<[f32; 2]> {
+    // Soft warm wooden oar dip & water swirl (~280 ms).
+    let mut out = alloc_frames(sr, 0.28);
+    let mut rng = XorShift64::new(0x4008);
+    let mut svf_l = SvfFilter::new();
+    let mut svf_r = SvfFilter::new();
+    let mut wood_ph = 0.0_f32;
+    let mut eddy_ph = 0.0_f32;
+
+    for (i, frame) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+
+        // Warm hollow wooden oar dip knock
+        let wood_hz = 112.0 + 78.0 * (-t * 42.0).exp();
+        wood_ph += TAU * wood_hz / sr;
+        let wood = (wood_ph.sin() * 0.65 + (wood_ph * 2.15).sin() * 0.22 * (-t * 55.0).exp())
+            * ad_env(t, 0.005, 0.036)
+            * 0.52;
+
+        // Lush low-passed water swirl pulling smoothly past the boat
+        let u = ((t - 0.012) / 0.268).clamp(0.0, 1.0);
+        let pull = (std::f32::consts::PI * u).sin().powf(1.25);
+        let swirl_hz = 290.0 + 680.0 * pull;
+        let (lpl, bpl, _) = svf_l.process(rng.next_bipolar(), swirl_hz, 1.5, sr);
+        let (lpr, bpr, _) = svf_r.process(rng.next_bipolar(), swirl_hz * 1.07, 1.5, sr);
+        let pan = 0.24 - 0.48 * u;
+        let water_l = (lpl * 0.42 + bpl * 0.58) * pull * (1.0 - pan) * 0.62;
+        let water_r = (lpr * 0.42 + bpr * 0.58) * pull * (1.0 + pan) * 0.62;
+
+        // Subtle low water-displacement bubble eddy
+        let te = t - 0.055;
+        let eddy = if te >= 0.0 {
+            let eddy_hz = 195.0 + 135.0 * (1.0 - (-te * 22.0).exp());
+            eddy_ph += TAU * eddy_hz / sr;
+            eddy_ph.sin() * ad_env(te, 0.008, 0.055) * 0.20
+        } else {
+            0.0
+        };
+
+        *frame = [
+            (wood + water_l + eddy) * 1.08,
+            (wood + water_r + eddy) * 1.08,
+        ];
+    }
+    out
+}
+
+fn synth_physics_thud(sr: f32) -> Vec<[f32; 2]> {
+    // Realistic dull wooden/stone rigid-body collision thud (~110 ms).
+    let mut out = alloc_frames(sr, 0.11);
+    let mut rng = XorShift64::new(0x4009);
+    let mut svf = SvfFilter::new();
+    let mut lp = OnePoleLp::new();
+    let mut thud_ph = 0.0_f32;
+
+    for (i, frame) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        let thud_hz = 52.0 + 118.0 * (-t * 48.0).exp();
+        thud_ph += TAU * thud_hz / sr;
+        let thump = (thud_ph.sin() * 1.35).tanh() * ad_env(t, 0.0015, 0.032) * 0.78;
+
+        // Solid wood/stone body modes
+        let body_modes = (TAU * 238.0 * t).sin() * ad_env(t, 0.001, 0.017) * 0.34
+            + (TAU * 388.0 * t).sin() * ad_env(t, 0.001, 0.011) * 0.22;
+
+        // Dull contact scuff
+        let (n_lp, n_bp, _) = svf.process(rng.next_bipolar(), 760.0, 1.1, sr);
+        let contact = (n_lp * 0.45 + n_bp * 0.55) * ad_env(t, 0.0008, 0.013) * 0.48;
+
+        let dull = lp.process(thump + body_modes + contact, 1450.0, sr) * 0.78;
+        *frame = [dull * 0.99, dull * 1.01];
+    }
+    out
+}
+
 // ============================================================================
-// Real-Time Procedural Music Sequencer (SurferArcade, DoomMetal, Narrative)
+// Real-Time Procedural Music Sequencer (Surfer, Doom, Narrative, RiverFishing)
 // ============================================================================
+
+/// Fixed-size plucked acoustic/kalimba voice for [`MusicMode::RiverFishing`].
+#[derive(Clone, Copy, Debug)]
+struct RiverPluckVoice {
+    phase: f32,
+    hz: f32,
+    env: f32,
+    overtone_env: f32,
+    decay: f32,
+    pan: f32,
+    is_bass: bool,
+}
+
+impl RiverPluckVoice {
+    const fn silent() -> Self {
+        Self {
+            phase: 0.0,
+            hz: 220.0,
+            env: 0.0,
+            overtone_env: 0.0,
+            decay: 0.55,
+            pan: 0.0,
+            is_bass: false,
+        }
+    }
+}
 
 struct MusicSequencer {
     sample_rate: f32,
@@ -2192,6 +2650,17 @@ struct MusicSequencer {
     shimmer_hz: f32,
     shimmer_env: f32,
     shimmer_pan: f32,
+
+    // RiverFishing acoustic/kalimba + flowing-water breeze state
+    river_time: f32,
+    river_voices: [RiverPluckVoice; 4],
+    river_voice_cursor: usize,
+    river_water_l: SvfFilter,
+    river_water_r: SvfFilter,
+    river_breeze_l: OnePoleLp,
+    river_breeze_r: OnePoleLp,
+    river_tone_lp_l: OnePoleLp,
+    river_tone_lp_r: OnePoleLp,
 
     rng: XorShift64,
 }
@@ -2241,6 +2710,15 @@ impl MusicSequencer {
             shimmer_hz: midi_to_hz(81.0),
             shimmer_env: 0.0,
             shimmer_pan: 0.0,
+            river_time: 0.0,
+            river_voices: [RiverPluckVoice::silent(); 4],
+            river_voice_cursor: 0,
+            river_water_l: SvfFilter::new(),
+            river_water_r: SvfFilter::new(),
+            river_breeze_l: OnePoleLp::new(),
+            river_breeze_r: OnePoleLp::new(),
+            river_tone_lp_l: OnePoleLp::new(),
+            river_tone_lp_r: OnePoleLp::new(),
             rng: XorShift64::new(0xA11C_E501_B00B_1E55),
         }
     }
@@ -2262,6 +2740,12 @@ impl MusicSequencer {
         self.snare_env = 0.0;
         self.hat_env = 0.0;
         self.shimmer_env = 0.0;
+        self.river_time = 0.0;
+        self.river_voice_cursor = 0;
+        for v in &mut self.river_voices {
+            v.env = 0.0;
+            v.overtone_env = 0.0;
+        }
         if mode != MusicMode::Off {
             self.trigger_current_step();
         }
@@ -2290,6 +2774,7 @@ impl MusicSequencer {
             MusicMode::SurferArcade => self.render_surfer_arcade_frame(),
             MusicMode::DoomMetal => self.render_doom_metal_frame(),
             MusicMode::NarrativeAmbient => self.render_narrative_ambient_frame(),
+            MusicMode::RiverFishing => self.render_river_fishing_frame(),
         };
 
         (l * self.crossfade_gain, r * self.crossfade_gain)
@@ -2301,6 +2786,7 @@ impl MusicSequencer {
             MusicMode::SurferArcade => self.trigger_surfer_step(self.step_index),
             MusicMode::DoomMetal => self.trigger_doom_step(self.step_index),
             MusicMode::NarrativeAmbient => {}
+            MusicMode::RiverFishing => self.trigger_river_step(self.step_index),
         }
     }
 
@@ -2536,6 +3022,133 @@ impl MusicSequencer {
         (warm_l * 0.22, warm_r * 0.22)
     }
 
+    // --- RiverFishing (riverside acoustic/kalimba + flowing-water bed) ------
+
+    fn trigger_river_step(&mut self, step: usize) {
+        // 32-step peaceful G-major riverside progression (Gmaj -> Em7 -> Cadd9 -> D6/9)
+        const BASS_MIDI: [u8; 32] = [
+            55, 0, 0, 0, 62, 0, 0, 0, // G3 -> D4
+            52, 0, 0, 0, 59, 0, 0, 0, // E3 -> B3
+            48, 0, 0, 0, 55, 0, 0, 0, // C3 -> G3
+            50, 0, 0, 0, 57, 0, 0, 0, // D3 -> A3
+        ];
+        // Cozy G-major pentatonic kalimba arpeggio (0 = breathing rest)
+        const KALIMBA_MIDI: [u8; 32] = [
+            67, 71, 74, 0, 76, 74, 71, 0, // G4 B4 D5 . E5 D5 B4 .
+            64, 67, 71, 0, 74, 71, 69, 0, // E4 G4 B4 . D5 B4 A4 .
+            64, 67, 74, 0, 76, 74, 71, 0, // E4 G4 D5 . E5 D5 B4 .
+            69, 74, 76, 0, 79, 76, 74, 71, // A4 D5 E5 . G5 E5 D5 B4
+        ];
+        const PANS: [f32; 4] = [-0.34, 0.14, 0.34, -0.16];
+
+        let idx = step % 32;
+        if BASS_MIDI[idx] != 0 {
+            self.river_voices[0] = RiverPluckVoice {
+                phase: 0.0,
+                hz: midi_to_hz(BASS_MIDI[idx] as f32),
+                env: 0.85,
+                overtone_env: 1.0,
+                decay: 0.95,
+                pan: if idx.is_multiple_of(8) { -0.10 } else { 0.10 },
+                is_bass: true,
+            };
+        }
+
+        if KALIMBA_MIDI[idx] != 0 {
+            let slot = 1 + self.river_voice_cursor;
+            self.river_voice_cursor = (self.river_voice_cursor + 1) % 3;
+            self.river_voices[slot] = RiverPluckVoice {
+                phase: 0.0,
+                hz: midi_to_hz(KALIMBA_MIDI[idx] as f32),
+                env: if idx.is_multiple_of(4) { 0.92 } else { 0.74 },
+                overtone_env: 1.0,
+                decay: 0.56,
+                pan: PANS[idx % PANS.len()],
+                is_bass: false,
+            };
+        }
+    }
+
+    fn render_river_fishing_frame(&mut self) -> (f32, f32) {
+        let dt = 1.0 / self.sample_rate;
+        self.river_time += dt;
+
+        // Relaxed ~84 BPM eighth-note riverside fingerpicking groove
+        let step_sec = 60.0 / 84.0 / 2.0;
+        self.step_timer += dt;
+        if self.step_timer >= step_sec {
+            self.step_timer -= step_sec;
+            self.step_index = (self.step_index + 1) % 32;
+            self.trigger_river_step(self.step_index);
+        }
+
+        let mut pluck_l = 0.0_f32;
+        let mut pluck_r = 0.0_f32;
+        for voice in &mut self.river_voices {
+            if voice.env <= 1.0e-5 {
+                continue;
+            }
+            voice.phase = (voice.phase + voice.hz * dt).fract();
+            let s = if voice.is_bass {
+                let body = (TAU * voice.phase).sin() * 0.68
+                    + tri_wave(voice.phase) * 0.22
+                    + (TAU * voice.phase * 2.0).sin() * 0.16 * voice.overtone_env
+                    + (TAU * voice.phase * 3.0).sin() * 0.05 * voice.overtone_env;
+                body * voice.env * 0.44
+            } else {
+                let ot = voice.overtone_env;
+                let tine = (TAU * voice.phase).sin() * 0.72
+                    + (TAU * voice.phase * 2.0).sin() * 0.18 * ot
+                    + (TAU * voice.phase * 2.92).sin() * 0.09 * ot * ot;
+                tine * voice.env * 0.38
+            };
+            pluck_l += s * (1.0 - voice.pan);
+            pluck_r += s * (1.0 + voice.pan);
+
+            voice.env *= (-dt / voice.decay).exp();
+            voice.overtone_env *= (-dt / 0.095).exp();
+        }
+
+        let warm_l = self
+            .river_tone_lp_l
+            .process(pluck_l, 2950.0, self.sample_rate);
+        let warm_r = self
+            .river_tone_lp_r
+            .process(pluck_r, 2950.0, self.sample_rate);
+
+        // Gentle soft flowing-water & riverside breeze bed
+        let lfo_l = (TAU * 0.17 * self.river_time).sin();
+        let lfo_r = (TAU * 0.23 * self.river_time + 1.4).sin();
+        let (w_lpl, w_bpl, _) = self.river_water_l.process(
+            self.rng.next_bipolar(),
+            460.0 + 150.0 * lfo_l,
+            1.15,
+            self.sample_rate,
+        );
+        let (w_lpr, w_bpr, _) = self.river_water_r.process(
+            self.rng.next_bipolar(),
+            510.0 + 165.0 * lfo_r,
+            1.15,
+            self.sample_rate,
+        );
+        let breeze_l = self.river_breeze_l.process(
+            w_lpl * 0.45 + w_bpl * 0.55,
+            1150.0 + 260.0 * lfo_r,
+            self.sample_rate,
+        );
+        let breeze_r = self.river_breeze_r.process(
+            w_lpr * 0.45 + w_bpr * 0.55,
+            1220.0 + 260.0 * lfo_l,
+            self.sample_rate,
+        );
+        let bed_swell = 0.85 + 0.15 * (TAU * 0.09 * self.river_time).sin();
+        let water_l = breeze_l * 0.22 * bed_swell;
+        let water_r = breeze_r * 0.22 * bed_swell;
+
+        // Subtle ~18% mix so water splashes, fish bites, and catch fanfare sparkle clearly!
+        ((warm_l + water_l) * 0.18, (warm_r + water_r) * 0.18)
+    }
+
     // --- Shared Real-Time Drum Synth ----------------------------------------
 
     #[inline]
@@ -2732,16 +3345,30 @@ mod tests {
         let sr = 48_000_u32;
         let bank = Arc::new(SfxBank::generate(sr));
 
+        assert_eq!(MusicMode::ALL.len(), MusicMode::COUNT);
+        for mode in MusicMode::ALL {
+            assert_eq!(MusicMode::from_u8(mode.to_u8()), mode);
+        }
+
         for mode in [
             MusicMode::SurferArcade,
             MusicMode::DoomMetal,
             MusicMode::NarrativeAmbient,
+            MusicMode::RiverFishing,
         ] {
             let mut mixer = AudioMixerState::new(sr, Arc::clone(&bank));
             mixer.set_music(mode);
-            let mut buf = vec![0.0_f32; 48_000 * 2]; // 1 full second stereo
+            let seconds = if mode == MusicMode::RiverFishing {
+                12
+            } else {
+                1
+            };
+            let mut buf = vec![0.0_f32; sr as usize * seconds * 2];
             mixer.mix_interleaved(&mut buf, 2);
             let peak = buf.iter().fold(0.0_f32, |acc, &x| acc.max(x.abs()));
+            let rms = (buf.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>()
+                / buf.len() as f64)
+                .sqrt();
             assert!(
                 buf.iter()
                     .all(|&x| x.is_finite() && (-1.0..=1.0).contains(&x)),
@@ -2751,6 +3378,13 @@ mod tests {
                 peak > 0.02 && peak < 0.85,
                 "{mode:?} music level out of expected subtle range: peak={peak}"
             );
+            assert!(rms > 0.005, "{mode:?} RMS unexpectedly silent: rms={rms}");
+            if mode == MusicMode::RiverFishing {
+                assert!(
+                    peak < 0.30,
+                    "RiverFishing bed should remain subtle (~18% mix) so SFX sparkle: peak={peak}"
+                );
+            }
         }
 
         let mut silent_mixer = AudioMixerState::new(sr, bank);
@@ -2758,6 +3392,73 @@ mod tests {
         let mut buf = vec![1.0_f32; 1024 * 2];
         silent_mixer.mix_interleaved(&mut buf, 2);
         assert!(buf.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn cozy_fishing_typewriter_and_physics_sfx_have_expected_durations_and_character() {
+        let sr = 48_000_u32;
+        assert_eq!(StudioSfx::COUNT, 37);
+        for (expected_idx, sfx) in StudioSfx::ALL.iter().enumerate() {
+            assert_eq!(sfx.index(), expected_idx);
+        }
+
+        let expected_ms: [(StudioSfx, f32); 9] = [
+            (StudioSfx::TypewriterTick, 22.0),
+            (StudioSfx::FishCast, 220.0),
+            (StudioSfx::WaterSplash, 260.0),
+            (StudioSfx::FishBite, 200.0),
+            (StudioSfx::ReelClick, 35.0),
+            (StudioSfx::CatchFanfare, 780.0),
+            (StudioSfx::FishEscaped, 340.0),
+            (StudioSfx::RowOar, 280.0),
+            (StudioSfx::PhysicsThud, 110.0),
+        ];
+
+        for (sfx, target_ms) in expected_ms {
+            let samples = render_sfx_preview(sfx, sr);
+            let actual_ms = samples.len() as f32 * 1000.0 / sr as f32;
+            assert!(
+                (actual_ms - target_ms).abs() < 4.0,
+                "{sfx:?} duration {actual_ms:.1} ms deviates from target {target_ms:.1} ms"
+            );
+        }
+
+        // TypewriterTick must stay cozy/gentle rather than harsh/clipping at rapid 34 chars/s.
+        let tick = render_sfx_preview(StudioSfx::TypewriterTick, sr);
+        let tick_peak = tick.iter().fold(0.0_f32, |acc, &x| acc.max(x.abs()));
+        assert!(
+            (0.10..=0.60).contains(&tick_peak),
+            "TypewriterTick peak should be warm & gentle, got {tick_peak}"
+        );
+
+        // CatchFanfare should carry energy across ascending arpeggio and blooming final chord.
+        let fanfare = render_sfx_preview(StudioSfx::CatchFanfare, sr);
+        let peak_in = |buf: &[f32], start_s: f32, end_s: f32| -> f32 {
+            let a = (start_s * sr as f32) as usize;
+            let b = ((end_s * sr as f32) as usize).min(buf.len());
+            buf[a..b].iter().fold(0.0_f32, |acc, &x| acc.max(x.abs()))
+        };
+        assert!(peak_in(&fanfare, 0.00, 0.14) > 0.15);
+        assert!(peak_in(&fanfare, 0.21, 0.36) > 0.15);
+        assert!(peak_in(&fanfare, 0.38, 0.68) > 0.20);
+
+        // FishEscaped should have both notes of its descending two-note sigh.
+        let escaped = render_sfx_preview(StudioSfx::FishEscaped, sr);
+        assert!(peak_in(&escaped, 0.00, 0.10) > 0.12);
+        assert!(peak_in(&escaped, 0.13, 0.28) > 0.12);
+
+        // RiverFishing on 8-channel Yeti Classic output must keep ch2..8 exact silence.
+        let bank = Arc::new(SfxBank::generate(sr));
+        let mut mixer = AudioMixerState::new(sr, bank);
+        mixer.set_music(MusicMode::RiverFishing);
+        mixer.trigger_sfx(StudioSfx::WaterSplash, 1.0);
+        let mut buf_8ch = vec![0.5_f32; 2048 * 8];
+        mixer.mix_interleaved(&mut buf_8ch, 8);
+        assert!(buf_8ch.chunks_exact(8).all(|f| f[0].is_finite()
+            && f[1].is_finite()
+            && (-1.0..=1.0).contains(&f[0])
+            && (-1.0..=1.0).contains(&f[1])
+            && f[2..8].iter().all(|&c| c == 0.0_f32)));
     }
 
     #[test]

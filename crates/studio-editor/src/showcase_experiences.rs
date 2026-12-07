@@ -5,7 +5,7 @@
 //! 4. **Minecraft Surfer** (`build_subway_surfer_experience`) — Infinite 3-Lane Runner + Officer Warden
 //! 5. **DOOMCRAFT: Deep Dark (FPS)** (`build_doomcraft_fps_experience`) — Classic First-Person Arena Shooter in the Deep Dark
 
-use glam::Vec3;
+use glam::{IVec3, Vec3};
 use std::collections::BTreeMap;
 use studio_cinematics::{
     AtmosphereConfig, AtmospherePreset, CameraLensConfig, CinematicsState, LensPreset, LightKind,
@@ -14,20 +14,26 @@ use studio_cinematics::{
 };
 use studio_gameplay::{
     BehaviorRegistry, CameraOverrideMode, CollectibleItem, EngineOverrides, ExperienceUiConfig,
-    GameRules, HudLayoutConfig, HudOverrideMode, InteractionKind, LaneRunnerConfig, MainMenuConfig,
-    MenuButtonAction, MenuButtonDef, MenuStyle, NPC_WORLD_EXTENSION_KEY, NpcAgentState,
-    NpcBehaviorKind, NpcWorldState, PlayerControllerMode, RULES_EXTENSION_KEY,
-    UI_CONFIG_EXTENSION_KEY, WorldInteraction,
+    GameRules, HudLayoutConfig, HudOverrideMode, InteractKey, InteractionKind, LaneRunnerConfig,
+    MainMenuConfig, MenuButtonAction, MenuButtonDef, MenuStyle, NPC_WORLD_EXTENSION_KEY,
+    NpcAgentState, NpcBehaviorKind, NpcWorldState, ObjectiveDef, ObjectiveKind, PlayGamemode,
+    PlayerControllerMode, PrefabDef, PrefabVisual, QuestDef, QuestStage, RULES_EXTENSION_KEY,
+    Reward, RpgProject, SIDESCROLLER_EXTENSION_KEY, SideScrollerConfig, SpawnerDef,
+    TextStyleConfig, TextStylePreset, TriggerAction, UI_CONFIG_EXTENSION_KEY, WorldInteraction,
+    build_fishing_river_blocks, build_sidescroller_world_blocks,
 };
 use studio_logic::{
-    EXTENSION_KEY as LOGIC_EXTENSION_KEY, NodeGraph, NodeKind, Value, compile_story_to_graph,
+    DIALOGUE_TREE_EXTENSION_KEY, DialogueTree, EXTENSION_KEY as LOGIC_EXTENSION_KEY, NodeGraph,
+    NodeKind, Value, compile_story_to_graph,
 };
 use studio_timeline::{
-    BoneId, CameraPose, CameraTrack, Interpolation, NamedSequence, NarrativeTrigger, RigPalette,
-    RigTrack, Sequence, VoxelBlockPatch,
+    BoneId, CameraCut, CameraPose, CameraTrack, CutsceneClipDef, EnvCurves, Interpolation,
+    NamedCamera, NamedSequence, NarrativeTrigger, ReturnCamera, RigPalette, RigTrack, Sequence,
+    SequencerDoc, SequencerEvent, SequencerEventKind, VoxelBlockPatch,
 };
 use studio_world::{
-    WorldProject, WorldProjectManager, WorldTemplate, scenes::DEFAULT_SUPERFLAT_PRESET,
+    Portal, SceneDef, SceneRegistry, SceneRules, SpawnPoint, WorldProject, WorldProjectManager,
+    WorldTemplate, scenes::DEFAULT_SUPERFLAT_PRESET,
 };
 
 fn patch(x: i32, y: i32, z: i32, block_id: &str) -> VoxelBlockPatch {
@@ -449,6 +455,7 @@ pub fn build_animation_sandbox_experience() -> Sequence {
         postfx,
         actor_fx: BTreeMap::new(),
         camera_cuts: Default::default(),
+        ..Default::default()
     };
 
     // Clean validated starter Logic Graph (0 diagnostics)
@@ -503,11 +510,15 @@ pub fn build_animation_sandbox_experience() -> Sequence {
             coins_value: 0,
             speed_value: 0.0,
         },
+        text_style: TextStyleConfig::from_preset(TextStylePreset::CinematicTypewriter),
     };
 
     let overrides = EngineOverrides {
         hud_mode: HudOverrideMode::Vanilla1To1,
         camera_mode: CameraOverrideMode::VanillaPlayer,
+        play_gamemode: PlayGamemode::Creative,
+        allow_vanilla_inventory: true,
+        interact_key: InteractKey::KeyF,
         cinematics_fx: true,
         logic_and_scripts: true,
         ..EngineOverrides::vanilla_1to1()
@@ -747,7 +758,7 @@ pub fn build_narrative_adventure_experience() -> Sequence {
     let n_obj = graph.add_node(
         [300.0, 60.0],
         NodeKind::SetObjective {
-            text: "Step under the Archway & speak with the Eldergrove Guardian [E]".to_string(),
+            text: "Step under the Archway & speak with the Eldergrove Guardian [F]".to_string(),
         },
     );
     let n_intro_title = graph.add_node(
@@ -779,7 +790,7 @@ pub fn build_narrative_adventure_experience() -> Sequence {
         [340.0, 220.0],
         NodeKind::WorldSpeechBubble {
             speaker: "NPC_Guardian_02".to_string(),
-            text: "Welcome beneath the Eldergrove Archway! Approach the Golden Altar and press [E]."
+            text: "Welcome beneath the Eldergrove Archway! Approach the Golden Altar and press [F]."
                 .to_string(),
             seconds: 4.5,
         },
@@ -1039,6 +1050,7 @@ pub fn build_narrative_adventure_experience() -> Sequence {
         postfx,
         actor_fx: BTreeMap::new(),
         camera_cuts: Default::default(),
+        ..Default::default()
     };
 
     let ui_config = ExperienceUiConfig {
@@ -1079,9 +1091,10 @@ pub fn build_narrative_adventure_experience() -> Sequence {
             coins_value: 0,
             speed_value: 0.0,
         },
+        text_style: TextStyleConfig::from_preset(TextStylePreset::CinematicTypewriter),
     };
 
-    // NPC AI & World Interactions (Guardian Talk + Archway Entrance ZoneTrigger)
+    // NPC AI & World Interactions (Guardian Talk + Archway Entrance ZoneTrigger + Noir Memory Zone)
     let npc_world = NpcWorldState {
         agents: vec![NpcAgentState {
             actor_name: "NPC_Guardian_02".to_string(),
@@ -1095,7 +1108,7 @@ pub fn build_narrative_adventure_experience() -> Sequence {
         interactions: vec![
             WorldInteraction {
                 id: "talk_guardian".to_string(),
-                label: "[E] Talk to Eldergrove Guardian".to_string(),
+                label: "[F] Talk to Eldergrove Guardian".to_string(),
                 kind: InteractionKind::NpcTalk {
                     npc_name: "NPC_Guardian_02".to_string(),
                 },
@@ -1108,13 +1121,24 @@ pub fn build_narrative_adventure_experience() -> Sequence {
             },
             WorldInteraction {
                 id: "shrine_archway_entrance".to_string(),
-                label: "Shrine Archway Entrance".to_string(),
+                label: "Shrine Archway Entrance (Noir + Twine Dialogue)".to_string(),
                 kind: InteractionKind::ZoneTrigger,
                 position: Vec3::new(0.0, 64.9, 3.0),
                 radius: 2.8,
                 event_name: "shrine_archway_entrance".to_string(),
-                one_shot: true,
+                one_shot: false,
                 triggered: false,
+                invisible_in_play: true,
+                repeatable: true,
+                actions: vec![
+                    TriggerAction::StartDialogueTree {
+                        passage_title: "Arrival".to_string(),
+                    },
+                    TriggerAction::TransitionPostFx {
+                        preset: "Noir".to_string(),
+                        duration_s: 2.5,
+                    },
+                ],
                 ..WorldInteraction::default()
             },
         ],
@@ -1160,6 +1184,12 @@ fn on_trigger(zone) {
     let overrides = EngineOverrides {
         hud_mode: HudOverrideMode::Vanilla1To1,
         camera_mode: CameraOverrideMode::VanillaPlayer,
+        play_gamemode: PlayGamemode::Adventure,
+        allow_vanilla_inventory: false,
+        allow_villager_trading: false,
+        allow_vanilla_containers: false,
+        allow_item_drop: false,
+        interact_key: InteractKey::KeyF,
         cinematics_fx: true,
         logic_and_scripts: true,
         ..EngineOverrides::vanilla_1to1()
@@ -1190,6 +1220,10 @@ fn on_trigger(zone) {
     );
     extensions.insert("cinematics".to_string(), cinematics.to_json_value());
     extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
+    extensions.insert(
+        DIALOGUE_TREE_EXTENSION_KEY.to_string(),
+        DialogueTree::demo_twine_story().to_extension_value(),
+    );
     extensions.insert(NPC_WORLD_EXTENSION_KEY.to_string(), npc_world.to_value());
     extensions.insert(
         "collectibles".to_string(),
@@ -1486,6 +1520,7 @@ Chloe: "Here we are. Listen closely — the cave is whispering."
         postfx,
         actor_fx: BTreeMap::new(),
         camera_cuts: Default::default(),
+        ..Default::default()
     };
 
     let ui_config = ExperienceUiConfig {
@@ -1527,6 +1562,7 @@ Chloe: "Here we are. Listen closely — the cave is whispering."
             coins_value: 0,
             speed_value: 0.0,
         },
+        text_style: TextStyleConfig::from_preset(TextStylePreset::CinematicTypewriter),
     };
 
     let npc_world = NpcWorldState {
@@ -1545,7 +1581,7 @@ Chloe: "Here we are. Listen closely — the cave is whispering."
         }],
         interactions: vec![WorldInteraction {
             id: "talk_chloe".to_string(),
-            label: "[E] Talk to Chloe".to_string(),
+            label: "[F] Talk to Chloe".to_string(),
             kind: InteractionKind::NpcTalk {
                 npc_name: "Chloe".to_string(),
             },
@@ -1982,6 +2018,7 @@ pub fn build_subway_surfer_experience() -> Sequence {
         letterbox_aspect: 0.0,
         fade_black: 0.0,
         flash_white: 0.0,
+        ..Default::default()
     };
 
     let cinematics = CinematicsState {
@@ -1990,6 +2027,7 @@ pub fn build_subway_surfer_experience() -> Sequence {
         postfx,
         actor_fx: BTreeMap::new(),
         camera_cuts: Default::default(),
+        ..Default::default()
     };
 
     let ui_config = ExperienceUiConfig {
@@ -2035,11 +2073,20 @@ pub fn build_subway_surfer_experience() -> Sequence {
             coins_value: 0,
             speed_value: 9.5,
         },
+        text_style: TextStyleConfig::default(),
     };
 
     let overrides = EngineOverrides {
         hud_mode: HudOverrideMode::CustomOnly,
         camera_mode: CameraOverrideMode::LaneRunner3D,
+        play_gamemode: PlayGamemode::CustomLocked,
+        allow_vanilla_inventory: false,
+        allow_villager_trading: false,
+        allow_vanilla_containers: false,
+        allow_vanilla_entity_interact: false,
+        allow_item_drop: false,
+        allow_block_breaking: false,
+        allow_block_placing: false,
         cinematics_fx: true,
         logic_and_scripts: true,
         ..EngineOverrides::vanilla_1to1()
@@ -2344,6 +2391,7 @@ pub fn build_doomcraft_fps_experience() -> Sequence {
         letterbox_aspect: 0.0,
         fade_black: 0.0,
         flash_white: 0.0,
+        ..Default::default()
     };
 
     let mut lens = CameraLensConfig::default();
@@ -2355,6 +2403,7 @@ pub fn build_doomcraft_fps_experience() -> Sequence {
         postfx,
         actor_fx: BTreeMap::new(),
         camera_cuts: Default::default(),
+        ..Default::default()
     };
 
     // Validated starter Logic Graph (0 diagnostics)
@@ -2459,11 +2508,20 @@ pub fn build_doomcraft_fps_experience() -> Sequence {
             coins_value: 0,
             speed_value: 0.0,
         },
+        text_style: TextStyleConfig::default(),
     };
 
     let overrides = EngineOverrides {
         hud_mode: HudOverrideMode::CustomOnly,
         camera_mode: CameraOverrideMode::FirstPersonDoom,
+        play_gamemode: PlayGamemode::CustomLocked,
+        allow_vanilla_inventory: false,
+        allow_villager_trading: false,
+        allow_vanilla_containers: false,
+        allow_vanilla_entity_interact: false,
+        allow_item_drop: false,
+        allow_block_breaking: false,
+        allow_block_placing: false,
         cinematics_fx: true,
         logic_and_scripts: true,
         ..EngineOverrides::vanilla_1to1()
@@ -2545,6 +2603,1241 @@ fn on_trigger_enter(zone) {
             dialogue: Vec::new(),
         },
         world_edits: edits,
+        audio_clips: Vec::new(),
+        extra_sequences: Vec::new(),
+        extensions,
+    }
+}
+
+/// Showcase 5: **Riverfront Fishing (Stardew Horizon Edition)** — Real Minecraft 26.3 river valley
+/// (`minecraft:water` + oak plank dock + lantern posts + wildflower riverbanks + 26-tree Spruce & Oak
+/// distant forest), opening wooden boat-row intro, 3rd-person over-the-shoulder casting camera,
+/// authentic Stardew Valley vertical fishing minigame bar, 8 fish species, and 3D catch celebration!
+pub fn build_riverfront_fishing_experience() -> Sequence {
+    let origin = IVec3::new(0, 64, 0);
+    let edits: Vec<VoxelBlockPatch> = build_fishing_river_blocks(origin)
+        .into_iter()
+        .map(|(p, block_id)| VoxelBlockPatch {
+            x: p.x,
+            y: p.y,
+            z: p.z,
+            block_id,
+        })
+        .collect();
+
+    let mut camera = CameraTrack::default();
+    camera.set_key(
+        0.0,
+        CameraPose {
+            position: Vec3::new(-4.5, 67.6, -11.5),
+            target: Vec3::new(0.5, 65.4, 10.0),
+            fov_degrees: 62.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+    camera.set_key(
+        4.0,
+        CameraPose {
+            position: Vec3::new(4.8, 68.2, -9.2),
+            target: Vec3::new(0.0, 65.4, 14.0),
+            fov_degrees: 60.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+    camera.set_key(
+        8.0,
+        CameraPose {
+            position: Vec3::new(-4.5, 67.6, -11.5),
+            target: Vec3::new(0.5, 65.4, 10.0),
+            fov_degrees: 62.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::CatmullRom,
+    );
+
+    let mut river_fireflies = ParticleEmitter::new(10, ParticleKind::Magic, Vec3::new(0.5, 65.8, 6.0));
+    river_fireflies.name = "River Sunbeam Motes".to_string();
+    river_fireflies.rate = 14.0;
+    river_fireflies.spread = 8.0;
+    river_fireflies.rise_speed = 0.25;
+    river_fireflies.size = 0.16;
+    river_fireflies.color_rgb = [1.0, 0.92, 0.56];
+
+    let lighting = SceneLightingState {
+        lights: vec![
+            SceneLight {
+                id: 1,
+                name: "Dock Lantern West".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(-3.5, 67.2, -8.5),
+                color_rgb: kelvin_to_rgb(2700.0),
+                kelvin: 2700.0,
+                use_kelvin: true,
+                intensity: 1.5,
+                range: 14.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.2,
+            },
+            SceneLight {
+                id: 2,
+                name: "Dock Lantern East".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(3.5, 67.2, -8.5),
+                color_rgb: kelvin_to_rgb(2700.0),
+                kelvin: 2700.0,
+                use_kelvin: true,
+                intensity: 1.5,
+                range: 14.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.2,
+            },
+            SceneLight {
+                id: 3,
+                name: "Golden River Sun Rim".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(8.0, 74.0, 22.0),
+                color_rgb: kelvin_to_rgb(4400.0),
+                kelvin: 4400.0,
+                use_kelvin: true,
+                intensity: 1.8,
+                range: 42.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.25,
+            },
+        ],
+        selected_light: Some(0),
+        next_id: 20,
+        atmosphere: AtmosphereConfig {
+            preset: AtmospherePreset::ClearDay,
+            fog_enabled: true,
+            fog_color: [0.84, 0.78, 0.68],
+            fog_start: 24.0,
+            fog_end: 96.0,
+            haze_intensity: 0.22,
+            ambient_tint: [1.0, 0.94, 0.84],
+        },
+        emitters: vec![river_fireflies],
+    };
+
+    let mut postfx = PostFxStack::from_preset(PostFxPreset::Cinema35mm);
+    postfx.letterbox_aspect = 0.0;
+    postfx.vignette = 0.16;
+    postfx.film_grain = 0.03;
+    postfx.temperature = 0.08;
+    postfx.saturation = 1.12;
+    postfx.bloom_glow = 0.14;
+
+    let mut lens = CameraLensConfig::default();
+    lens.apply_preset(LensPreset::Cinema35mm);
+
+    let cinematics = CinematicsState {
+        lighting,
+        lens,
+        postfx,
+        actor_fx: BTreeMap::new(),
+        camera_cuts: Default::default(),
+        ..Default::default()
+    };
+
+    let mut graph = NodeGraph::new();
+    let n_start = graph.add_node([60.0, 80.0], NodeKind::OnStart);
+    let n_obj = graph.add_node(
+        [320.0, 80.0],
+        NodeKind::SetObjective {
+            text: "Riverfront Fishing — SPACE/LMB Cast & Hold to Reel | Catch All 8 Species"
+                .to_string(),
+        },
+    );
+    let n_clear = graph.add_node(
+        [620.0, 80.0],
+        NodeKind::RunMcCommand {
+            command: "/weather clear".to_string(),
+        },
+    );
+    let _ = graph.connect((n_start, 0), (n_obj, 0));
+    let _ = graph.connect((n_obj, 0), (n_clear, 0));
+
+    let ui_config = ExperienceUiConfig {
+        player_mode: PlayerControllerMode::OverTheShoulderFishing,
+        lane_runner: LaneRunnerConfig::default(),
+        main_menu: MainMenuConfig {
+            enabled: true,
+            title: "RIVERFRONT FISHING".to_string(),
+            subtitle: "STARDEW HORIZON EDITION • CAST, REEL & COLLECT 8 SPECIES".to_string(),
+            bg_camera_pos: [-4.5, 67.6, -11.5],
+            bg_camera_target: [0.5, 65.4, 10.0],
+            theme: MenuStyle::VanillaMinecraft,
+            buttons: vec![
+                MenuButtonDef {
+                    label: "Launch Boat & Fish".to_string(),
+                    action: MenuButtonAction::StartExperience,
+                },
+                MenuButtonDef {
+                    label: "Quit to Studio".to_string(),
+                    action: MenuButtonAction::QuitToEditor,
+                },
+            ],
+        },
+        hud: HudLayoutConfig {
+            show_objective: true,
+            show_score_counter: false,
+            objective_text: "SPACE / LMB to Cast & Reel  |  R Reset Boat".to_string(),
+            score_label: "GOLD".to_string(),
+            score_value: 0,
+            coins_value: 0,
+            speed_value: 0.0,
+        },
+        text_style: TextStyleConfig::from_preset(TextStylePreset::CinematicTypewriter),
+    };
+
+    let overrides = EngineOverrides {
+        hud_mode: HudOverrideMode::CustomOnly,
+        camera_mode: CameraOverrideMode::OverTheShoulderFishing,
+        play_gamemode: PlayGamemode::CustomLocked,
+        allow_vanilla_inventory: false,
+        allow_villager_trading: false,
+        allow_vanilla_containers: false,
+        allow_vanilla_entity_interact: false,
+        allow_item_drop: false,
+        allow_block_breaking: false,
+        allow_block_placing: false,
+        cinematics_fx: true,
+        logic_and_scripts: true,
+        ..EngineOverrides::vanilla_1to1()
+    };
+
+    let mut river_world = WorldProject::new(
+        "Riverfront Fishing",
+        WorldTemplate::EmptyVoid {
+            seed: 4242,
+            starter_platform: false,
+        },
+    );
+    river_world.id = "riverfront_fishing".to_string();
+    river_world.folder_name = "riverfront_fishing".to_string();
+    river_world.creative = false;
+    let mut world_mgr = WorldProjectManager::default();
+    let idx = world_mgr.add_or_update(river_world);
+    world_mgr.select(idx);
+
+    let rhai_script = r#"// Riverfront Fishing — Stardew Horizon Edition Hook
+fn on_start() {
+    log("Riverfront Fishing ready! Row out onto the river and cast your line.");
+}
+"#;
+
+    let mut extensions = BTreeMap::new();
+    extensions.insert(
+        WorldProjectManager::EXTENSION_KEY.to_string(),
+        world_mgr
+            .to_extension_value()
+            .unwrap_or(serde_json::Value::Null),
+    );
+    overrides.save_to_extensions(&mut extensions);
+    extensions.insert(LOGIC_EXTENSION_KEY.to_string(), graph.to_value());
+    extensions.insert(
+        RULES_EXTENSION_KEY.to_string(),
+        GameRules::adventure().to_value(),
+    );
+    extensions.insert(
+        studio_gameplay::BEHAVIORS_EXTENSION_KEY.to_string(),
+        BehaviorRegistry::default_behaviors().to_value(),
+    );
+    extensions.insert("cinematics".to_string(), cinematics.to_json_value());
+    extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
+    extensions.insert(
+        NPC_WORLD_EXTENSION_KEY.to_string(),
+        NpcWorldState::default().to_value(),
+    );
+    extensions.insert("time_of_day".to_string(), serde_json::json!(0.34));
+    extensions.insert("world_spawn".to_string(), serde_json::json!([0.5, 65.5, -7.0]));
+    extensions.insert(
+        "experience_name".to_string(),
+        serde_json::Value::String("Riverfront Fishing".to_string()),
+    );
+    extensions.insert(
+        "rhai_script".to_string(),
+        serde_json::Value::String(rhai_script.to_string()),
+    );
+
+    Sequence {
+        name: "Riverfront Fishing".to_string(),
+        fps: 60.0,
+        duration: 8.0,
+        current_time: 0.0,
+        playing: false,
+        looping: true,
+        time_scale: 1.0,
+        camera,
+        actors: Vec::new(),
+        trigger: NarrativeTrigger {
+            name: "river_dock".to_string(),
+            center: Vec3::new(0.0, 65.5, -8.0),
+            size: Vec3::new(6.0, 3.0, 4.0),
+            dialogue: Vec::new(),
+        },
+        world_edits: edits,
+        audio_clips: Vec::new(),
+        extra_sequences: Vec::new(),
+        extensions,
+    }
+}
+
+/// Builds the scenic Minecraft 26.3 village & crypt blocks for **Emerald Vale RPG** at `origin`.
+pub fn build_emerald_vale_blocks(origin: IVec3) -> Vec<(IVec3, String)> {
+    let mut out = Vec::new();
+    let mut put = |dx: i32, dy: i32, dz: i32, id: &str| {
+        out.push((origin + IVec3::new(dx, dy, dz), id.to_string()));
+    };
+
+    // 1. Cobblestone & moss village square (x = -10..=10, z = -8..=14)
+    for dz in -8i32..=14 {
+        for dx in -10i32..=10 {
+            let border = dx.abs() == 10 || dz == -8 || dz == 14;
+            let road = dx.abs() <= 2;
+            let block = if border {
+                "minecraft:oak_leaves[persistent=true]"
+            } else if road {
+                if (dx + dz) % 3 == 0 {
+                    "minecraft:mossy_cobblestone"
+                } else {
+                    "minecraft:stone_bricks"
+                }
+            } else if (dx.abs() + dz.abs()) % 5 == 0 {
+                "minecraft:moss_block"
+            } else {
+                "minecraft:grass_block"
+            };
+            put(dx, -1, dz, block);
+        }
+    }
+
+    // 2. Elder Rowan's timber-framed market stall on the west side (x = -6..-3, z = 0..4)
+    for dx in -6..=-3 {
+        for dz in 0..=4 {
+            put(dx, -1, dz, "minecraft:oak_planks");
+            put(dx, 3, dz, "minecraft:spruce_planks");
+        }
+    }
+    for (px, pz) in [(-6, 0), (-3, 0), (-6, 4), (-3, 4)] {
+        for dy in 0..=2 {
+            put(px, dy, pz, "minecraft:oak_log");
+        }
+    }
+    put(-3, 0, 2, "minecraft:barrel");
+    put(-3, 1, 1, "minecraft:lantern");
+    put(-3, 1, 3, "minecraft:lantern");
+
+    // 3. Village Lantern Posts along central road
+    for &(px, pz) in &[(-3, -4), (3, -4), (-3, 7), (3, 7)] {
+        put(px, 0, pz, "minecraft:cobblestone_wall");
+        put(px, 1, pz, "minecraft:oak_fence");
+        put(px, 2, pz, "minecraft:oak_fence");
+        put(px, 3, pz, "minecraft:lantern");
+    }
+
+    // 4. Glowing Ancient Portal Arch at z = 13 (Village -> Crypt)
+    for dy in 0..=4 {
+        put(-2, dy, 13, "minecraft:crying_obsidian");
+        put(2, dy, 13, "minecraft:crying_obsidian");
+    }
+    for dx in -2..=2 {
+        put(dx, 4, 13, "minecraft:polished_deepslate");
+    }
+    put(-1, 4, 13, "minecraft:sea_lantern");
+    put(1, 4, 13, "minecraft:sea_lantern");
+    put(0, 5, 13, "minecraft:gold_block");
+
+    // 5. Restless Crypt Subterranean Hall (x = -10..=10, z = 24..=42)
+    // Fully roofed vaulted deepslate sanctuary so Crypt Zombies live in atmospheric soul-lit shade
+    // and NEVER catch fire in daylight!
+    for dz in 24i32..=42 {
+        for dx in -10i32..=10 {
+            let border = dx.abs() == 10 || dz == 42 || (dz == 24 && dx.abs() > 2);
+            let floor_block = if border {
+                "minecraft:deepslate_bricks"
+            } else if (dx + dz) % 4 == 0 {
+                "minecraft:cracked_deepslate_bricks"
+            } else {
+                "minecraft:deepslate_tiles"
+            };
+            put(dx, -1, dz, floor_block);
+
+            // Solid deepslate ceiling at y = 6 (blocks 100% of direct sunlight across entire Crypt)
+            let roof_block = if dx.abs() == 10 || dz == 24 || dz == 42 {
+                "minecraft:polished_deepslate"
+            } else {
+                "minecraft:deepslate_bricks"
+            };
+            put(dx, 6, dz, roof_block);
+        }
+    }
+    // Crypt enclosure walls (west x=-10, east x=10, back z=42, front gateway z=24 with wide arch)
+    for dy in 0..=5 {
+        for dx in -10..=10 {
+            put(dx, dy, 42, "minecraft:deepslate_bricks");
+            if dx.abs() > 2 || dy >= 4 {
+                put(dx, dy, 24, "minecraft:deepslate_bricks");
+            }
+        }
+        for dz in 25..=41 {
+            put(-10, dy, dz, "minecraft:deepslate_bricks");
+            put(10, dy, dz, "minecraft:deepslate_bricks");
+        }
+    }
+    // Glowing entrance trim around the Crypt arch (z = 24)
+    put(-2, 4, 24, "minecraft:crying_obsidian");
+    put(2, 4, 24, "minecraft:crying_obsidian");
+    put(0, 4, 24, "minecraft:soul_lantern[hanging=true]");
+
+    // Interior Crypt columns + hanging soul lanterns for dramatic lighting
+    for &(px, pz) in &[(-5, 29), (5, 29), (-5, 37), (5, 37)] {
+        for dy in 0..=5 {
+            put(px, dy, pz, "minecraft:deepslate_bricks");
+        }
+        put(px, 5, pz + 1, "minecraft:soul_lantern[hanging=true]");
+    }
+    put(0, 5, 31, "minecraft:soul_lantern[hanging=true]");
+    put(0, 5, 35, "minecraft:soul_lantern[hanging=true]");
+    // Central Crypt Altar
+    for dx in -1..=1 {
+        for dz in 34..=36 {
+            put(dx, 0, dz, "minecraft:chiseled_deepslate");
+        }
+    }
+    put(0, 1, 35, "minecraft:diamond_block");
+
+    out
+}
+
+/// Builds **Showcase #6: RPG: Emerald Vale** — a 100% DATA-DRIVEN Minecraft 26.3 RPG built purely
+/// from V8 creator primitives (`RpgProject`, `SceneRegistry`, `SequencerDoc`, `NodeGraph` V8 nodes,
+/// `DialogueTree`, and Rhai `on_event`) with ZERO bespoke game-engine Rust code!
+pub fn build_emerald_vale_rpg_experience() -> Sequence {
+    let origin = IVec3::new(0, 64, 0);
+    let edits: Vec<VoxelBlockPatch> = build_emerald_vale_blocks(origin)
+        .into_iter()
+        .map(|(p, b)| patch(p.x, p.y, p.z, &b))
+        .collect();
+
+    // 1. 100% Data-Driven RPG Project (Stats, Items, Loot, Shop, Quests, FSM Prefabs, Spawners)
+    let mut rpg = RpgProject::starter_fantasy();
+    // Ensure a dedicated flagship quest "restless_crypt" matching Emerald Vale village + crypt!
+    rpg.quests.retain(|q| q.id != "restless_crypt");
+    rpg.quests.insert(
+        0,
+        QuestDef {
+            id: "restless_crypt".to_string(),
+            title: "The Restless Crypt".to_string(),
+            description: "Speak with Elder Rowan, defeat 3 Crypt Zombies, and recover the Ancient Relic."
+                .to_string(),
+            prerequisites: Vec::new(),
+            stages: vec![
+                QuestStage {
+                    id: "talk_elder".to_string(),
+                    text: "Speak with Elder Rowan at the Village Stall".to_string(),
+                    objectives: vec![ObjectiveDef {
+                        id: "speak_rowan".to_string(),
+                        text: "Talk to Elder Rowan".to_string(),
+                        kind: ObjectiveKind::TalkTo {
+                            npc: "Elder Rowan".to_string(),
+                        },
+                        optional: false,
+                    }],
+                },
+                QuestStage {
+                    id: "clear_crypt".to_string(),
+                    text: "Enter the eastern Crypt Portal and clear the undead".to_string(),
+                    objectives: vec![
+                        ObjectiveDef {
+                            id: "slay_zombies".to_string(),
+                            text: "Defeat Crypt Zombies".to_string(),
+                            kind: ObjectiveKind::Kill {
+                                entity_or_prefab: "zombie_grunt".to_string(),
+                                count: 3,
+                            },
+                            optional: false,
+                        },
+                        ObjectiveDef {
+                            id: "recover_relic".to_string(),
+                            text: "Recover the Ancient Relic".to_string(),
+                            kind: ObjectiveKind::Collect {
+                                item: "ancient_relic".to_string(),
+                                count: 1,
+                            },
+                            optional: false,
+                        },
+                    ],
+                },
+            ],
+            rewards: vec![
+                Reward::Stat {
+                    stat: "gold".to_string(),
+                    delta: 50.0,
+                },
+                Reward::Stat {
+                    stat: "xp".to_string(),
+                    delta: 120.0,
+                },
+                Reward::Item {
+                    item: "iron_sword".to_string(),
+                    count: 1,
+                },
+            ],
+            auto_start: true,
+        },
+    );
+    // Align spawners and patrol waypoints cleanly onto Emerald Vale Village & Crypt coordinates
+    // using authentic Minecraft 26.3 textured entities (Villager, Wandering Trader, Iron Golem, Zombies).
+    for prefab in &mut rpg.prefabs {
+        if prefab.id == "zombie_grunt"
+            && let Some(fsm) = &mut prefab.fsm
+        {
+            fsm.patrol = vec![[-3.5, 64.0, 33.0], [3.5, 64.0, 35.0]];
+            fsm.aggro_radius = 12.0;
+            fsm.leash_radius = 18.0;
+        } else if prefab.id == "villager_quest_giver" {
+            prefab.display_name = "Village Apothecary".to_string();
+            prefab.visual = PrefabVisual::McEntity {
+                kind: "minecraft:wandering_trader".to_string(),
+            };
+        }
+    }
+    if rpg.prefab("elder_rowan").is_none() {
+        let mut elder_stats = BTreeMap::new();
+        elder_stats.insert("hp".to_string(), 100.0);
+        rpg.prefabs.push(PrefabDef {
+            id: "elder_rowan".to_string(),
+            display_name: "Elder Rowan".to_string(),
+            visual: PrefabVisual::McEntity {
+                kind: "minecraft:villager".to_string(),
+            },
+            stats: elder_stats,
+            fsm: None,
+            loot_table: None,
+            dialogue: Some("elder_intro".to_string()),
+            on_interact_event: Some("elder.talk".to_string()),
+            on_death_event: None,
+            respawn_s: None,
+        });
+    }
+    if rpg.prefab("vale_sentinel").is_none() {
+        let mut golem_stats = BTreeMap::new();
+        golem_stats.insert("hp".to_string(), 100.0);
+        rpg.prefabs.push(PrefabDef {
+            id: "vale_sentinel".to_string(),
+            display_name: "Vale Sentinel".to_string(),
+            visual: PrefabVisual::McEntity {
+                kind: "minecraft:iron_golem".to_string(),
+            },
+            stats: golem_stats,
+            fsm: None,
+            loot_table: None,
+            dialogue: None,
+            on_interact_event: None,
+            on_death_event: None,
+            respawn_s: None,
+        });
+    }
+    for sp in &mut rpg.spawners {
+        if sp.prefab == "zombie_grunt" {
+            sp.pos = [0.0, 64.0, 33.5];
+            sp.count = 3;
+            sp.radius = 3.5;
+        } else if sp.prefab == "villager_quest_giver" {
+            // East village plaza Wandering Trader apothecary!
+            sp.pos = [4.5, 64.0, 2.0];
+            sp.count = 1;
+            sp.radius = 0.0;
+        }
+    }
+    rpg.spawners.push(SpawnerDef {
+        id: "elder_rowan_spawner".to_string(),
+        prefab: "elder_rowan".to_string(),
+        pos: [-4.2, 64.0, 2.0],
+        count: 1,
+        radius: 0.0,
+    });
+    rpg.spawners.push(SpawnerDef {
+        id: "vale_sentinel_spawner".to_string(),
+        prefab: "vale_sentinel".to_string(),
+        pos: [-3.8, 64.0, 10.5],
+        count: 1,
+        radius: 0.0,
+    });
+
+    // 2. Multi-Scene Registry (Village <-> Restless Crypt with Portals & Per-Scene Rules)
+    let scene_registry = SceneRegistry {
+        start_scene: "village".to_string(),
+        scenes: vec![
+            SceneDef {
+                id: "village".to_string(),
+                display_name: "Emerald Vale Village".to_string(),
+                bounds_min: [-12.0, 60.0, -10.0],
+                bounds_max: [12.0, 96.0, 16.0],
+                spawns: vec![SpawnPoint {
+                    id: "village_square".to_string(),
+                    pos: [0.5, 64.0, -4.5],
+                    yaw: 0.0,
+                }],
+                portals: vec![Portal {
+                    id: "portal_to_crypt".to_string(),
+                    center: [0.0, 65.5, 13.0],
+                    size: [3.2, 3.6, 2.0],
+                    target_scene: "crypt".to_string(),
+                    target_spawn: "crypt_gate".to_string(),
+                    fade_s: 0.45,
+                }],
+                rules: SceneRules {
+                    time_ticks: Some(4200),
+                    weather: Some("clear".to_string()),
+                    gamerules: BTreeMap::new(),
+                    music: Some("exploration".to_string()),
+                },
+            },
+            SceneDef {
+                id: "crypt".to_string(),
+                display_name: "The Restless Crypt".to_string(),
+                bounds_min: [-12.0, 60.0, 22.0],
+                bounds_max: [12.0, 96.0, 44.0],
+                spawns: vec![SpawnPoint {
+                    id: "crypt_gate".to_string(),
+                    pos: [0.5, 64.0, 27.5],
+                    yaw: 0.0,
+                }],
+                portals: vec![Portal {
+                    id: "portal_to_village".to_string(),
+                    center: [0.0, 65.5, 25.0],
+                    size: [3.2, 3.6, 2.0],
+                    target_scene: "village".to_string(),
+                    target_spawn: "village_square".to_string(),
+                    fade_s: 0.45,
+                }],
+                rules: SceneRules {
+                    time_ticks: Some(18000),
+                    weather: Some("clear".to_string()),
+                    gamerules: BTreeMap::new(),
+                    music: Some("dungeon".to_string()),
+                },
+            },
+        ],
+    };
+
+    // 3. Master Sequencer Document (`crypt_reveal` cutscene with 2 Named Cameras, Cuts, Events & Env Curves)
+    let mut cam_village = CameraTrack::default();
+    cam_village.set_key(
+        0.0,
+        CameraPose {
+            position: Vec3::new(-9.5, 69.5, -6.5),
+            target: Vec3::new(0.0, 65.5, 6.0),
+            fov_degrees: 56.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::SmoothStep,
+    );
+    cam_village.set_key(
+        2.2,
+        CameraPose {
+            position: Vec3::new(-4.5, 67.2, 3.0),
+            target: Vec3::new(0.0, 66.0, 13.0),
+            fov_degrees: 50.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::SmoothStep,
+    );
+
+    let mut cam_crypt = CameraTrack::default();
+    cam_crypt.set_key(
+        2.0,
+        CameraPose {
+            position: Vec3::new(5.2, 67.4, 27.2),
+            target: Vec3::new(0.0, 65.4, 34.5),
+            fov_degrees: 48.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::SmoothStep,
+    );
+    cam_crypt.set_key(
+        4.6,
+        CameraPose {
+            position: Vec3::new(-3.2, 66.8, 29.0),
+            target: Vec3::new(0.0, 65.5, 35.0),
+            fov_degrees: 42.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::SmoothStep,
+    );
+
+    let mut env = EnvCurves::default();
+    env.time_of_day.set_key(0.0, 0.20, Interpolation::SmoothStep);
+    env.time_of_day.set_key(4.6, 0.52, Interpolation::SmoothStep);
+    env.letterbox.set_key(0.0, 0.0, Interpolation::SmoothStep);
+    env.letterbox.set_key(0.45, 1.0, Interpolation::SmoothStep);
+    env.letterbox.set_key(4.1, 1.0, Interpolation::SmoothStep);
+    env.letterbox.set_key(4.6, 0.0, Interpolation::SmoothStep);
+    env.fade.set_key(0.0, 0.65, Interpolation::SmoothStep);
+    env.fade.set_key(0.4, 0.0, Interpolation::SmoothStep);
+
+    let sequencer = SequencerDoc {
+        cameras: vec![
+            NamedCamera {
+                id: 1,
+                name: "Cam_Village_Wide".to_string(),
+                track: cam_village.clone(),
+                lens_mm: 35.0,
+            },
+            NamedCamera {
+                id: 2,
+                name: "Cam_Crypt_Gate".to_string(),
+                track: cam_crypt,
+                lens_mm: 50.0,
+            },
+        ],
+        cuts: vec![
+            CameraCut {
+                id: 10,
+                camera_id: 1,
+                start: 0.0,
+                end: 2.2,
+                blend_s: 0.0,
+            },
+            CameraCut {
+                id: 11,
+                camera_id: 2,
+                start: 2.2,
+                end: 4.6,
+                blend_s: 0.45,
+            },
+        ],
+        events: vec![
+            SequencerEvent {
+                id: 20,
+                time: 0.35,
+                kind: SequencerEventKind::Subtitle {
+                    speaker: "Elder Rowan".to_string(),
+                    text: "Beyond the eastern arch sleeps the Restless Crypt...".to_string(),
+                    seconds: 2.6,
+                },
+                label: "Elder Intro Line".to_string(),
+            },
+            SequencerEvent {
+                id: 21,
+                time: 2.25,
+                kind: SequencerEventKind::FireLogicEvent {
+                    name: "crypt_gate_opened".to_string(),
+                },
+                label: "Reveal Crypt Gate".to_string(),
+            },
+            SequencerEvent {
+                id: 22,
+                time: 3.35,
+                kind: SequencerEventKind::PlaySfx {
+                    sound: "fanfare".to_string(),
+                    volume: 0.85,
+                },
+                label: "Crypt Reveal Sting".to_string(),
+            },
+        ],
+        env,
+        clips: vec![CutsceneClipDef {
+            name: "crypt_reveal".to_string(),
+            start: 0.0,
+            end: 4.6,
+            lock_input: true,
+            letterbox_aspect: 2.39,
+            blend_in_s: 0.45,
+            blend_out_s: 0.55,
+            skippable: true,
+            return_camera: ReturnCamera::Player,
+        }],
+    };
+
+    // 4. Visual Node Graph using new V8 reactive nodes (0 validation diagnostics!)
+    let mut graph = NodeGraph::new();
+    let n_start = graph.add_node([60.0, 60.0], NodeKind::OnStart);
+    let n_welcome = graph.add_node(
+        [320.0, 60.0],
+        NodeKind::ShowSubtitle {
+            text: "Welcome to Emerald Vale! Speak to Elder Rowan [F], visit the Apothecary [F], or press [Tab] for Inventory."
+                .to_string(),
+            seconds: 4.5,
+        },
+    );
+    let _ = graph.connect((n_start, 0), (n_welcome, 0));
+
+    let n_quest_upd = graph.add_node(
+        [60.0, 210.0],
+        NodeKind::OnQuestUpdated {
+            quest: "restless_crypt".to_string(),
+            stage: "clear_crypt".to_string(),
+        },
+    );
+    let n_cutscene = graph.add_node(
+        [340.0, 210.0],
+        NodeKind::PlayCutscene {
+            sequence: "crypt_reveal".to_string(),
+        },
+    );
+    let _ = graph.connect((n_quest_upd, 0), (n_cutscene, 0));
+
+    let n_died = graph.add_node(
+        [60.0, 360.0],
+        NodeKind::OnEntityDied {
+            entity_filter: "zombie_grunt".to_string(),
+        },
+    );
+    let n_slain_sub = graph.add_node(
+        [340.0, 360.0],
+        NodeKind::ShowSubtitle {
+            text: "A Crypt Zombie falls! Search the spoils for the Ancient Relic.".to_string(),
+            seconds: 3.0,
+        },
+    );
+    let _ = graph.connect((n_died, 0), (n_slain_sub, 0));
+
+    let n_elder = graph.add_node(
+        [60.0, 510.0],
+        NodeKind::OnNpcInteract {
+            npc: "Elder Rowan".to_string(),
+        },
+    );
+    let n_elder_say = graph.add_node(
+        [340.0, 510.0],
+        NodeKind::ShowSubtitle {
+            text: "Elder Rowan: Step through the northern arch and cleanse the Crypt!".to_string(),
+            seconds: 3.8,
+        },
+    );
+    let _ = graph.connect((n_elder, 0), (n_elder_say, 0));
+
+    // 5. Embedded Rhai reacting to V8 unified signals (`on_event`)
+    let rhai_src = r#"// Emerald Vale RPG — Data-Driven Rhai Event Reactions
+fn on_start() {
+    log("Emerald Vale RPG initialized (100% data-driven V8 systems)");
+}
+
+fn on_event(name, args) {
+    if name == "player.level_up" {
+        log("Hero leveled up! Emerald Vale celebrates.");
+    }
+    if name == "crypt_gate_opened" {
+        log("The ancient seal of the Restless Crypt breaks!");
+    }
+}
+"#;
+
+    // 6. Actors + NPC Interactions + Lighting & Atmosphere
+    let elder_actor = build_actor(
+        "Elder Rowan",
+        "ari",
+        RigPalette {
+            skin: [0.85, 0.68, 0.54],
+            hair: [0.86, 0.86, 0.88],
+            shirt: [0.18, 0.52, 0.34],
+            pants: [0.24, 0.22, 0.28],
+        },
+        Vec3::new(-4.0, 64.0, 2.0),
+        90.0,
+    );
+    let sentinel_actor = build_actor(
+        "Vale_Sentinel",
+        "steve",
+        RigPalette {
+            skin: [0.82, 0.66, 0.52],
+            hair: [0.22, 0.20, 0.24],
+            shirt: [0.24, 0.36, 0.56],
+            pants: [0.20, 0.20, 0.26],
+        },
+        Vec3::new(-3.8, 64.0, 10.5),
+        160.0,
+    );
+
+    let npc_world = NpcWorldState {
+        agents: vec![NpcAgentState {
+            actor_name: "Elder Rowan".to_string(),
+            behavior: NpcBehaviorKind::LookAtPlayer,
+            current_waypoint: 0,
+            pos: Vec3::new(-4.0, 64.0, 2.0),
+            yaw_deg: 90.0,
+            walk_phase: 0.0,
+            moving: false,
+        }],
+        interactions: vec![
+            WorldInteraction {
+                id: "talk_elder_rowan".to_string(),
+                label: "[F] Speak with Elder Rowan".to_string(),
+                kind: InteractionKind::NpcTalk {
+                    npc_name: "Elder Rowan".to_string(),
+                },
+                position: Vec3::new(-4.0, 65.0, 2.0),
+                radius: 3.6,
+                box_size: None,
+                event_name: "Elder Rowan".to_string(),
+                one_shot: false,
+                triggered: false,
+                mc_command: String::new(),
+                rhai_snippet: String::new(),
+                color_rgb: [88, 224, 142],
+                invisible_in_play: false,
+                repeatable: true,
+                inside_last_frame: false,
+                actions: Vec::new(),
+            },
+            WorldInteraction {
+                id: "open_apothecary_shop".to_string(),
+                label: "[F] Trade with Village Apothecary".to_string(),
+                kind: InteractionKind::NpcTalk {
+                    npc_name: "Village Apothecary".to_string(),
+                },
+                position: Vec3::new(4.5, 65.0, 2.0),
+                radius: 3.4,
+                box_size: None,
+                event_name: "Village Apothecary".to_string(),
+                one_shot: false,
+                triggered: false,
+                mc_command: String::new(),
+                rhai_snippet: String::new(),
+                color_rgb: [248, 208, 62],
+                invisible_in_play: false,
+                repeatable: true,
+                inside_last_frame: false,
+                actions: Vec::new(),
+            },
+        ],
+    };
+
+    let lighting = SceneLightingState {
+        lights: vec![
+            SceneLight {
+                id: 1,
+                name: "Village Stall Lantern".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(-3.0, 66.2, 2.0),
+                color_rgb: kelvin_to_rgb(2800.0),
+                kelvin: 2800.0,
+                use_kelvin: true,
+                intensity: 2.4,
+                range: 14.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.25,
+            },
+            SceneLight {
+                id: 2,
+                name: "Portal Arcane Glow".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(0.0, 67.5, 13.0),
+                color_rgb: [0.35, 0.82, 1.0],
+                kelvin: 7500.0,
+                use_kelvin: false,
+                intensity: 3.2,
+                range: 18.0,
+                volumetric_cone: true,
+                volumetric_opacity: 0.30,
+            },
+            SceneLight {
+                id: 3,
+                name: "Crypt Soul Beacon".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(0.0, 67.2, 35.0),
+                color_rgb: [0.28, 0.92, 0.98],
+                kelvin: 8200.0,
+                use_kelvin: false,
+                intensity: 2.8,
+                range: 20.0,
+                volumetric_cone: true,
+                volumetric_opacity: 0.28,
+            },
+        ],
+        selected_light: Some(0),
+        next_id: 10,
+        atmosphere: AtmosphereConfig {
+            preset: AtmospherePreset::ClearDay,
+            fog_enabled: true,
+            fog_color: [0.80, 0.78, 0.72],
+            fog_start: 24.0,
+            fog_end: 96.0,
+            haze_intensity: 0.18,
+            ambient_tint: [1.0, 0.96, 0.88],
+        },
+        emitters: Vec::new(),
+    };
+
+    let mut lens = CameraLensConfig::default();
+    lens.apply_preset(LensPreset::Cinema35mm);
+
+    let cinematics = CinematicsState {
+        lighting,
+        lens,
+        postfx: PostFxStack::from_preset(PostFxPreset::Clean),
+        actor_fx: BTreeMap::new(),
+        camera_cuts: Default::default(),
+        custom_presets: Vec::new(),
+    };
+
+    let ui_config = ExperienceUiConfig {
+        player_mode: PlayerControllerMode::VanillaMinecraft,
+        lane_runner: LaneRunnerConfig::default(),
+        main_menu: MainMenuConfig {
+            enabled: false,
+            title: "EMERALD VALE".to_string(),
+            subtitle: "100% Data-Driven Minecraft 26.3 RPG".to_string(),
+            bg_camera_pos: [-8.0, 68.0, -6.0],
+            bg_camera_target: [0.0, 65.5, 8.0],
+            theme: MenuStyle::VanillaMinecraft,
+            buttons: vec![
+                MenuButtonDef {
+                    label: "Begin Adventure".to_string(),
+                    action: MenuButtonAction::StartExperience,
+                },
+                MenuButtonDef {
+                    label: "Quit to Editor".to_string(),
+                    action: MenuButtonAction::QuitToEditor,
+                },
+            ],
+        },
+        hud: HudLayoutConfig {
+            show_objective: false,
+            show_score_counter: false,
+            objective_text: String::new(),
+            score_label: "GOLD".to_string(),
+            score_value: 0,
+            coins_value: 0,
+            speed_value: 0.0,
+        },
+        text_style: TextStyleConfig::from_preset(TextStylePreset::CinematicTypewriter),
+    };
+
+    let mut overrides = EngineOverrides::vanilla_1to1();
+    overrides.hud_mode = HudOverrideMode::Vanilla1To1;
+    overrides.camera_mode = CameraOverrideMode::VanillaPlayer;
+    overrides.play_gamemode = PlayGamemode::Adventure;
+    overrides.allow_vanilla_inventory = false;
+    overrides.allow_villager_trading = false;
+    overrides.allow_vanilla_containers = false;
+    overrides.allow_item_drop = false;
+    overrides.interact_key = InteractKey::KeyF;
+    overrides.cinematics_fx = true;
+    overrides.logic_and_scripts = true;
+
+    let mut rpg_world = WorldProject::new(
+        "Emerald Vale RPG",
+        WorldTemplate::Superflat {
+            seed: 202608,
+            preset: DEFAULT_SUPERFLAT_PRESET.to_string(),
+            structures: false,
+        },
+    );
+    rpg_world.id = "emerald_vale_rpg".to_string();
+    rpg_world.folder_name = "emerald_vale_rpg".to_string();
+    rpg_world.creative = false;
+    let mut world_mgr = WorldProjectManager::default();
+    let idx = world_mgr.add_or_update(rpg_world);
+    world_mgr.select(idx);
+
+    let mut extensions = BTreeMap::new();
+    extensions.insert(LOGIC_EXTENSION_KEY.to_string(), graph.to_value());
+    extensions.insert(
+        RULES_EXTENSION_KEY.to_string(),
+        GameRules::default().to_value(),
+    );
+    extensions.insert(
+        "behaviors".to_string(),
+        BehaviorRegistry::default_behaviors().to_value(),
+    );
+    extensions.insert("cinematics".to_string(), cinematics.to_json_value());
+    extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
+    extensions.insert(NPC_WORLD_EXTENSION_KEY.to_string(), npc_world.to_value());
+    extensions.insert(
+        DIALOGUE_TREE_EXTENSION_KEY.to_string(),
+        DialogueTree::demo_twine_story().to_extension_value(),
+    );
+    extensions.insert("time_of_day".to_string(), serde_json::json!(0.18));
+    extensions.insert("world_spawn".to_string(), serde_json::json!([0.5, 64.0, -4.5]));
+    extensions.insert(
+        "experience_name".to_string(),
+        serde_json::Value::String("Emerald Vale RPG".to_string()),
+    );
+    extensions.insert(
+        "rhai_script".to_string(),
+        serde_json::Value::String(rhai_src.to_string()),
+    );
+    if let Ok(val) = world_mgr.to_extension_value() {
+        extensions.insert(WorldProjectManager::EXTENSION_KEY.to_string(), val);
+    }
+    overrides.save_to_extensions(&mut extensions);
+    rpg.write_extensions(&mut extensions);
+    scene_registry.write_extensions(&mut extensions);
+    sequencer.write_extensions(&mut extensions);
+
+    Sequence {
+        name: "Emerald Vale RPG".to_string(),
+        duration: 5.0,
+        fps: 30.0,
+        current_time: 0.0,
+        playing: false,
+        looping: false,
+        time_scale: 1.0,
+        camera: cam_village,
+        actors: vec![elder_actor, sentinel_actor],
+        trigger: NarrativeTrigger {
+            name: "village_square".to_string(),
+            center: Vec3::new(0.0, 65.5, 0.0),
+            size: Vec3::new(6.0, 3.0, 6.0),
+            dialogue: Vec::new(),
+        },
+        world_edits: edits,
+        audio_clips: Vec::new(),
+        extra_sequences: Vec::new(),
+        extensions,
+    }
+}
+
+/// Builds **Emerald Kingdom 2D** — a complete, authorable single-level Mario-style 2D Orthographic
+/// Side-Scroller platformer built out of real Minecraft 26.3 blocks & mobs (`?` Gold Lucky Blocks,
+/// Breakable Bricks, Green Terracotta Warp Pipes, Slime Bounce Pads, Lava Ravine, Staircase,
+/// Goal Flagpole & Castle) with optional 1-click Retro CRT + Fisheye GPU Post-FX!
+pub fn build_sidescroller_2d_experience() -> Sequence {
+    let origin = IVec3::new(0, 64, 0);
+    let world_edits: Vec<VoxelBlockPatch> = build_sidescroller_world_blocks(origin)
+        .into_iter()
+        .map(|(p, id)| patch(p.x, p.y, p.z, &id))
+        .collect();
+
+    let mut cam = CameraTrack::default();
+    cam.set_key(
+        0.0,
+        CameraPose {
+            position: Vec3::new(10.0, 67.5, 18.5),
+            target: Vec3::new(10.0, 67.5, 0.5),
+            fov_degrees: 35.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::Linear,
+    );
+
+    let lighting = SceneLightingState {
+        lights: vec![
+            SceneLight {
+                id: 1,
+                name: "Meadow Lantern".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(0.5, 66.2, -0.5),
+                color_rgb: kelvin_to_rgb(2800.0),
+                kelvin: 2800.0,
+                use_kelvin: true,
+                intensity: 1.5,
+                range: 12.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.0,
+            },
+            SceneLight {
+                id: 2,
+                name: "Ravine Lava Glow".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(55.0, 63.5, 0.0),
+                color_rgb: kelvin_to_rgb(1800.0),
+                kelvin: 1800.0,
+                use_kelvin: true,
+                intensity: 2.2,
+                range: 18.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.0,
+            },
+        ],
+        selected_light: None,
+        next_id: 3,
+        atmosphere: AtmosphereConfig::from_preset(AtmospherePreset::ClearDay),
+        emitters: Vec::new(),
+    };
+
+    let cinematics = CinematicsState {
+        lighting,
+        lens: CameraLensConfig::default(),
+        postfx: PostFxStack::from_preset(PostFxPreset::Clean),
+        ..Default::default()
+    };
+
+    let overrides = EngineOverrides {
+        hud_mode: HudOverrideMode::CustomOnly,
+        camera_mode: CameraOverrideMode::SideScroller2D,
+        play_gamemode: PlayGamemode::CustomLocked,
+        allow_vanilla_inventory: false,
+        allow_villager_trading: false,
+        allow_vanilla_containers: false,
+        allow_vanilla_entity_interact: false,
+        allow_item_drop: false,
+        allow_block_breaking: false,
+        allow_block_placing: false,
+        sidescroller_orthographic: true,
+        sidescroller_ortho_half_height: 7.5,
+        sidescroller_camera_distance: 18.0,
+        sidescroller_lookahead: 2.2,
+        cinematics_fx: true,
+        logic_and_scripts: true,
+        ..EngineOverrides::vanilla_1to1()
+    };
+
+    let mut sc_world = WorldProject::new(
+        "Emerald Kingdom 2D",
+        WorldTemplate::EmptyVoid {
+            seed: 1985,
+            starter_platform: false,
+        },
+    );
+    sc_world.id = "sidescroller_2d".to_string();
+    sc_world.folder_name = "sidescroller_2d".to_string();
+    sc_world.creative = false;
+    let mut world_mgr = WorldProjectManager::default();
+    let idx = world_mgr.add_or_update(sc_world);
+    world_mgr.select(idx);
+
+    let mut extensions = BTreeMap::new();
+    extensions.insert(
+        "cinematics".to_string(),
+        serde_json::to_value(&cinematics).unwrap_or(serde_json::Value::Null),
+    );
+    extensions.insert(
+        SIDESCROLLER_EXTENSION_KEY.to_string(),
+        serde_json::to_value(SideScrollerConfig::default()).unwrap_or(serde_json::Value::Null),
+    );
+    extensions.insert("time_of_day".to_string(), serde_json::json!(0.22));
+    extensions.insert("world_spawn".to_string(), serde_json::json!([2.5, 64.0, 0.5]));
+    extensions.insert(
+        "experience_name".to_string(),
+        serde_json::Value::String("Emerald Kingdom 2D".to_string()),
+    );
+    if let Ok(val) = world_mgr.to_extension_value() {
+        extensions.insert(WorldProjectManager::EXTENSION_KEY.to_string(), val);
+    }
+    overrides.save_to_extensions(&mut extensions);
+
+    Sequence {
+        name: "Emerald Kingdom 2D".to_string(),
+        duration: 5.0,
+        fps: 30.0,
+        current_time: 0.0,
+        playing: false,
+        looping: false,
+        time_scale: 1.0,
+        camera: cam,
+        actors: Vec::new(),
+        trigger: NarrativeTrigger {
+            name: "world_1_1".to_string(),
+            center: Vec3::new(10.0, 66.0, 0.5),
+            size: Vec3::new(6.0, 3.0, 2.0),
+            dialogue: Vec::new(),
+        },
+        world_edits,
         audio_clips: Vec::new(),
         extra_sequences: Vec::new(),
         extensions,
@@ -2733,6 +4026,181 @@ mod tests {
         let doom_json = serde_json::to_string(&doom).expect("serialize doomcraft");
         let doom_rt: Sequence = serde_json::from_str(&doom_json).expect("roundtrip doomcraft");
         assert_experience_valid(&doom_rt, PlayerControllerMode::ClassicDoomFps);
+
+        let fishing = build_riverfront_fishing_experience();
+        assert_experience_valid(&fishing, PlayerControllerMode::OverTheShoulderFishing);
+        let fishing_ov = EngineOverrides::load_from_extensions(&fishing.extensions);
+        assert_eq!(fishing_ov.hud_mode, HudOverrideMode::CustomOnly);
+        assert_eq!(
+            fishing_ov.camera_mode,
+            CameraOverrideMode::OverTheShoulderFishing
+        );
+        assert!(fishing.world_edits.iter().any(|e| e.block_id == "minecraft:water"));
+        assert!(fishing.world_edits.iter().any(|e| e.block_id == "minecraft:spruce_leaves"));
+        let fishing_json = serde_json::to_string(&fishing).expect("serialize fishing");
+        let fishing_rt: Sequence =
+            serde_json::from_str(&fishing_json).expect("roundtrip fishing");
+        assert_experience_valid(&fishing_rt, PlayerControllerMode::OverTheShoulderFishing);
+
+        let rpg = build_emerald_vale_rpg_experience();
+        assert_experience_valid(&rpg, PlayerControllerMode::VanillaMinecraft);
+        let rpg_ov = EngineOverrides::load_from_extensions(&rpg.extensions);
+        assert_eq!(rpg_ov.play_gamemode, PlayGamemode::Adventure);
+        assert!(rpg_ov.vanilla_inventory_blocked());
+        assert_eq!(rpg_ov.interact_key, InteractKey::KeyF);
+        let surfer_ov_check = EngineOverrides::load_from_extensions(&runner.extensions);
+        assert_eq!(surfer_ov_check.play_gamemode, PlayGamemode::CustomLocked);
+        assert!(surfer_ov_check.vanilla_inventory_blocked());
+        assert!(surfer_ov_check.vanilla_hotbar_blocked());
+        let fishing_ov_check = EngineOverrides::load_from_extensions(&fishing.extensions);
+        assert_eq!(fishing_ov_check.play_gamemode, PlayGamemode::CustomLocked);
+        assert!(fishing_ov_check.vanilla_inventory_blocked());
+        let rpg_data = RpgProject::from_extensions(&rpg.extensions);
+        assert!(
+            rpg_data.validate().is_empty(),
+            "Emerald Vale RPG validation errors: {:?}",
+            rpg_data.validate()
+        );
+        let regions = SceneRegistry::from_extensions(&rpg.extensions);
+        assert_eq!(regions.scenes.len(), 2);
+        let seq_doc = SequencerDoc::from_extensions(&rpg.extensions);
+        assert_eq!(seq_doc.cameras.len(), 2);
+        assert!(seq_doc.clip("crypt_reveal").is_some());
+        let mut rhai_rpg = studio_scripting::ScriptRuntime::default();
+        rhai_rpg.source = rpg.extensions["rhai_script"]
+            .as_str()
+            .expect("rhai_script")
+            .to_string();
+        rhai_rpg
+            .compile()
+            .expect("Emerald Vale Rhai script compiles cleanly");
+    }
+
+    #[test]
+    fn emerald_vale_rpg_completes_quest_and_pie_restores_bit_exact() {
+        use crate::ui::{StudioCommand, StudioRuntimeMode, StudioState};
+        use studio_gameplay::QuestStatus;
+        use studio_logic::{LogicEffect, LogicEvent};
+
+        let mut state = StudioState::default();
+        state.sequence = build_emerald_vale_rpg_experience();
+        state.sync_extensions_from_sequence();
+        state.sync_extensions_to_sequence();
+
+        let pre_play_json = serde_json::to_string(&state.sequence).expect("pre-play json");
+
+        // Enter Play-in-Editor (captures bit-exact snapshot + spawns RPG session)
+        state.set_runtime_mode(StudioRuntimeMode::PlayInHorizon);
+        assert!(state.play_session.is_some());
+        assert!(state.rpg_session.is_some());
+        let spawn_cmds = state.take_commands();
+        assert!(
+            spawn_cmds
+                .iter()
+                .any(|c| matches!(c, StudioCommand::RpgSpawnAgent { .. })),
+            "RPG spawners must use native StudioCommand::RpgSpawnAgent"
+        );
+        assert!(
+            !spawn_cmds.iter().any(|c| matches!(
+                c,
+                StudioCommand::RunMcCommand(s) if s.contains("/tag") || s.contains("/tp") || s.contains("/kill")
+            )),
+            "RPG spawn must NEVER emit blocking /tag, /tp, or /kill slash commands: {spawn_cmds:?}"
+        );
+
+        // Tick RPG FSM patrol and verify agent movement uses native zero-blocking RpgMoveAgent (NEVER /tp!)
+        state.tick_runtime(0.05);
+        let move_cmds = state.take_commands();
+        assert!(
+            move_cmds
+                .iter()
+                .any(|c| matches!(c, StudioCommand::RpgMoveAgent { .. })),
+            "Patrolling RPG agents must emit native StudioCommand::RpgMoveAgent"
+        );
+        assert!(
+            !move_cmds.iter().any(|c| matches!(c, StudioCommand::RunMcCommand(s) if s.contains("/tp"))),
+            "RPG FSM movement must NEVER emit blocking /tp commands: {move_cmds:?}"
+        );
+
+        // Record a simulated gameplay block mutation inside the PIE WorldChangeJournal
+        if let Some(snap) = &mut state.play_session {
+            snap.journal
+                .record_block(IVec3::new(1, 64, 1), "minecraft:grass_block");
+        }
+        state.apply_logic_effects(vec![
+            LogicEffect::MoveNpc {
+                npc: "Elder Rowan".to_string(),
+                target: [5.0, 64.0, 5.0],
+                speed: 4.0,
+            },
+            LogicEffect::PlaceBlock {
+                pos: [1, 64, 1],
+                state: "minecraft:gold_block".to_string(),
+            },
+        ]);
+        state.tick_runtime(0.05);
+
+        // Drive Emerald Vale quest purely via unified reactive signals:
+        // 1) Talk to Elder Rowan -> advances stage to `clear_crypt` & fires OnQuestUpdated -> starts `crypt_reveal` cutscene!
+        state.dispatch_live_mc_event(LogicEvent::NpcInteract {
+            npc: "Elder Rowan".to_string(),
+        });
+        assert!(
+            state.cutscene.is_active(),
+            "OnQuestUpdated should start non-destructive crypt_reveal cutscene"
+        );
+        state.tick_runtime(0.5);
+
+        // 2) Defeat 3 zombie_grunts & loot ancient_relic -> completes quest + triggers Level Up!
+        for _ in 0..3 {
+            state.dispatch_live_mc_event(LogicEvent::EntityDied {
+                entity: "zombie_grunt".to_string(),
+                killer: "player".to_string(),
+            });
+        }
+        state.dispatch_live_mc_event(LogicEvent::ItemPickedUp {
+            item: "ancient_relic".to_string(),
+            count: 1,
+        });
+
+        let sess = state.rpg_session.as_ref().expect("rpg session active");
+        assert_eq!(
+            sess.quests.status("restless_crypt"),
+            QuestStatus::Completed,
+            "Emerald Vale quest must complete from data-driven signals"
+        );
+        assert!(
+            sess.player.get("level") >= 2.0,
+            "Reward XP should trigger Level Up (got level={})",
+            sess.player.get("level")
+        );
+
+        // 3) Return to Editor Mode -> MUST restore authored Sequence bit-for-bit & queue RevertPieBlocks!
+        let _ = state.take_commands();
+        state.set_runtime_mode(StudioRuntimeMode::Editor);
+        let cmds = state.take_commands();
+        assert!(
+            cmds.iter().any(|c| matches!(c, StudioCommand::RevertPieBlocks { edits } if !edits.is_empty())),
+            "PIE exit must queue StudioCommand::RevertPieBlocks"
+        );
+        assert!(
+            cmds.iter().any(|c| matches!(c, StudioCommand::DespawnPieEntities)),
+            "PIE exit must queue native StudioCommand::DespawnPieEntities"
+        );
+        assert!(
+            !cmds.iter().any(|c| matches!(c, StudioCommand::RunMcCommand(s) if s.contains("/kill"))),
+            "PIE exit must NEVER emit noisy /kill @e chat commands: {cmds:?}"
+        );
+        assert!(state.rpg_session.is_none());
+        assert!(!state.cutscene.is_active());
+        assert!(state.runtime_actor_positions.is_empty());
+
+        state.sync_extensions_to_sequence();
+        let post_stop_json = serde_json::to_string(&state.sequence).expect("post-stop json");
+        assert_eq!(
+            pre_play_json, post_stop_json,
+            "PIE Stop must restore the authored Sequence JSON bit-for-bit with zero junk keyframes"
+        );
     }
 
     #[test]
@@ -2771,5 +4239,30 @@ mod tests {
                 .unwrap_or_else(|e| panic!("failed loading {}: {e}", path.display()));
             assert_experience_valid(&seq, expected_mode);
         }
+    }
+
+    #[test]
+    fn sidescroller_2d_and_vanilla_restrictions_are_authored_correctly() {
+        let sc = build_sidescroller_2d_experience();
+        assert!(sc.world_edits.len() > 2500);
+        let sc_ov = EngineOverrides::load_from_extensions(&sc.extensions);
+        assert_eq!(sc_ov.camera_mode, CameraOverrideMode::SideScroller2D);
+        assert!(sc_ov.sidescroller_orthographic);
+        assert!(sc_ov.villager_trading_blocked());
+        assert!(sc_ov.vanilla_containers_blocked());
+        assert!(sc_ov.vanilla_inventory_blocked());
+
+        let rpg = build_emerald_vale_rpg_experience();
+        let rpg_ov = EngineOverrides::load_from_extensions(&rpg.extensions);
+        assert_eq!(rpg_ov.play_gamemode, PlayGamemode::Adventure);
+        assert!(rpg_ov.villager_trading_blocked());
+        assert!(rpg_ov.vanilla_containers_blocked());
+        assert!(rpg_ov.vanilla_inventory_blocked());
+
+        let nar = build_narrative_adventure_experience();
+        let nar_ov = EngineOverrides::load_from_extensions(&nar.extensions);
+        assert_eq!(nar_ov.play_gamemode, PlayGamemode::Adventure);
+        assert!(nar_ov.villager_trading_blocked());
+        assert!(nar_ov.vanilla_containers_blocked());
     }
 }

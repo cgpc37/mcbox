@@ -13,17 +13,23 @@ pub const DEFAULT_SUPERFLAT_PRESET: &str =
 pub enum ShowcasePreset {
     AnimationSandbox,
     NarrativeAdventure,
+    SideScroller2D,
     MinecraftSurfer,
     DoomcraftFps,
+    RiverfrontFishing,
+    EmeraldValeRpg,
 }
 
 impl ShowcasePreset {
     /// All showcase presets in UI card display order.
-    pub const ALL: [ShowcasePreset; 4] = [
+    pub const ALL: [ShowcasePreset; 7] = [
         ShowcasePreset::AnimationSandbox,
         ShowcasePreset::NarrativeAdventure,
+        ShowcasePreset::SideScroller2D,
         ShowcasePreset::MinecraftSurfer,
         ShowcasePreset::DoomcraftFps,
+        ShowcasePreset::RiverfrontFishing,
+        ShowcasePreset::EmeraldValeRpg,
     ];
 
     /// Stable machine-readable identifier for CLI flags, scripts, and save metadata.
@@ -31,8 +37,11 @@ impl ShowcasePreset {
         match self {
             ShowcasePreset::AnimationSandbox => "animation_sandbox",
             ShowcasePreset::NarrativeAdventure => "narrative_adventure",
+            ShowcasePreset::SideScroller2D => "sidescroller_2d",
             ShowcasePreset::MinecraftSurfer => "minecraft_surfer",
             ShowcasePreset::DoomcraftFps => "doomcraft_fps",
+            ShowcasePreset::RiverfrontFishing => "riverfront_fishing",
+            ShowcasePreset::EmeraldValeRpg => "emerald_vale_rpg",
         }
     }
 
@@ -41,8 +50,11 @@ impl ShowcasePreset {
         match self {
             ShowcasePreset::AnimationSandbox => "Animation Sandbox",
             ShowcasePreset::NarrativeAdventure => "Narrative Adventure",
+            ShowcasePreset::SideScroller2D => "Emerald Kingdom 2D",
             ShowcasePreset::MinecraftSurfer => "Minecraft Surfer",
             ShowcasePreset::DoomcraftFps => "DOOMCRAFT: Deep Dark",
+            ShowcasePreset::RiverfrontFishing => "Riverfront Fishing",
+            ShowcasePreset::EmeraldValeRpg => "Emerald Vale RPG",
         }
     }
 
@@ -55,11 +67,20 @@ impl ShowcasePreset {
             ShowcasePreset::NarrativeAdventure => {
                 "Built Shrine • Branching Dialogues • Triggers & Choices"
             }
+            ShowcasePreset::SideScroller2D => {
+                "2D Orthographic Mario-Style Level • ? Lucky Blocks • Real Mobs • Retro CRT"
+            }
             ShowcasePreset::MinecraftSurfer => {
                 "Infinite 3-Lane Runner • Warden Chaser • Custom Menu"
             }
             ShowcasePreset::DoomcraftFps => {
                 "Classic DOOM E1M1 • 4 Weapons • Zombies, Creepers & Warden Boss"
+            }
+            ShowcasePreset::RiverfrontFishing => {
+                "Boat Intro • Over-Shoulder 3P • Stardew Fishing Bar & Catch Showcase"
+            }
+            ShowcasePreset::EmeraldValeRpg => {
+                "Data-Driven Quests • Villager/Trader NPCs • Shop, Loot & Crypt"
             }
         }
     }
@@ -69,8 +90,11 @@ impl ShowcasePreset {
         match self {
             ShowcasePreset::AnimationSandbox => "Cinema",
             ShowcasePreset::NarrativeAdventure => "Story",
+            ShowcasePreset::SideScroller2D => "2D Mario",
             ShowcasePreset::MinecraftSurfer => "Arcade",
             ShowcasePreset::DoomcraftFps => "FPS",
+            ShowcasePreset::RiverfrontFishing => "Cozy",
+            ShowcasePreset::EmeraldValeRpg => "RPG",
         }
     }
 
@@ -79,8 +103,11 @@ impl ShowcasePreset {
         match self {
             ShowcasePreset::AnimationSandbox => "showcase_animation_sandbox",
             ShowcasePreset::NarrativeAdventure => "showcase_narrative_adventure",
+            ShowcasePreset::SideScroller2D => "sidescroller_2d",
             ShowcasePreset::MinecraftSurfer => "showcase_minecraft_surfer",
             ShowcasePreset::DoomcraftFps => "showcase_doomcraft_fps",
+            ShowcasePreset::RiverfrontFishing => "showcase_riverfront_fishing",
+            ShowcasePreset::EmeraldValeRpg => "emerald_vale_rpg",
         }
     }
 }

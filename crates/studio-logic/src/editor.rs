@@ -9,14 +9,24 @@
 //! - Box selection, `Ctrl+D` duplicate, `Delete` remove, `F`/`Home` frame all, and minimap
 
 use crate::graph::{
-    CompareOp, Diagnostic, DiagnosticSeverity, NodeCategory, NodeGraph, NodeId, NodeKind,
-    NodeSchema, PortKind, Value,
+    CompareOp, Diagnostic, DiagnosticSeverity, MathOperator, NodeCategory, NodeGraph, NodeId,
+    NodeKind, NodeSchema, PortKind, Value,
 };
 use egui::{
     Align2, Color32, CornerRadius, FontId, Id, Key, Order, PointerButton, Pos2, Rect, RichText,
     Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, UiBuilder, Vec2,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use studio_ui_kit::icons::{paint_close_x, paint_search};
+use studio_ui_kit::tokens::{
+    ACCENT_GREEN, ACCENT_GREEN_BRIGHT, ACCENT_GREEN_FILL, ACCENT_GREEN_SOLID_BG, AMBER, BG_PANEL,
+    BG_SURFACE, BG_VOID, BORDER_STRONG, BORDER_SUBTLE, CHIP_RADIUS_U8, CORNER_RADIUS_U8,
+    DANGER_RED, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+};
+use studio_ui_kit::widgets::{
+    ButtonRole, PillTone, empty_state_card, icon_button, overlay_pill_frame, status_pill,
+    styled_button,
+};
 
 const MIN_ZOOM: f32 = 0.3;
 const MAX_ZOOM: f32 = 2.5;
@@ -26,10 +36,6 @@ pub const DEFAULT_ZOOM: f32 = 0.72;
 const INITIAL_FRAME_MIN_ZOOM: f32 = 0.62;
 const HEADER_H: f32 = 26.0;
 const PORT_ROW_H: f32 = 20.0;
-const ACCENT_GREEN: Color32 = Color32::from_rgb(91, 194, 54);
-const CANVAS_BG: Color32 = Color32::from_rgb(20, 22, 27);
-const CARD_BG: Color32 = Color32::from_rgb(31, 34, 41);
-const CARD_BORDER: Color32 = Color32::from_rgb(56, 61, 74);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PortSide {
@@ -241,7 +247,7 @@ pub fn node_editor(
     let painter = ui.painter().with_clip_rect(canvas_rect);
 
     // 1. Background & scalable dotted grid
-    painter.rect_filled(canvas_rect, CornerRadius::same(4), CANVAS_BG);
+    painter.rect_filled(canvas_rect, CornerRadius::same(CHIP_RADIUS_U8), BG_VOID);
     draw_dotted_grid(&painter, canvas_rect, state.pan, state.zoom);
 
     // Precompute schemas, card rectangles, and diagnostics once for this frame.
@@ -336,9 +342,25 @@ pub fn node_editor(
     // Toolbar occupies top-left strip; avoid treating clicks there as canvas clicks.
     let toolbar_rect = Rect::from_min_size(
         canvas_rect.min + Vec2::new(10.0, 10.0),
-        Vec2::new(340.0_f32.min(canvas_rect.width() - 20.0), 28.0),
+        Vec2::new(430.0_f32.min((canvas_rect.width() - 20.0).max(160.0)), 34.0),
     );
     let pointer_in_toolbar = pointer_pos.is_some_and(|p| toolbar_rect.contains(p));
+
+    // Centered empty-canvas onboarding card rect when graph has no nodes
+    let empty_card_rect = if graph.nodes.is_empty() && !state.palette_open {
+        let card_w = 320.0_f32.min((canvas_rect.width() - 32.0).max(180.0));
+        let card_h = 140.0;
+        let center = Pos2::new(
+            canvas_rect.center().x,
+            canvas_rect.center().y.max(toolbar_rect.bottom() + card_h * 0.5 + 12.0),
+        );
+        Some(Rect::from_center_size(center, Vec2::new(card_w, card_h)))
+    } else {
+        None
+    };
+    let pointer_in_empty_card = pointer_pos
+        .zip(empty_card_rect)
+        .is_some_and(|(p, r)| r.contains(p));
 
     // 2. Wheel zoom around cursor (0.3 - 2.5)
     if pointer_in_canvas && !state.palette_open && !pointer_in_minimap {
@@ -398,9 +420,9 @@ pub fn node_editor(
         let width = if is_exec { 2.8 } else { 2.0 } * state.zoom.clamp(0.55, 1.8);
 
         let wire_color = if hovered_mid || (hovered_curve && alt_down) {
-            Color32::from_rgb(245, 92, 92)
+            DANGER_RED
         } else if active_wire {
-            Color32::from_rgb(115, 240, 140)
+            ACCENT_GREEN_BRIGHT
         } else if hovered_curve {
             brighten(base_color, 30)
         } else {
@@ -415,24 +437,22 @@ pub fn node_editor(
         if active_wire {
             painter.add(Shape::line(
                 pts.clone(),
-                Stroke::new(width + 4.5, Color32::from_rgba_unmultiplied(91, 194, 54, 70)),
+                Stroke::new(width + 4.5, ACCENT_GREEN_FILL),
             ));
         }
         painter.add(Shape::line(pts, Stroke::new(width, wire_color)));
 
-        // Midpoint delete pill when hovered
+        // Midpoint delete pill when hovered (crisp vector X — zero tofu glyphs)
         if !state.palette_open
             && matches!(state.drag_mode, DragMode::None)
             && (hovered_mid || (hovered_curve && alt_down))
         {
             let r = (8.5 * state.zoom).clamp(7.0, 11.0);
-            painter.circle_filled(mid, r, Color32::from_rgb(210, 58, 58));
+            painter.circle_filled(mid, r, DANGER_RED);
             painter.circle_stroke(mid, r, Stroke::new(1.2, Color32::WHITE));
-            painter.text(
-                mid,
-                Align2::CENTER_CENTER,
-                "×",
-                FontId::proportional((12.0 * state.zoom).clamp(10.0, 15.0)),
+            paint_close_x(
+                &painter,
+                Rect::from_center_size(mid, Vec2::splat(r * 1.35)),
                 Color32::WHITE,
             );
             if lmb_pressed && !pointer_in_toolbar && !pointer_in_minimap {
@@ -530,7 +550,7 @@ pub fn node_editor(
         );
 
         // Card body
-        painter.rect_filled(card_rect, rounding, CARD_BG);
+        painter.rect_filled(card_rect, rounding, BG_SURFACE);
 
         // Header bar
         let header_h = HEADER_H * state.zoom;
@@ -556,13 +576,36 @@ pub fn node_editor(
             Stroke::new(1.0, Color32::from_black_alpha(90)),
         );
 
-        // Header text (icon + title + #id)
+        // Header vector category dot + title + #id (zero tofu emoji!)
         if state.zoom >= 0.36 {
+            let dot_r = (4.0 * state.zoom).clamp(2.5, 5.5);
+            let dot_center = Pos2::new(
+                header_rect.left() + 10.0 * state.zoom,
+                header_rect.center().y,
+            );
+            painter.circle_filled(
+                dot_center,
+                dot_r + 1.0,
+                Color32::from_black_alpha(110),
+            );
+            painter.circle_filled(
+                dot_center,
+                dot_r,
+                brighten(schema.color32(), 110),
+            );
+
+            let title_x = dot_center.x + dot_r + 6.0 * state.zoom;
+            let id_reserve = 36.0 * state.zoom;
+            let title_clip = Rect::from_min_max(
+                Pos2::new(title_x, header_rect.top()),
+                Pos2::new((header_rect.right() - id_reserve).max(title_x), header_rect.bottom()),
+            )
+            .intersect(canvas_rect);
             let font_sz = (12.0 * state.zoom).clamp(7.5, 18.0);
-            painter.text(
-                Pos2::new(header_rect.left() + 8.0 * state.zoom, header_rect.center().y),
+            painter.with_clip_rect(title_clip).text(
+                Pos2::new(title_x, header_rect.center().y),
                 Align2::LEFT_CENTER,
-                format!("{} {}", schema.icon, schema.title),
+                schema.title,
                 FontId::proportional(font_sz),
                 Color32::WHITE,
             );
@@ -584,14 +627,10 @@ pub fn node_editor(
                 header_rect.right() - 32.0 * state.zoom,
                 header_rect.center().y,
             );
-            painter.circle_filled(dot, 3.8 * state.zoom, Color32::from_rgb(130, 255, 160));
+            painter.circle_filled(dot, 3.8 * state.zoom, ACCENT_GREEN_BRIGHT);
         } else if let Some(ds) = node_diags.get(&node_id) {
             let has_err = ds.iter().any(|d| d.severity == DiagnosticSeverity::Error);
-            let badge_col = if has_err {
-                Color32::from_rgb(245, 78, 78)
-            } else {
-                Color32::from_rgb(245, 188, 66)
-            };
+            let badge_col = if has_err { DANGER_RED } else { AMBER };
             let dot = Pos2::new(
                 header_rect.right() - 30.0 * state.zoom,
                 header_rect.center().y,
@@ -672,7 +711,7 @@ pub fn node_editor(
         let border_stroke = if is_selected {
             Stroke::new(2.0, ACCENT_GREEN)
         } else {
-            Stroke::new(1.0, CARD_BORDER)
+            Stroke::new(1.0, BORDER_SUBTLE)
         };
         painter.rect_stroke(card_rect, rounding, border_stroke, StrokeKind::Inside);
 
@@ -735,6 +774,7 @@ pub fn node_editor(
     if lmb_pressed
         && pointer_in_canvas
         && !pointer_in_toolbar
+        && !pointer_in_empty_card
         && link_to_delete.is_none()
     {
         if state.palette_open {
@@ -916,6 +956,33 @@ pub fn node_editor(
         &diagnostics,
     );
 
+    // 8b. Guided empty-canvas state with 1-click "+ Add On Start Node" CTA
+    if let Some(empty_rect) = empty_card_rect {
+        let mut add_on_start = false;
+        ui.scope_builder(
+            UiBuilder::new()
+                .id_salt(ui.scope_id().with("logic_empty_state_card"))
+                .max_rect(empty_rect),
+            |ui| {
+                add_on_start = empty_state_card(
+                    ui,
+                    "Empty Logic Graph",
+                    "Connect Events, Conditions, and Actions to drive quests, NPCs, cutscenes, and triggers. Right-click anywhere or start with an On Start node.",
+                    Some("+ Add On Start Node"),
+                );
+            },
+        );
+        if add_on_start {
+            let center_graph = state.screen_to_graph(canvas_min, canvas_rect.center());
+            let nid = graph.add_node(
+                [center_graph[0] - 105.0, center_graph[1] - 32.0],
+                NodeKind::OnStart,
+            );
+            state.select_only(nid);
+            changed = true;
+        }
+    }
+
     // 9. Bottom-right minimap (with interactive click-pan)
     if let Some(mrect) = minimap_rect {
         let drag_pos = (lmb_down && matches!(state.drag_mode, DragMode::MinimapPan))
@@ -949,7 +1016,12 @@ pub fn node_editor(
 /// Returns `true` if the graph was modified.
 pub fn node_inspector(ui: &mut Ui, graph: &mut NodeGraph, node_id: NodeId) -> bool {
     let Some(node_idx) = graph.nodes.iter().position(|n| n.id == node_id) else {
-        ui.weak("Select a node on the canvas to inspect its properties.");
+        empty_state_card(
+            ui,
+            "No Node Selected",
+            "Click any node on the canvas to inspect its parameters, connections, and diagnostics.",
+            None,
+        );
         return false;
     };
 
@@ -961,21 +1033,21 @@ pub fn node_inspector(ui: &mut Ui, graph: &mut NodeGraph, node_id: NodeId) -> bo
         let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
         ui.painter()
             .circle_filled(dot_rect.center(), 5.0, schema.color32());
-        ui.strong(format!("{} {}  #{}", schema.icon, schema.title, node_id));
+        ui.label(
+            RichText::new(format!("{}  #{node_id}", schema.title))
+                .strong()
+                .color(TEXT_PRIMARY),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .small_button(RichText::new("Delete").color(Color32::from_rgb(235, 95, 95)))
-                .clicked()
-            {
+            if styled_button(ui, "Delete", ButtonRole::Danger).clicked() {
                 delete_node = true;
             }
         });
     });
-    ui.label(
-        RichText::new(format!("Category: {}", schema.category.label()))
-            .small()
-            .color(Color32::from_rgb(155, 165, 182)),
-    );
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Category:").small().color(TEXT_MUTED));
+        status_pill(ui, schema.category.label(), PillTone::Neutral);
+    });
     ui.separator();
 
     // Position
@@ -1038,8 +1110,13 @@ pub fn node_inspector(ui: &mut Ui, graph: &mut NodeGraph, node_id: NodeId) -> bo
         let mut remove_idx = None;
         for (i, label) in touching {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(label).monospace().small());
-                if ui.small_button("×").on_hover_text("Disconnect").clicked() {
+                ui.label(
+                    RichText::new(label)
+                        .monospace()
+                        .small()
+                        .color(TEXT_SECONDARY),
+                );
+                if icon_button(ui, 18.0, false, true, "Disconnect", paint_close_x).clicked() {
                     remove_idx = Some(i);
                 }
             });
@@ -1061,10 +1138,14 @@ pub fn node_inspector(ui: &mut Ui, graph: &mut NodeGraph, node_id: NodeId) -> bo
         ui.strong("Diagnostics");
         for d in diags {
             let col = match d.severity {
-                DiagnosticSeverity::Error => Color32::from_rgb(245, 92, 92),
-                DiagnosticSeverity::Warning => Color32::from_rgb(245, 192, 72),
+                DiagnosticSeverity::Error => DANGER_RED,
+                DiagnosticSeverity::Warning => AMBER,
             };
-            ui.label(RichText::new(format!("• {}", d.message)).small().color(col));
+            ui.horizontal(|ui| {
+                let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                ui.painter().circle_filled(dot_rect.center(), 3.2, col);
+                ui.label(RichText::new(&d.message).small().color(col));
+            });
         }
     }
 
@@ -1086,6 +1167,9 @@ fn node_width(kind: &NodeKind) -> f32 {
         | NodeKind::PlaceBlock { .. }
         | NodeKind::SetBlock { .. }
         | NodeKind::SummonEntity { .. }
+        | NodeKind::SpawnPrefab { .. }
+        | NodeKind::AdvanceObjective { .. }
+        | NodeKind::ModifyStat { .. }
         | NodeKind::RunMcCommand { .. }
         | NodeKind::RunRhaiScript { .. }
         | NodeKind::ShowSubtitle { .. }
@@ -1094,6 +1178,9 @@ fn node_width(kind: &NodeKind) -> f32 {
         | NodeKind::SetObjective { .. } => 248.0,
         NodeKind::CompareVar { .. }
         | NodeKind::SetVar { .. }
+        | NodeKind::MathOp { .. }
+        | NodeKind::OnQuestUpdated { .. }
+        | NodeKind::LoadScene { .. }
         | NodeKind::SetPostFx { .. }
         | NodeKind::NpcFollow { .. }
         | NodeKind::SetPlayerMode { .. }
@@ -1108,34 +1195,56 @@ fn estimate_node_height(kind: &NodeKind) -> f32 {
     let ports_rows = schema.inputs.len().max(schema.outputs.len());
     let ports_h = ports_rows as f32 * PORT_ROW_H + 10.0;
     let body_h = match kind {
-        NodeKind::OnStart | NodeKind::Branch => 4.0,
+        NodeKind::OnStart | NodeKind::OnPlayerRespawned | NodeKind::Branch => 4.0,
         NodeKind::OnTriggerEnter { .. }
+        | NodeKind::OnTriggerExit { .. }
         | NodeKind::OnNpcInteract { .. }
         | NodeKind::OnBlockPlaced { .. }
         | NodeKind::OnBlockBreak { .. }
         | NodeKind::OnBlockPlace { .. }
         | NodeKind::OnEntityInteract { .. }
+        | NodeKind::OnEntityDamaged { .. }
+        | NodeKind::OnEntityDied { .. }
         | NodeKind::OnItemUsed { .. }
+        | NodeKind::OnItemPickedUp { .. }
+        | NodeKind::OnKeyPressed { .. }
+        | NodeKind::OnVarChanged { .. }
+        | NodeKind::OnCustomEvent { .. }
+        | NodeKind::OnSequencerMarker { .. }
         | NodeKind::GetVar { .. }
         | NodeKind::Wait { .. }
+        | NodeKind::RandomChance { .. }
         | NodeKind::PlayCutscene { .. }
         | NodeKind::SwitchCamera { .. }
         | NodeKind::SetTimeOfDay { .. }
         | NodeKind::SetObjective { .. }
         | NodeKind::SetPlayerMode { .. }
-        | NodeKind::RunMcCommand { .. } => 30.0,
+        | NodeKind::RunMcCommand { .. }
+        | NodeKind::EmitEvent { .. }
+        | NodeKind::StartQuest { .. }
+        | NodeKind::SaveGame { .. }
+        | NodeKind::LoadGame { .. } => 30.0,
         NodeKind::OnTimer { .. }
+        | NodeKind::OnQuestUpdated { .. }
         | NodeKind::HasItem { .. }
         | NodeKind::PlayAnimation { .. }
         | NodeKind::GiveItem { .. }
+        | NodeKind::GiveCustomItem { .. }
+        | NodeKind::LoadScene { .. }
         | NodeKind::FadeScreen { .. }
         | NodeKind::SetPostFx { .. }
         | NodeKind::NpcFollow { .. }
         | NodeKind::PlaySound { .. }
         | NodeKind::SetGamerule { .. }
         | NodeKind::SetVanillaHudVisible { .. } => 54.0,
-        NodeKind::SetVar { .. } | NodeKind::PlaceBlock { .. } | NodeKind::SetBlock { .. } => 60.0,
+        NodeKind::SetVar { .. }
+        | NodeKind::PlaceBlock { .. }
+        | NodeKind::SetBlock { .. }
+        | NodeKind::SpawnPrefab { .. } => 60.0,
         NodeKind::CompareVar { .. }
+        | NodeKind::MathOp { .. }
+        | NodeKind::ModifyStat { .. }
+        | NodeKind::AdvanceObjective { .. }
         | NodeKind::MoveNpc { .. }
         | NodeKind::SummonEntity { .. } => 82.0,
         NodeKind::ShowSubtitle { .. } => 72.0,
@@ -1366,8 +1475,8 @@ fn truncate_label(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         s.to_string()
     } else {
-        let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
-        out.push('…');
+        let mut out: String = s.chars().take(max_chars.saturating_sub(3)).collect();
+        out.push_str("...");
         out
     }
 }
@@ -1391,8 +1500,9 @@ fn scale_ui_style(ui: &mut Ui, zoom: f32) {
 
 fn compact_node_summary(kind: &NodeKind) -> String {
     match kind {
-        NodeKind::OnStart | NodeKind::Branch => String::new(),
+        NodeKind::OnStart | NodeKind::OnPlayerRespawned | NodeKind::Branch => String::new(),
         NodeKind::OnTriggerEnter { zone } => format!("zone: {zone}"),
+        NodeKind::OnTriggerExit { zone } => format!("exit: {zone}"),
         NodeKind::OnNpcInteract { npc } => format!("npc: {npc}"),
         NodeKind::OnBlockPlaced { block } => format!("block: {block}"),
         NodeKind::OnBlockBreak { block_filter } => {
@@ -1429,7 +1539,7 @@ fn compact_node_summary(kind: &NodeKind) -> String {
         NodeKind::CompareVar { name, op, value } => {
             format!("${name} {} {}", op.symbol(), value.as_text())
         }
-        NodeKind::HasItem { item, count } => format!("{item} ×{count}"),
+        NodeKind::HasItem { item, count } => format!("{item} x{count}"),
         NodeKind::Wait { seconds } => format!("{seconds:.2}s"),
         NodeKind::PlayCutscene { sequence } => truncate_label(sequence, 24),
         NodeKind::SwitchCamera { camera } => truncate_label(camera, 24),
@@ -1449,7 +1559,7 @@ fn compact_node_summary(kind: &NodeKind) -> String {
         NodeKind::FadeScreen { to_black, seconds } => {
             format!("fade {:.0}% ({seconds:.1}s)", to_black * 100.0)
         }
-        NodeKind::SetObjective { text } => format!("★ {}", truncate_label(text, 22)),
+        NodeKind::SetObjective { text } => format!("Goal: {}", truncate_label(text, 22)),
         NodeKind::SetPostFx { preset, intensity } => {
             format!("{} ({:.0}%)", truncate_label(preset, 16), intensity * 100.0)
         }
@@ -1464,7 +1574,7 @@ fn compact_node_summary(kind: &NodeKind) -> String {
             format!("{speaker}: {}", truncate_label(text, 22))
         }
         NodeKind::PlaySound { sound, volume } => {
-            format!("♪ {} ({:.0}%)", truncate_label(sound, 16), volume * 100.0)
+            format!("SFX: {} ({:.0}%)", truncate_label(sound, 16), volume * 100.0)
         }
         NodeKind::RunMcCommand { command } => format!("/{}", truncate_label(command, 22)),
         NodeKind::SetBlock { pos, block_state } => format!(
@@ -1500,6 +1610,79 @@ fn compact_node_summary(kind: &NodeKind) -> String {
             truncate_label(layer, 12),
             if *visible { "show" } else { "hide" }
         ),
+        NodeKind::OnEntityDamaged { entity_filter } => {
+            if entity_filter.is_empty() {
+                "hurt: *".to_string()
+            } else {
+                format!("hurt: {}", truncate_label(entity_filter, 18))
+            }
+        }
+        NodeKind::OnEntityDied { entity_filter } => {
+            if entity_filter.is_empty() {
+                "died: *".to_string()
+            } else {
+                format!("died: {}", truncate_label(entity_filter, 18))
+            }
+        }
+        NodeKind::OnItemPickedUp { item } => {
+            if item.is_empty() {
+                "pickup: *".to_string()
+            } else {
+                format!("pickup: {}", truncate_label(item, 18))
+            }
+        }
+        NodeKind::OnKeyPressed { key } => format!("key: {key}"),
+        NodeKind::OnVarChanged { name } => format!("var: ${name}"),
+        NodeKind::OnQuestUpdated { quest, stage } => {
+            if stage.is_empty() {
+                format!("quest: {}", truncate_label(quest, 18))
+            } else {
+                format!(
+                    "{}: {}",
+                    truncate_label(quest, 12),
+                    truncate_label(stage, 10)
+                )
+            }
+        }
+        NodeKind::OnCustomEvent { name } => format!("ev: {}", truncate_label(name, 20)),
+        NodeKind::OnSequencerMarker { marker } => format!("marker: {}", truncate_label(marker, 18)),
+        NodeKind::EmitEvent { name } => format!("emit: {}", truncate_label(name, 20)),
+        NodeKind::ModifyStat {
+            target,
+            stat,
+            delta,
+        } => format!(
+            "{}.{stat} {:+.1}",
+            truncate_label(target, 10),
+            delta
+        ),
+        NodeKind::StartQuest { quest } => format!("start: {}", truncate_label(quest, 18)),
+        NodeKind::AdvanceObjective {
+            quest,
+            objective,
+            amount,
+        } => format!(
+            "{}/{} +{amount}",
+            truncate_label(quest, 10),
+            truncate_label(objective, 10)
+        ),
+        NodeKind::SpawnPrefab { prefab, pos } => format!(
+            "{} @ ({:.0},{:.0},{:.0})",
+            truncate_label(prefab, 14),
+            pos[0],
+            pos[1],
+            pos[2]
+        ),
+        NodeKind::LoadScene { scene, spawn } => format!(
+            "{} @ {}",
+            truncate_label(scene, 12),
+            truncate_label(spawn, 10)
+        ),
+        NodeKind::SaveGame { slot } => format!("save slot {slot}"),
+        NodeKind::LoadGame { slot } => format!("load slot {slot}"),
+        NodeKind::GiveCustomItem { item, count } => format!("+{count} {}", truncate_label(item, 16)),
+        NodeKind::RandomChance { p } => format!("{:.0}% chance", p * 100.0),
+        NodeKind::MathOp { op, a, b } => format!("{a:.1} {} {b:.1}", op.symbol()),
     }
 }
 
@@ -1514,8 +1697,11 @@ fn draw_inspector_fields(ui: &mut Ui, kind: &mut NodeKind) -> bool {
 fn draw_kind_fields(ui: &mut Ui, kind: &mut NodeKind, compact: bool) -> bool {
     let mut changed = false;
     match kind {
-        NodeKind::OnStart | NodeKind::Branch => {}
+        NodeKind::OnStart | NodeKind::OnPlayerRespawned | NodeKind::Branch => {}
         NodeKind::OnTriggerEnter { zone } => {
+            changed |= labeled_text(ui, "Zone", zone);
+        }
+        NodeKind::OnTriggerExit { zone } => {
             changed |= labeled_text(ui, "Zone", zone);
         }
         NodeKind::OnNpcInteract { npc } => {
@@ -1595,7 +1781,8 @@ fn draw_kind_fields(ui: &mut Ui, kind: &mut NodeKind, compact: bool) -> bool {
                                 .hint_text(format!("Option {}", i + 1)),
                         )
                         .changed();
-                    if ui.small_button("×").on_hover_text("Remove option").clicked() {
+                    if icon_button(ui, 18.0, false, true, "Remove option", paint_close_x).clicked()
+                    {
                         remove_idx = Some(i);
                     }
                 });
@@ -1945,6 +2132,161 @@ fn draw_kind_fields(ui: &mut Ui, kind: &mut NodeKind, compact: bool) -> bool {
             });
             changed |= ui.checkbox(visible, "Visible").changed();
         }
+        NodeKind::OnEntityDamaged { entity_filter } => {
+            changed |= labeled_text(ui, "Entity", entity_filter);
+            if !compact {
+                ui.label(
+                    RichText::new("Matches entity ID (e.g. minecraft:zombie); empty = any")
+                        .small()
+                        .weak(),
+                );
+            }
+        }
+        NodeKind::OnEntityDied { entity_filter } => {
+            changed |= labeled_text(ui, "Entity", entity_filter);
+            if !compact {
+                ui.label(
+                    RichText::new("Matches entity ID (e.g. minecraft:zombie); empty = any")
+                        .small()
+                        .weak(),
+                );
+            }
+        }
+        NodeKind::OnItemPickedUp { item } => {
+            changed |= labeled_text(ui, "Item", item);
+        }
+        NodeKind::OnKeyPressed { key } => {
+            changed |= labeled_text(ui, "Key", key);
+            if !compact {
+                ui.label(
+                    RichText::new("Key name (e.g. k, space, key.keyboard.k); empty = any")
+                        .small()
+                        .weak(),
+                );
+            }
+        }
+        NodeKind::OnVarChanged { name } => {
+            changed |= labeled_text(ui, "Var", name);
+        }
+        NodeKind::OnQuestUpdated { quest, stage } => {
+            changed |= labeled_text(ui, "Quest", quest);
+            changed |= labeled_text(ui, "Stage", stage);
+        }
+        NodeKind::OnCustomEvent { name } => {
+            changed |= labeled_text(ui, "Event", name);
+        }
+        NodeKind::OnSequencerMarker { marker } => {
+            changed |= labeled_text(ui, "Marker", marker);
+        }
+        NodeKind::EmitEvent { name } => {
+            changed |= labeled_text(ui, "Event", name);
+        }
+        NodeKind::ModifyStat {
+            target,
+            stat,
+            delta,
+        } => {
+            changed |= labeled_text(ui, "Target", target);
+            changed |= labeled_text(ui, "Stat", stat);
+            ui.horizontal(|ui| {
+                ui.label("Delta");
+                changed |= ui.add(egui::DragValue::new(delta).speed(0.5)).changed();
+            });
+        }
+        NodeKind::StartQuest { quest } => {
+            changed |= labeled_text(ui, "Quest", quest);
+        }
+        NodeKind::AdvanceObjective {
+            quest,
+            objective,
+            amount,
+        } => {
+            changed |= labeled_text(ui, "Quest", quest);
+            changed |= labeled_text(ui, "Obj", objective);
+            ui.horizontal(|ui| {
+                ui.label("Amt");
+                changed |= ui
+                    .add(egui::DragValue::new(amount).speed(1).range(1..=999))
+                    .changed();
+            });
+        }
+        NodeKind::SpawnPrefab { prefab, pos } => {
+            changed |= labeled_text(ui, "Prefab", prefab);
+            ui.horizontal(|ui| {
+                changed |= ui
+                    .add(egui::DragValue::new(&mut pos[0]).prefix("X ").speed(0.1))
+                    .changed();
+                changed |= ui
+                    .add(egui::DragValue::new(&mut pos[1]).prefix("Y ").speed(0.1))
+                    .changed();
+                changed |= ui
+                    .add(egui::DragValue::new(&mut pos[2]).prefix("Z ").speed(0.1))
+                    .changed();
+            });
+        }
+        NodeKind::LoadScene { scene, spawn } => {
+            changed |= labeled_text(ui, "Scene", scene);
+            changed |= labeled_text(ui, "Spawn", spawn);
+        }
+        NodeKind::SaveGame { slot } => {
+            ui.horizontal(|ui| {
+                ui.label("Slot");
+                changed |= ui
+                    .add(egui::DragValue::new(slot).speed(1).range(0..=9))
+                    .changed();
+            });
+        }
+        NodeKind::LoadGame { slot } => {
+            ui.horizontal(|ui| {
+                ui.label("Slot");
+                changed |= ui
+                    .add(egui::DragValue::new(slot).speed(1).range(0..=9))
+                    .changed();
+            });
+        }
+        NodeKind::GiveCustomItem { item, count } => {
+            changed |= labeled_text(ui, "Item", item);
+            ui.horizontal(|ui| {
+                ui.label("Qty");
+                changed |= ui
+                    .add(egui::DragValue::new(count).speed(1).range(1..=999))
+                    .changed();
+            });
+        }
+        NodeKind::RandomChance { p } => {
+            ui.horizontal(|ui| {
+                ui.label("Prob");
+                changed |= ui
+                    .add(egui::DragValue::new(p).speed(0.02).range(0.0..=1.0))
+                    .changed();
+            });
+        }
+        NodeKind::MathOp { op, a, b } => {
+            ui.horizontal(|ui| {
+                ui.label("Op");
+                egui::ComboBox::from_id_salt(ui.scope_id().with("math_op"))
+                    .selected_text(op.symbol())
+                    .width(56.0)
+                    .show_ui(ui, |ui| {
+                        for candidate in MathOperator::ALL {
+                            if ui
+                                .selectable_value(op, candidate, candidate.symbol())
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                changed |= ui
+                    .add(egui::DragValue::new(a).prefix("A ").speed(0.1))
+                    .changed();
+                changed |= ui
+                    .add(egui::DragValue::new(b).prefix("B ").speed(0.1))
+                    .changed();
+            });
+        }
     }
     changed
 }
@@ -2016,15 +2358,12 @@ fn draw_canvas_toolbar(
             .id_salt(ui.scope_id().with("logic_toolbar"))
             .max_rect(toolbar_rect),
         |ui| {
-            egui::Frame::NONE
-                .fill(Color32::from_rgba_unmultiplied(24, 27, 34, 225))
-                .stroke(Stroke::new(1.0, Color32::from_rgb(56, 62, 76)))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(egui::Margin::symmetric(6, 3))
+            overlay_pill_frame()
+                .inner_margin(egui::Margin::symmetric(8, 4))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        if ui
-                            .small_button(RichText::new("+ Add").color(ACCENT_GREEN))
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        if styled_button(ui, "+ Add", ButtonRole::Primary)
                             .on_hover_text("Add node (or right-click canvas)")
                             .clicked()
                         {
@@ -2035,29 +2374,74 @@ fn draw_canvas_toolbar(
                             state.palette_search.clear();
                             state.palette_just_opened = true;
                         }
-                        if ui
-                            .small_button("Frame (F)")
+                        if styled_button(ui, "Frame (F)", ButtonRole::Secondary)
                             .on_hover_text("Frame all nodes (F or Home)")
                             .clicked()
                         {
                             state.frame_all(graph, canvas_rect, false);
                         }
-                        if ui
-                            .small_button(format!("{:.0}%", state.zoom * 100.0))
-                            .on_hover_text("Reset zoom to 100%")
-                            .clicked()
+                        if styled_button(
+                            ui,
+                            &format!("{:.0}%", state.zoom * 100.0),
+                            ButtonRole::Ghost,
+                        )
+                        .on_hover_text("Reset zoom to 100%")
+                        .clicked()
                         {
                             state.zoom = 1.0;
                         }
-                        ui.separator();
-                        let (badge, col) = if errors > 0 {
-                            (format!("! {errors} err"), Color32::from_rgb(245, 92, 92))
-                        } else if warnings > 0 {
-                            (format!("! {warnings} warn"), Color32::from_rgb(245, 192, 72))
+
+                        // Minimap visibility toggle pill
+                        let map_btn = egui::Button::new(
+                            RichText::new("Map")
+                                .size(11.0)
+                                .color(if state.show_minimap {
+                                    Color32::WHITE
+                                } else {
+                                    TEXT_SECONDARY
+                                }),
+                        )
+                        .fill(if state.show_minimap {
+                            ACCENT_GREEN_SOLID_BG
                         } else {
-                            ("Valid".to_string(), ACCENT_GREEN)
+                            BG_SURFACE
+                        })
+                        .stroke(if state.show_minimap {
+                            Stroke::new(1.0, ACCENT_GREEN)
+                        } else {
+                            Stroke::new(1.0, BORDER_SUBTLE)
+                        })
+                        .corner_radius(CornerRadius::same(CHIP_RADIUS_U8));
+                        if ui
+                            .add(map_btn)
+                            .on_hover_text("Toggle navigation minimap")
+                            .clicked()
+                        {
+                            state.show_minimap = !state.show_minimap;
+                        }
+
+                        ui.separator();
+
+                        let (badge_text, tone) = if errors > 0 {
+                            (
+                                format!(
+                                    "{errors} {}",
+                                    if errors == 1 { "error" } else { "errors" }
+                                ),
+                                PillTone::Danger,
+                            )
+                        } else if warnings > 0 {
+                            (
+                                format!(
+                                    "{warnings} {}",
+                                    if warnings == 1 { "warning" } else { "warnings" }
+                                ),
+                                PillTone::Warn,
+                            )
+                        } else {
+                            ("Valid".to_string(), PillTone::Success)
                         };
-                        let resp = ui.label(RichText::new(badge).small().color(col));
+                        let resp = status_pill(ui, &badge_text, tone);
                         if !diagnostics.is_empty() {
                             resp.on_hover_ui(|ui| {
                                 for d in diagnostics.iter().take(12) {
@@ -2202,22 +2586,40 @@ fn draw_node_palette(
         .fixed_pos(pos)
         .show(ui.ctx(), |ui| {
             egui::Frame::NONE
-                .fill(Color32::from_rgb(26, 29, 36))
-                .stroke(Stroke::new(1.2, Color32::from_rgb(72, 78, 94)))
-                .corner_radius(CornerRadius::same(7))
+                .fill(BG_PANEL)
+                .stroke(Stroke::new(1.2, BORDER_STRONG))
+                .corner_radius(CornerRadius::same(CORNER_RADIUS_U8))
                 .inner_margin(egui::Margin::same(8))
                 .show(ui, |ui| {
                     ui.set_width(popup_w - 16.0);
-                    ui.label(RichText::new("Add Logic Node").strong());
-                    let search_resp = ui.add(
-                        egui::TextEdit::singleline(&mut state.palette_search)
-                            .hint_text("Search nodes...")
-                            .desired_width(f32::INFINITY),
+                    ui.label(
+                        RichText::new("Add Logic Node")
+                            .strong()
+                            .color(TEXT_PRIMARY),
                     );
-                    if state.palette_just_opened {
-                        search_resp.request_focus();
-                        state.palette_just_opened = false;
-                    }
+                    ui.add_space(3.0);
+                    egui::Frame::new()
+                        .fill(BG_VOID)
+                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(CORNER_RADIUS_U8))
+                        .inner_margin(egui::Margin::symmetric(6, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (icon_rect, _) =
+                                    ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                                paint_search(ui.painter(), icon_rect, TEXT_MUTED);
+                                let search_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut state.palette_search)
+                                        .hint_text("Search nodes...")
+                                        .frame(egui::Frame::NONE)
+                                        .desired_width(f32::INFINITY),
+                                );
+                                if state.palette_just_opened {
+                                    search_resp.request_focus();
+                                    state.palette_just_opened = false;
+                                }
+                            });
+                        });
                     ui.separator();
 
                     let query = state.palette_search.trim().to_lowercase();
@@ -2242,27 +2644,48 @@ fn draw_node_palette(
                                 if matches.is_empty() {
                                     continue;
                                 }
-                                ui.add_space(2.0);
-                                ui.label(
-                                    RichText::new(format!("{} {}", cat.icon(), cat.label()))
-                                        .small()
-                                        .strong()
-                                        .color(cat.color32()),
-                                );
+                                ui.add_space(3.0);
+                                ui.horizontal(|ui| {
+                                    let (dot_rect, _) =
+                                        ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                                    ui.painter().circle_filled(
+                                        dot_rect.center(),
+                                        4.0,
+                                        cat.color32(),
+                                    );
+                                    ui.label(
+                                        RichText::new(cat.label())
+                                            .small()
+                                            .strong()
+                                            .color(cat.color32()),
+                                    );
+                                });
                                 for tmpl in matches {
                                     let s = tmpl.schema();
                                     if first_match.is_none() {
                                         first_match = Some(tmpl.clone());
                                     }
-                                    if ui
-                                        .selectable_label(
-                                            false,
-                                            format!("  {} {}", s.icon, s.title),
-                                        )
-                                        .clicked()
-                                    {
-                                        chosen = Some(tmpl.clone());
-                                    }
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(6.0);
+                                        let (dot_rect, _) = ui.allocate_exact_size(
+                                            Vec2::splat(10.0),
+                                            Sense::hover(),
+                                        );
+                                        ui.painter().circle_filled(
+                                            dot_rect.center(),
+                                            3.0,
+                                            s.color32(),
+                                        );
+                                        if ui
+                                            .selectable_label(
+                                                false,
+                                                RichText::new(s.title).color(TEXT_PRIMARY),
+                                            )
+                                            .clicked()
+                                        {
+                                            chosen = Some(tmpl.clone());
+                                        }
+                                    });
                                 }
                             }
                         });
@@ -2294,4 +2717,32 @@ fn draw_node_palette(
     }
 
     spawned
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_graph_renders_guided_empty_state_and_preserves_default_zoom() {
+        let ctx = egui::Context::default();
+        let mut graph = NodeGraph::new();
+        let mut state = NodeEditorState::default();
+        assert!((DEFAULT_ZOOM - 0.72).abs() < 1e-6);
+        assert!(state.show_minimap);
+
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 600.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let resp = node_editor(ui, &mut graph, &mut state, &[]);
+                assert!(!resp.changed);
+                assert_eq!(resp.selected, None);
+            });
+        });
+        out.textures_delta.clear();
+        assert!((state.zoom - DEFAULT_ZOOM).abs() < 1e-5);
+    }
 }

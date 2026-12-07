@@ -14,17 +14,19 @@ use egui::{
     Align, Color32, CornerRadius, Key, Layout, Order, Painter, Pos2, Rect, RichText, ScrollArea,
     Sense, Shape, Stroke, StrokeKind, TextureId, Ui, Vec2,
 };
+use studio_ui_kit::icons::{paint_grid, paint_list};
+use studio_ui_kit::tokens::{
+    ACCENT_GREEN as KIT_ACCENT_GREEN, ACCENT_GREEN_FILL, ACCENT_GREEN_SOLID_BG, BG_HOVER,
+    BG_OVERLAY_PILL, BG_SURFACE, BG_VOID, BORDER_SUBTLE, CHIP_RADIUS_U8, CORNER_RADIUS_U8,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+};
+use studio_ui_kit::widgets::{
+    PillTone, card_frame, icon_button, property_row, property_slider_i32, search_filter_bar,
+    status_pill,
+};
 
-/// Minecraft-inspired selection accent green (`#5BC236`).
-pub const ACCENT_GREEN: Color32 = Color32::from_rgb(0x5B, 0xC2, 0x36);
-
-const SURFACE_DARK: Color32 = Color32::from_rgb(0x23, 0x26, 0x2D);
-const SURFACE_CARD: Color32 = Color32::from_rgb(0x2B, 0x2F, 0x38);
-const SURFACE_HOVER: Color32 = Color32::from_rgb(0x35, 0x3A, 0x45);
-const BORDER_MUTED: Color32 = Color32::from_rgb(0x3E, 0x44, 0x52);
-const TEXT_MUTED: Color32 = Color32::from_rgb(0x9E, 0xA6, 0xB4);
-const SELECTED_FILL: Color32 = Color32::from_rgba_premultiplied(0x22, 0x48, 0x16, 0x60);
-const TAB_ACTIVE_FILL: Color32 = Color32::from_rgba_premultiplied(0x24, 0x4E, 0x16, 0x80);
+/// Minecraft-inspired Studio brand accent green (unified with `studio_ui_kit::tokens::ACCENT_GREEN`).
+pub const ACCENT_GREEN: Color32 = KIT_ACCENT_GREEN;
 
 /// Persistent UI state for [`catalog_panel`].
 #[derive(Clone, Debug)]
@@ -114,79 +116,66 @@ pub fn catalog_panel(
         .map(|e| e.display_name.clone())
         .unwrap_or_else(|| display_name(&state.selected_id));
 
-    // --- 1. Top Header: "Block: <name>" + Search + Grid/List toggle ---
-    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-    let mut search_has_focus = false;
-    ui.horizontal(|ui| {
-        let total_w = ui.available_width();
-        let toggle_w = 24.0;
-        let search_w = (total_w * 0.44).clamp(84.0, 156.0);
-        let label_w = (total_w - search_w - toggle_w - 16.0).max(60.0);
+    // --- 1. Top Header: "Block: <name>" + Status Pill + Search Bar + Vector Grid/List Toggle ---
+    ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+    let matching = catalog.search_indices(&state.search, state.category);
 
+    ui.horizontal(|ui| {
+        let pill_reserve = 76.0;
+        let label_w = (ui.available_width() - pill_reserve).max(60.0);
         ui.allocate_ui_with_layout(
-            Vec2::new(label_w, 24.0),
+            Vec2::new(label_w, 20.0),
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.add(
                     egui::Label::new(
                         RichText::new(format!("Block: {selected_display}"))
                             .strong()
-                            .size(13.0),
+                            .size(12.5)
+                            .color(TEXT_PRIMARY),
                     )
                     .truncate(),
                 );
             },
         );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if !state.search.is_empty() {
+                status_pill(ui, &format!("{} found", matching.len()), PillTone::Info);
+            } else if let Some(entry) = selected_entry {
+                status_pill(ui, entry.category.label(), PillTone::Neutral);
+            }
+        });
+    });
 
-        let search_resp = ui.add_sized(
-            Vec2::new(search_w, 24.0),
-            egui::TextEdit::singleline(&mut state.search)
-                .hint_text("Search...")
-                .margin(egui::Margin::symmetric(6, 3)),
+    ui.horizontal(|ui| {
+        let toggle_size = 24.0;
+        let search_w = (ui.available_width() - toggle_size - 6.0).max(90.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(search_w, toggle_size),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                let _ = search_filter_bar(ui, &mut state.search, "Search blocks...");
+            },
         );
-        search_has_focus = search_resp.has_focus();
 
-        if !state.search.is_empty() && search_resp.clicked_elsewhere() {
-            // Keep search text intact; clear only via Escape or clear button below.
-        }
-        if search_has_focus && ui.input(|i| i.key_pressed(Key::Escape)) {
-            state.search.clear();
-        }
-
-        let view_icon = if state.compact_list_view { "▦" } else { "☰" };
         let view_tip = if state.compact_list_view {
             "Switch to 4-column icon grid"
         } else {
             "Switch to compact list view"
         };
-        if ui
-            .add_sized(
-                Vec2::new(toggle_w, 24.0),
-                egui::Button::new(view_icon)
-                    .corner_radius(CornerRadius::same(6))
-                    .fill(SURFACE_CARD),
-            )
-            .on_hover_text(view_tip)
-            .clicked()
-        {
+        let toggle_resp = if state.compact_list_view {
+            icon_button(ui, toggle_size, true, true, view_tip, paint_grid)
+        } else {
+            icon_button(ui, toggle_size, false, true, view_tip, paint_list)
+        };
+        if toggle_resp.clicked() {
             state.compact_list_view = !state.compact_list_view;
         }
     });
 
-    if !state.search.is_empty() {
-        ui.horizontal(|ui| {
-            let count = catalog.search_indices(&state.search, state.category).len();
-            ui.label(
-                RichText::new(format!("{count} matching blocks"))
-                    .small()
-                    .color(TEXT_MUTED),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Clear").clicked() {
-                    state.search.clear();
-                }
-            });
-        });
+    let search_has_focus = ui.ctx().egui_wants_keyboard_input();
+    if search_has_focus && !state.search.is_empty() && ui.input(|i| i.key_pressed(Key::Escape)) {
+        state.search.clear();
     }
 
     // Reserve exact space at the bottom so the BlockState inspector and 3x2 category bar
@@ -195,21 +184,20 @@ pub fn catalog_panel(
     let inspector_height = if prop_count == 0 {
         0.0
     } else {
-        let rows_h = (prop_count.min(4) as f32) * 26.0 + 18.0;
-        rows_h.min(132.0)
+        let rows_h = (prop_count.min(4) as f32) * 25.0 + 18.0;
+        rows_h.min(126.0)
     };
-    let category_bar_height = 66.0;
+    let category_bar_height = 60.0;
     let footer_reserved = inspector_height + category_bar_height + 16.0;
     let grid_height = (ui.available_height() - footer_reserved).max(96.0);
 
     // --- 2. Virtualized Scrollable Grid / List ---
-    let matching = catalog.search_indices(&state.search, state.category);
     let mut dragged_icon_id: Option<String> = None;
 
     egui::Frame::new()
-        .fill(SURFACE_DARK)
-        .corner_radius(CornerRadius::same(6))
-        .stroke(Stroke::new(1.0, BORDER_MUTED))
+        .fill(BG_VOID)
+        .corner_radius(CornerRadius::same(CORNER_RADIUS_U8))
+        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
         .inner_margin(egui::Margin::same(6))
         .show(ui, |ui| {
             ui.set_min_height(grid_height);
@@ -240,7 +228,14 @@ pub fn catalog_panel(
                                 Vec2::new(avail_w, row_h - 2.0),
                                 Sense::click_and_drag(),
                             );
-                            paint_list_row(ui.painter(), rect, entry, is_selected, tile_resp.hovered(), icons);
+                            paint_list_row(
+                                ui.painter(),
+                                rect,
+                                entry,
+                                is_selected,
+                                tile_resp.hovered(),
+                                icons,
+                            );
                             handle_tile_interaction(
                                 ui,
                                 entry,
@@ -254,7 +249,7 @@ pub fn catalog_panel(
                     });
                 state.scroll_offset = scroll_out.state.clamped_offset().y;
             } else {
-                // Responsive column count: targets 4 columns at standard ~260–340 px pane widths
+                // Responsive column count: targets 4 columns at standard ~260-340 px pane widths
                 let cols = ((avail_w + spacing) / 68.0).round().clamp(2.0, 8.0) as usize;
                 let cell_size =
                     ((avail_w - spacing * (cols.saturating_sub(1) as f32)) / cols as f32)
@@ -315,22 +310,19 @@ pub fn catalog_panel(
         let ghost = Rect::from_center_size(pointer + Vec2::new(16.0, 16.0), Vec2::splat(44.0));
         painter.rect(
             ghost,
-            CornerRadius::same(6),
-            Color32::from_rgba_unmultiplied(0x1E, 0x21, 0x28, 220),
+            CornerRadius::same(CORNER_RADIUS_U8),
+            BG_OVERLAY_PILL,
             Stroke::new(1.5, ACCENT_GREEN),
             StrokeKind::Inside,
         );
         paint_block_icon(&painter, ghost.shrink(5.0), &drag_id, icons);
     }
 
-    // --- 3. BlockState Property Inspector (e.g. "Level [ 0 v ]", Facing, Half, Waterlogged) ---
+    // --- 3. BlockState Property Inspector (compact & non-overflowing via property_row/slider) ---
     if let Some(entry) = selected_entry
         && !entry.properties.is_empty()
     {
-        egui::Frame::new()
-            .fill(SURFACE_CARD)
-            .corner_radius(CornerRadius::same(6))
-            .stroke(Stroke::new(1.0, BORDER_MUTED))
+        card_frame()
             .inner_margin(egui::Margin::symmetric(8, 6))
             .show(ui, |ui| {
                 let mut changed = false;
@@ -340,89 +332,87 @@ pub fn catalog_panel(
                     .max_height(max_prop_h)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        egui::Grid::new("studio_world_props_grid")
-                            .num_columns(2)
-                            .spacing(Vec2::new(8.0, 4.0))
-                            .striped(false)
-                            .show(ui, |ui| {
-                                for schema in &entry.properties {
-                                    let label = display_name(&schema.name);
-                                    ui.label(RichText::new(label).size(12.0).color(TEXT_MUTED));
+                        for schema in &entry.properties {
+                            let label = display_name(&schema.name);
+                            let current_val = state
+                                .current_state
+                                .props
+                                .get(&schema.name)
+                                .cloned()
+                                .or_else(|| entry.default_state.props.get(&schema.name).cloned())
+                                .unwrap_or_else(|| schema.kind.default_value());
 
-                                    let current_val = state
-                                        .current_state
-                                        .props
-                                        .get(&schema.name)
-                                        .cloned()
-                                        .or_else(|| {
-                                            entry.default_state.props.get(&schema.name).cloned()
-                                        })
-                                        .unwrap_or_else(|| schema.kind.default_value());
-
-                                    match &schema.kind {
-                                        PropertyKind::Bool => {
-                                            let mut b = current_val == "true";
-                                            if ui.checkbox(&mut b, "").changed() {
-                                                state.current_state.props.insert(
-                                                    schema.name.clone(),
-                                                    if b { "true" } else { "false" }.to_owned(),
-                                                );
-                                                changed = true;
-                                            }
+                            match &schema.kind {
+                                PropertyKind::Bool => {
+                                    property_row(ui, &label, None, |ui, _| {
+                                        let mut b = current_val == "true";
+                                        if ui.checkbox(&mut b, "").changed() {
+                                            state.current_state.props.insert(
+                                                schema.name.clone(),
+                                                if b { "true" } else { "false" }.to_owned(),
+                                            );
+                                            changed = true;
                                         }
-                                        PropertyKind::Enum(values) => {
-                                            let mut chosen = current_val.clone();
-                                            egui::ComboBox::from_id_salt((
-                                                "studio_world_prop",
-                                                &entry.id,
-                                                &schema.name,
-                                            ))
-                                            .selected_text(display_name(&chosen))
-                                            .width((ui.available_width() - 4.0).max(80.0))
-                                            .show_ui(ui, |ui| {
-                                                for opt in values {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut chosen,
-                                                            opt.clone(),
-                                                            display_name(opt),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        changed = true;
-                                                    }
-                                                }
-                                            });
-                                            if changed && chosen != current_val {
-                                                state
-                                                    .current_state
-                                                    .props
-                                                    .insert(schema.name.clone(), chosen);
-                                            }
-                                        }
-                                        PropertyKind::Int { min, max } => {
-                                            let mut num = current_val
-                                                .parse::<i32>()
-                                                .unwrap_or(*min)
-                                                .clamp(*min, *max);
-                                            if ui
-                                                .add(
-                                                    egui::Slider::new(&mut num, *min..=*max)
-                                                        .step_by(1.0),
-                                                )
-                                                .changed()
-                                            {
-                                                state
-                                                    .current_state
-                                                    .props
-                                                    .insert(schema.name.clone(), num.to_string());
-                                                changed = true;
-                                            }
-                                        }
-                                    }
-                                    ui.end_row();
+                                    });
                                 }
-                            });
+                                PropertyKind::Enum(values) => {
+                                    property_row(ui, &label, None, |ui, control_w| {
+                                        let mut chosen = current_val.clone();
+                                        let mut enum_changed = false;
+                                        egui::ComboBox::from_id_salt((
+                                            "studio_world_prop",
+                                            &entry.id,
+                                            &schema.name,
+                                        ))
+                                        .selected_text(display_name(&chosen))
+                                        .width((control_w - 4.0).max(60.0))
+                                        .show_ui(ui, |ui| {
+                                            for opt in values {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut chosen,
+                                                        opt.clone(),
+                                                        display_name(opt),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    enum_changed = true;
+                                                }
+                                            }
+                                        });
+                                        if enum_changed && chosen != current_val {
+                                            state
+                                                .current_state
+                                                .props
+                                                .insert(schema.name.clone(), chosen);
+                                            changed = true;
+                                        }
+                                    });
+                                }
+                                PropertyKind::Int { min, max } => {
+                                    let mut num = current_val
+                                        .parse::<i32>()
+                                        .unwrap_or(*min)
+                                        .clamp(*min, *max);
+                                    if property_slider_i32(
+                                        ui,
+                                        &label,
+                                        &mut num,
+                                        *min..=*max,
+                                        "",
+                                        None,
+                                    )
+                                    .changed()
+                                    {
+                                        state
+                                            .current_state
+                                            .props
+                                            .insert(schema.name.clone(), num.to_string());
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
                     });
 
                 if changed {
@@ -432,7 +422,7 @@ pub fn catalog_panel(
             });
     }
 
-    // --- 4. Pinned 3×2 Category Buttons at Bottom ---
+    // --- 4. Pinned 3x2 Category Buttons at Bottom ---
     let rows: [[(&str, Option<BlockCategory>); 3]; 2] = [
         [
             ("Building", Some(BlockCategory::Building)),
@@ -448,28 +438,35 @@ pub fn catalog_panel(
 
     let gap = 4.0;
     let btn_w = ((ui.available_width() - gap * 2.0) / 3.0).max(48.0);
-    let btn_h = 26.0;
+    let btn_h = 25.0;
 
     ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
     for row in rows {
         ui.horizontal(|ui| {
             for (label, cat) in row {
                 let active = state.category == cat;
-                let fill = if active { TAB_ACTIVE_FILL } else { SURFACE_CARD };
-                let stroke = if active {
-                    Stroke::new(1.5, ACCENT_GREEN)
+                let fill = if active {
+                    ACCENT_GREEN_SOLID_BG
                 } else {
-                    Stroke::new(1.0, BORDER_MUTED)
+                    BG_SURFACE
+                };
+                let stroke = if active {
+                    Stroke::new(1.2, ACCENT_GREEN)
+                } else {
+                    Stroke::new(1.0, BORDER_SUBTLE)
                 };
                 let text = if active {
-                    RichText::new(label).strong().color(Color32::WHITE).size(12.0)
+                    RichText::new(label)
+                        .strong()
+                        .color(Color32::WHITE)
+                        .size(11.5)
                 } else {
-                    RichText::new(label).color(Color32::from_rgb(0xD2, 0xD7, 0xE0)).size(12.0)
+                    RichText::new(label).color(TEXT_SECONDARY).size(11.5)
                 };
                 let btn = egui::Button::new(text)
                     .fill(fill)
                     .stroke(stroke)
-                    .corner_radius(CornerRadius::same(6));
+                    .corner_radius(CornerRadius::same(CORNER_RADIUS_U8));
                 if ui.add_sized(Vec2::new(btn_w, btn_h), btn).clicked() {
                     state.category = cat;
                 }
@@ -489,21 +486,27 @@ fn paint_grid_tile(
     icons: &dyn Fn(&str) -> Option<(TextureId, Rect)>,
 ) {
     let fill = if is_selected {
-        SELECTED_FILL
+        ACCENT_GREEN_FILL
     } else if hovered {
-        SURFACE_HOVER
+        BG_HOVER
     } else {
         Color32::TRANSPARENT
     };
     let stroke = if is_selected {
         Stroke::new(1.5, ACCENT_GREEN)
     } else if hovered {
-        Stroke::new(1.0, BORDER_MUTED)
+        Stroke::new(1.0, BORDER_SUBTLE)
     } else {
         Stroke::NONE
     };
     if fill != Color32::TRANSPARENT || stroke != Stroke::NONE {
-        painter.rect(rect, CornerRadius::same(6), fill, stroke, StrokeKind::Inside);
+        painter.rect(
+            rect,
+            CornerRadius::same(CORNER_RADIUS_U8),
+            fill,
+            stroke,
+            StrokeKind::Inside,
+        );
     }
     paint_block_icon(painter, rect.shrink(5.0), &entry.id, icons);
 }
@@ -517,9 +520,9 @@ fn paint_list_row(
     icons: &dyn Fn(&str) -> Option<(TextureId, Rect)>,
 ) {
     let fill = if is_selected {
-        SELECTED_FILL
+        ACCENT_GREEN_FILL
     } else if hovered {
-        SURFACE_HOVER
+        BG_HOVER
     } else {
         Color32::TRANSPARENT
     };
@@ -528,7 +531,13 @@ fn paint_list_row(
     } else {
         Stroke::NONE
     };
-    painter.rect(rect, CornerRadius::same(5), fill, stroke, StrokeKind::Inside);
+    painter.rect(
+        rect,
+        CornerRadius::same(CHIP_RADIUS_U8),
+        fill,
+        stroke,
+        StrokeKind::Inside,
+    );
 
     let icon_size = (rect.height() - 6.0).max(16.0);
     let icon_rect = Rect::from_min_size(
@@ -541,8 +550,8 @@ fn paint_list_row(
         Pos2::new(icon_rect.right() + 8.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         &entry.display_name,
-        egui::FontId::proportional(12.5),
-        Color32::from_rgb(0xE8, 0xEC, 0xF3),
+        egui::FontId::proportional(12.0),
+        TEXT_PRIMARY,
     );
 }
 
@@ -613,7 +622,7 @@ fn handle_tile_interaction(
         ui.label(RichText::new(&entry.id).small().color(TEXT_MUTED));
         ui.label(
             RichText::new(format!(
-                "{} • Drag to hotbar or press 1–9",
+                "{} · Drag to hotbar or press 1-9",
                 entry.category.label()
             ))
             .small()

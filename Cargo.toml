@@ -1,5 +1,6 @@
 ﻿[workspace]
 members = [
+    "crates/studio-ui-kit",
     "crates/studio-timeline",
     "crates/studio-rigging",
     "crates/studio-scripting",
@@ -12,6 +13,7 @@ members = [
     "crates/studio-engine",
 ]
 default-members = [
+    "crates/studio-ui-kit",
     "crates/studio-timeline",
     "crates/studio-rigging",
     "crates/studio-scripting",
