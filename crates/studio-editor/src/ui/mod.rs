@@ -16,6 +16,7 @@ pub mod command_palette;
 pub mod dope_sheet;
 pub mod graph_editor;
 pub mod inspector;
+pub mod mod_overlays;
 pub mod outliner;
 pub mod placeholders;
 pub mod pose_library;
@@ -1108,6 +1109,50 @@ pub enum StudioCommand {
         mod_id: String,
         enabled: bool,
     },
+    /// Closes the active Play Mode modded block overlay (and shuts any open container door/drawer).
+    CloseModOverlay,
+    /// Takes an item stack out of an interactive modded container slot into the player inventory.
+    ModContainerTakeSlot {
+        cell: [i32; 3],
+        slot: usize,
+    },
+    /// Stocks a sample item stack into the first empty slot of an interactive modded container.
+    ModContainerAddSample {
+        cell: [i32; 3],
+        item_id: String,
+        count: u8,
+    },
+    /// Starts live cooking of a real JAR recipe in a modded appliance (stove, microwave, toaster, etc.).
+    ModApplianceStartCook {
+        cell: [i32; 3],
+        recipe_id: String,
+    },
+    /// Collects the completed output item from a modded appliance into the player inventory.
+    ModApplianceCollectOutput {
+        cell: [i32; 3],
+    },
+    /// Turns a modded electricity generator ON or OFF and updates powered devices in range.
+    ModGeneratorSetActive {
+        cell: [i32; 3],
+        active: bool,
+    },
+    /// Refuels a modded electricity generator to 100% fuel reserve.
+    ModGeneratorRefuel {
+        cell: [i32; 3],
+    },
+    /// Remotely toggles a nearby smart-home furniture device from the Computer or Generator overlay.
+    ModSmartHomeToggleDevice {
+        cell: [i32; 3],
+    },
+    /// Re-analyzes Fase 3 mod subsystems & real JAR cooking recipes for one or all imported mods.
+    RefreshModSubsystems {
+        mod_id: Option<String>,
+    },
+    /// Scaffolds a cleanroom Horizon API 0.2 Rust/WASM companion crate under `.local/imported-mods/<mod_id>-wasm/`.
+    ScaffoldModWasm {
+        mod_id: String,
+        subsystems: Vec<String>,
+    },
     LoadExperience(PathBuf),
 }
 
@@ -1506,6 +1551,14 @@ pub struct StudioState {
     pub imported_mods: Vec<ImportedModSummary>,
     /// Last Java `.jar` import result or status notice shown in Block Palette / Mods UI.
     pub java_mod_import_status: Option<String>,
+    /// Active Play Mode interactive modal for a modded functional block (Container / Appliance / Generator / Computer).
+    pub active_mod_overlay: Option<mod_overlays::ActiveModOverlay>,
+    /// Whether the Fase 3 Mod Subsystems & Horizon WASM Porting modal is currently open.
+    pub mod_subsystems_open: bool,
+    /// Cached Fase 3 subsystem porting overviews synced from `studio-engine`.
+    pub mod_subsystem_plans: Vec<mod_overlays::ModSubsystemPlanView>,
+    /// Transient bottom-center OSD toast `(message, seconds_remaining)` for TV channels, lightswitches, etc.
+    pub mod_overlay_toast: Option<(String, f32)>,
 
     // Internal runtime helpers
     pre_play_primary_binding: ViewportCameraBinding,
@@ -1764,6 +1817,10 @@ impl Default for StudioState {
             last_exported_hmod_dir: None,
             imported_mods: Vec::new(),
             java_mod_import_status: None,
+            active_mod_overlay: None,
+            mod_subsystems_open: false,
+            mod_subsystem_plans: Vec::new(),
+            mod_overlay_toast: None,
             pre_play_primary_binding: ViewportCameraBinding::EditorPerspective,
             flash_record_time: 0.0,
             flash_record_accum: 0.0,
@@ -5218,7 +5275,9 @@ impl StudioState {
             let mut close_modal = false;
             let modal_open = self.command_palette_open
                 || self.world_hub_open
-                || self.shortcuts_modal_open;
+                || self.shortcuts_modal_open
+                || self.mod_subsystems_open
+                || self.active_mod_overlay.is_some();
 
             let consume_exact = |i: &mut egui::InputState,
                                  need_ctrl: bool,
@@ -5309,6 +5368,10 @@ impl StudioState {
                 self.command_palette_just_opened = false;
                 self.world_hub_open = false;
                 self.shortcuts_modal_open = false;
+                self.mod_subsystems_open = false;
+                if self.active_mod_overlay.is_some() {
+                    self.pending_commands.push(StudioCommand::CloseModOverlay);
+                }
                 return;
             }
             if modal_open {
@@ -6020,6 +6083,9 @@ impl StudioState {
         command_palette::draw_command_palette(self, ui.ctx());
         command_palette::draw_shortcuts_modal(self, ui.ctx());
         world_hub::draw_world_hub(self, ui.ctx());
+        mod_overlays::draw_active_mod_overlay(self, ui.ctx());
+        mod_overlays::draw_mod_subsystems_modal(self, ui.ctx());
+        mod_overlays::draw_mod_overlay_toast(self, ui.ctx());
     }
 
     /// Single-viewport convenience helper wrapping [`Self::draw_ui`].

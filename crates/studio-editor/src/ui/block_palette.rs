@@ -23,6 +23,19 @@ pub fn draw_block_palette(state: &mut StudioState, ui: &mut egui::Ui) {
         {
             state.pending_commands.push(StudioCommand::BrowseJavaModJar);
         }
+        if !state.imported_mods.is_empty()
+            && ui
+                .small_button("Subsystems")
+                .on_hover_text(
+                    "Open Fase 3 Mod Subsystems & Horizon API 0.2 WASM Porting Assistant",
+                )
+                .clicked()
+        {
+            state.mod_subsystems_open = true;
+            state
+                .pending_commands
+                .push(StudioCommand::RefreshModSubsystems { mod_id: None });
+        }
 
         let live_modded_blocks = state
             .block_catalog

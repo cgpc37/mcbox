@@ -717,6 +717,9 @@ pub fn mcp_tool_name_to_rpc_method(tool_name: &str) -> String {
         "studio_list_mod_behaviors" => "studio.list_mod_behaviors".to_string(),
         "studio_attach_mod_behavior" => "studio.attach_mod_behavior".to_string(),
         "studio_interact_block" => "studio.interact_block".to_string(),
+        "studio_analyze_mod_subsystems" => "studio.analyze_mod_subsystems".to_string(),
+        "studio_scaffold_wasm_mod" => "studio.scaffold_wasm_mod".to_string(),
+        "studio_open_mod_appliance" => "studio.open_mod_appliance".to_string(),
         other => {
             if let Some(rest) = other.strip_prefix("studio_") {
                 format!("studio.{rest}")
@@ -727,7 +730,7 @@ pub fn mcp_tool_name_to_rpc_method(tool_name: &str) -> String {
     }
 }
 
-/// Returns the complete MCP-compliant JSON array of all 24 MC Rust Studio tools
+/// Returns the complete MCP-compliant JSON array of all 27 MC Rust Studio tools
 /// (`name`, `description`, and JSON Schema `inputSchema`).
 pub fn studio_mcp_tool_definitions() -> Value {
     let vec3_number = || {
@@ -739,7 +742,7 @@ pub fn studio_mcp_tool_definitions() -> Value {
         })
     };
 
-    json!([
+    let mut tools = json!([
         {
             "name": "studio_get_state",
             "description": "Inspect the active MC Rust Studio project, workspace, play mode, camera, rigged actors, dynamic lights, particle emitters, triggers, timeline duration/time, and live Minecraft entities (RPC: studio.get_state).",
@@ -1090,6 +1093,10 @@ pub fn studio_mcp_tool_definitions() -> Value {
                     "label": {
                         "type": "string",
                         "description": "Optional human-readable label for the captured screenshot and chat thumbnail."
+                    },
+                    "include_ui": {
+                        "type": "boolean",
+                        "description": "When true, captures the full MC Rust Studio window including egui panels and interactive overlays."
                     }
                 },
                 "required": []
@@ -1304,7 +1311,60 @@ pub fn studio_mcp_tool_definitions() -> Value {
                 "required": ["x", "y", "z"]
             }
         }
-    ])
+    ]);
+    if let Some(arr) = tools.as_array_mut() {
+        arr.push(json!({
+            "name": "studio_analyze_mod_subsystems",
+            "description": "Decompose an imported local Java mod into Fase 3 Horizon porting subsystems (Storage, Lighting & Power, Appliances & Cooking, Seating & Comfort, Electronics & Media), parse real custom JAR recipes, and persist `.subsystems.json` (RPC: studio.analyze_mod_subsystems).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mod_id": { "type": "string", "description": "Optional imported mod ID (omit to analyze all imported mods)." },
+                    "open_modal": { "type": "boolean", "description": "Optional flag to also open the Mod Subsystems & WASM Porting UI modal." }
+                },
+                "required": []
+            }
+        }));
+        arr.push(json!({
+            "name": "studio_scaffold_wasm_mod",
+            "description": "Generate a cleanroom Horizon API 0.2 Rust/WASM companion crate under `.local/imported-mods/<mod_id>-wasm/` (`Cargo.toml`, validated `horizon-mod.toml` with passive `[[jar]]`, `src/lib.rs`, and `PORTING_PLAN.md`) without copying third-party assets (RPC: studio.scaffold_wasm_mod).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mod_id": { "type": "string", "description": "Imported mod ID (e.g. 'refurbished_furniture')." },
+                    "subsystems": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional subsystem IDs to include ('storage', 'lighting_and_power', 'appliances_and_cooking', 'seating_and_comfort', 'electronics_and_media'). Omit for all."
+                    }
+                },
+                "required": ["mod_id"]
+            }
+        }));
+        arr.push(json!({
+            "name": "studio_open_mod_appliance",
+            "description": "Open or drive a Fase 3 interactive modded BlockEntity overlay at (x, y, z): storage container, cooking appliance with real JAR recipes, electricity generator, smart-home computer terminal, or TV channel switch (RPC: studio.open_mod_appliance).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": { "type": "integer", "description": "World block X coordinate." },
+                    "y": { "type": "integer", "description": "World block Y coordinate." },
+                    "z": { "type": "integer", "description": "World block Z coordinate." },
+                    "action": {
+                        "type": "string",
+                        "enum": ["open", "close", "cook", "collect", "generator_on", "generator_off", "refuel", "toggle_device", "next_channel", "take_slot", "stock_item"],
+                        "description": "Action to perform (default 'open')."
+                    },
+                    "recipe_id": { "type": "string", "description": "Optional recipe ID for action='cook' (omit to cook the first matching real JAR recipe)." },
+                    "slot": { "type": "integer", "description": "Slot index for action='take_slot'." },
+                    "item_id": { "type": "string", "description": "Item ID for action='stock_item'." },
+                    "count": { "type": "integer", "description": "Item stack count for action='stock_item' (default 4)." }
+                },
+                "required": ["x", "y", "z"]
+            }
+        }));
+    }
+    tools
 }
 
 // ============================================================================
@@ -2471,6 +2531,63 @@ pub fn plan_local_director_prompt(prompt: &str) -> LocalDirectorPlan {
     let mut loaded_cave_fall = false;
     let mut queued_play = false;
 
+    // 0. Fase 3 Java Mod Subsystems & Horizon WASM Porting intents
+    if has_any_substr(&[
+        "subsistema",
+        "subsystem",
+        "portar mod",
+        "port mod",
+        "analiza el mod",
+        "analyze mod",
+    ]) {
+        actions.push(LocalDirectorAction {
+            method: "studio.analyze_mod_subsystems".to_string(),
+            params: json!({ "open_modal": true }),
+            label: if is_spanish {
+                "Analizar subsistemas y recetas de mods importados".to_string()
+            } else {
+                "Analyze imported mod subsystems & JAR recipes".to_string()
+            },
+        });
+        summary_steps.push(if is_spanish {
+            "analicé los subsistemas de los mods importados, extraje sus recetas reales del `.jar` y abrí el panel de **Mod Subsystems (Fase 3)**".to_string()
+        } else {
+            "analyzed imported mod subsystems, extracted real JAR recipes, and opened the **Mod Subsystems** panel".to_string()
+        });
+    }
+    if has_any_substr(&[
+        "scaffold wasm",
+        "generar wasm",
+        "genera proyecto wasm",
+        "crear wasm",
+        "portar a wasm",
+        "proyecto wasm",
+    ]) {
+        let target_mod = if norm.contains("furniture") || norm.contains("mueble") {
+            "refurbished_furniture"
+        } else {
+            ""
+        };
+        actions.push(LocalDirectorAction {
+            method: "studio.scaffold_wasm_mod".to_string(),
+            params: if target_mod.is_empty() {
+                json!({})
+            } else {
+                json!({ "mod_id": target_mod })
+            },
+            label: if is_spanish {
+                "Generar proyecto Horizon API 0.2 WASM".to_string()
+            } else {
+                "Scaffold Horizon API 0.2 WASM crate".to_string()
+            },
+        });
+        summary_steps.push(if is_spanish {
+            "generé el proyecto cleanroom Horizon API 0.2 WASM en `.local/imported-mods/<mod_id>-wasm/`".to_string()
+        } else {
+            "scaffolded a cleanroom Horizon API 0.2 WASM crate under `.local/imported-mods/<mod_id>-wasm/`".to_string()
+        });
+    }
+
     // 1. Cave Fall / Steve sad sign animation showcase
     if has_any_token(&[
         "cueva",
@@ -3304,10 +3421,10 @@ mod tests {
     }
 
     #[test]
-    fn mcp_tool_catalog_has_all_24_tools_with_valid_schemas() {
+    fn mcp_tool_catalog_has_all_27_tools_with_valid_schemas() {
         let catalog = studio_mcp_tool_definitions();
         let tools = catalog.as_array().expect("tool catalog must be a JSON array");
-        assert_eq!(tools.len(), 24);
+        assert_eq!(tools.len(), 27);
 
         let expected = [
             ("studio_get_state", "studio.get_state"),
@@ -3334,6 +3451,12 @@ mod tests {
             ("studio_list_mod_behaviors", "studio.list_mod_behaviors"),
             ("studio_attach_mod_behavior", "studio.attach_mod_behavior"),
             ("studio_interact_block", "studio.interact_block"),
+            (
+                "studio_analyze_mod_subsystems",
+                "studio.analyze_mod_subsystems",
+            ),
+            ("studio_scaffold_wasm_mod", "studio.scaffold_wasm_mod"),
+            ("studio_open_mod_appliance", "studio.open_mod_appliance"),
         ];
 
         for (idx, (expected_name, expected_rpc)) in expected.iter().enumerate() {

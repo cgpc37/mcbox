@@ -239,6 +239,13 @@ fn draw_file_menu(state: &mut StudioState, ui: &mut egui::Ui) {
             state.status_message = "Select a local Fabric or NeoForge mod .jar...".to_string();
             ui.close();
         }
+        if menu_action(ui, "Mod Subsystems & WASM Port...", None) {
+            state.mod_subsystems_open = true;
+            state
+                .pending_commands
+                .push(StudioCommand::RefreshModSubsystems { mod_id: None });
+            ui.close();
+        }
         if menu_action(ui, "Export Horizon Mod (.hmod)...", None) {
             state.sync_extensions_to_sequence();
             let name = if state.hmod_name_input.trim().is_empty() {

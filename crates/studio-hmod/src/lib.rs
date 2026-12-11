@@ -9,6 +9,7 @@
 
 pub mod java_import;
 pub mod mod_behaviors;
+pub mod subsystem_port;
 
 use horizon_mod_package::{Content, Manifest, Package};
 use serde::{Deserialize, Serialize};

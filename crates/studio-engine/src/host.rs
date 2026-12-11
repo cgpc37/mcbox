@@ -67,6 +67,10 @@ use studio_editor::showcase_experiences::{
     build_narrative_adventure_experience, build_riverfront_fishing_experience,
     build_sidescroller_2d_experience, build_subway_surfer_experience,
 };
+use studio_editor::ui::mod_overlays::{
+    ActiveModOverlay, ModApplianceRecipeView, ModOverlayItemView, ModSmartDeviceView,
+    ModSubsystemPlanView, ModSubsystemRowView,
+};
 use studio_editor::ui::{
     BuiltinPropKind, ImportedModSummary, LiveEntityEntry, PRIMARY_VIEWPORT_ID, Selection,
     StudioCommand, StudioRuntimeMode, StudioShowcaseKind, StudioState, StudioTab,
@@ -98,6 +102,11 @@ use studio_hmod::mod_behaviors::{
     ModBehaviorPack, ModBlockAction, ModBlockBehaviorRule, apply_block_state_action,
     find_bounce_rule, find_interaction_rule, load_or_synthesize_mod_behaviors,
     remove_behavior_rule, save_mod_behaviors, upsert_behavior_rule,
+};
+use studio_hmod::subsystem_port::{
+    ModItemStack, ModSubsystemKind, ModSubsystemsPlan, ModWorldEntityStore,
+    analyze_mod_subsystems, classify_appliance_block_kind, load_or_analyze_all_mod_subsystems,
+    pretty_resource_name, scaffold_wasm_mod_project,
 };
 use studio_hmod::{StudioModProject, export_dev_mod_dir, export_hmod_archive};
 use studio_logic::{LogicEffect, LogicEvent, NodeKind};
@@ -524,8 +533,13 @@ pub struct McRustStudioHost {
     jar_file_picker_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     current_music_mode: MusicMode,
 
-    // Tier-2A universal data-driven mod block interactivity runtime (seating, toggles, bounce pads)
+    // Tier-2A + Fase 3 universal data-driven mod block interactivity & BlockEntity runtime
     mod_behaviors: Vec<ModBehaviorPack>,
+    mod_subsystem_plans: Vec<ModSubsystemsPlan>,
+    mod_entity_store: ModWorldEntityStore,
+    mod_entity_store_dirty: bool,
+    mod_open_container_cell: Option<IVec3>,
+    mod_appliance_fx_accum: f32,
     active_mod_seat: Option<ActiveModSeat>,
     mod_interact_cooldown_s: f32,
     mod_bounce_cooldown_s: f32,
@@ -646,6 +660,11 @@ impl McRustStudioHost {
             jar_file_picker_rx: None,
             current_music_mode: MusicMode::Off,
             mod_behaviors: Vec::new(),
+            mod_subsystem_plans: Vec::new(),
+            mod_entity_store: ModWorldEntityStore::default(),
+            mod_entity_store_dirty: false,
+            mod_open_container_cell: None,
+            mod_appliance_fx_accum: 0.0,
             active_mod_seat: None,
             mod_interact_cooldown_s: 0.0,
             mod_bounce_cooldown_s: 0.0,
@@ -1708,6 +1727,17 @@ impl McRustStudioHost {
             bridge.set_editor_paused(false);
             self.state.voxel.history.clear();
             self.state.voxel.box_anchor = None;
+            self.state.active_mod_overlay = None;
+            self.mod_open_container_cell = None;
+            self.mod_entity_store = current_dir
+                .as_deref()
+                .map(|dir| {
+                    ModWorldEntityStore::load_from_file(
+                        &dir.join("studio").join("mod_block_entities.json"),
+                    )
+                })
+                .unwrap_or_default();
+            self.mod_entity_store_dirty = false;
             self.refresh_world_projects(bridge);
 
             // If we're NOT initializing a fresh showcase right now, check for a saved sidecar
@@ -2048,6 +2078,8 @@ impl McRustStudioHost {
             }
         }
         self.mod_behaviors = packs;
+        self.mod_subsystem_plans = load_or_analyze_all_mod_subsystems(&imported_root);
+        self.sync_mod_subsystems_to_ui();
         self.state.imported_mods = reg
             .mods
             .into_iter()
@@ -3404,9 +3436,833 @@ impl McRustStudioHost {
         DVec3::new(-yaw.sin() * cos_p, -pitch.sin(), yaw.cos() * cos_p).normalize_or(DVec3::Z)
     }
 
+    /// Synchronizes Fase 3 subsystem porting plans into `self.state.mod_subsystem_plans`.
+    fn sync_mod_subsystems_to_ui(&mut self) {
+        self.state.mod_subsystem_plans = self
+            .mod_subsystem_plans
+            .iter()
+            .map(|p| ModSubsystemPlanView {
+                mod_id: p.mod_id.clone(),
+                name: p.name.clone(),
+                version: p.version.clone(),
+                loader: p.loader.clone(),
+                total_blocks: p.total_blocks,
+                total_java_classes: p.total_java_classes,
+                total_custom_recipes: p.total_custom_recipes,
+                cooking_recipes_count: p.cooking_recipes.len(),
+                wasm_project_dir: p.wasm_project_dir.clone(),
+                subsystems: p
+                    .subsystems
+                    .iter()
+                    .map(|s| ModSubsystemRowView {
+                        kind_id: s.kind.id().to_owned(),
+                        title: s.title.clone(),
+                        status_label: s.status.label().to_owned(),
+                        blocks: s.block_count,
+                        block_entities: s.block_entity_classes.len(),
+                        screens: s.screen_menu_classes.len(),
+                        recipes: s.recipe_count,
+                        capabilities: s.runtime_capabilities.clone(),
+                    })
+                    .collect(),
+            })
+            .collect();
+    }
+
+    fn show_mod_toast(&mut self, msg: impl Into<String>, secs: f32) {
+        let text = msg.into();
+        self.state.status_message = text.clone();
+        self.state.mod_overlay_toast = Some((text, secs.clamp(1.2, 6.0)));
+    }
+
+    fn save_mod_entity_store_if_dirty(&mut self, bridge: &StudioGameBridge<'_, '_>) {
+        if !self.mod_entity_store_dirty {
+            return;
+        }
+        if let Some(world_dir) = bridge.active_world_dir() {
+            let path = world_dir.join("studio").join("mod_block_entities.json");
+            let _ = self.mod_entity_store.save_to_file(&path);
+        }
+        self.mod_entity_store_dirty = false;
+    }
+
+    fn set_block_bool_property(state_str: &str, prop: &str, value: bool) -> Option<String> {
+        let want = if value { "true" } else { "false" };
+        let (base, bracket) = state_str.split_once('[')?;
+        let inner = bracket.strip_suffix(']')?;
+        let mut found = false;
+        let parts: Vec<String> = inner
+            .split(',')
+            .filter(|p| !p.is_empty())
+            .map(|pair| {
+                if let Some((k, _)) = pair.split_once('=')
+                    && k.trim() == prop
+                {
+                    found = true;
+                    format!("{prop}={want}")
+                } else {
+                    pair.to_owned()
+                }
+            })
+            .collect();
+        if !found {
+            return None;
+        }
+        Some(format!("{base}[{}]", parts.join(",")))
+    }
+
+    fn block_bool_property(state_str: &str, prop: &str) -> Option<bool> {
+        let (_, bracket) = state_str.split_once('[')?;
+        let inner = bracket.strip_suffix(']')?;
+        for pair in inner.split(',') {
+            if let Some((k, v)) = pair.split_once('=')
+                && k.trim() == prop
+            {
+                return match v.trim() {
+                    "true" => Some(true),
+                    "false" => Some(false),
+                    _ => None,
+                };
+            }
+        }
+        None
+    }
+
+    fn classify_mod_overlay_kind(block_state: &str) -> Option<&'static str> {
+        if block_state.starts_with("minecraft:") || block_state.is_empty() {
+            return None;
+        }
+        let bare = block_state.split('[').next().unwrap_or(block_state);
+        let path = bare
+            .split_once(':')
+            .map_or(bare, |(_, p)| p)
+            .to_ascii_lowercase();
+        if path.contains("electricity_generator") || path.contains("generator") {
+            Some("generator")
+        } else if path.contains("computer") {
+            Some("computer")
+        } else if path.contains("stove")
+            || path.contains("oven")
+            || path.contains("microwave")
+            || path.contains("toaster")
+            || path.contains("grill")
+            || path.contains("frying_pan")
+            || path.contains("cutting_board")
+        {
+            Some("appliance")
+        } else if path.contains("fridge")
+            || path.contains("freezer")
+            || path.contains("drawer")
+            || path.contains("cabinet")
+            || path.contains("crate")
+            || path.contains("cooler")
+            || path.contains("mail_box")
+            || path.contains("post_box")
+            || path.contains("storage_jar")
+        {
+            Some("container")
+        } else {
+            None
+        }
+    }
+
+    fn is_smart_device_block(block_state: &str) -> bool {
+        if block_state.starts_with("minecraft:") || block_state.is_empty() {
+            return false;
+        }
+        let bare = block_state.split('[').next().unwrap_or(block_state);
+        let path = bare
+            .split_once(':')
+            .map_or(bare, |(_, p)| p)
+            .to_ascii_lowercase();
+        path.contains("lamp")
+            || path.contains("light")
+            || path.contains("ceiling_fan")
+            || path.contains("television")
+            || path.contains("computer")
+            || path.contains("stove")
+            || path.contains("microwave")
+            || path.contains("toaster")
+            || path.contains("fridge")
+            || path.contains("generator")
+            || path.contains("range_hood")
+    }
+
+    fn is_lighting_device_block(block_state: &str) -> bool {
+        if block_state.starts_with("minecraft:") || block_state.is_empty() {
+            return false;
+        }
+        let bare = block_state.split('[').next().unwrap_or(block_state);
+        let path = bare
+            .split_once(':')
+            .map_or(bare, |(_, p)| p)
+            .to_ascii_lowercase();
+        (path.contains("lamp")
+            || path.contains("ceiling_light")
+            || path.contains("ceiling_fan")
+            || path.contains("light_bulb"))
+            && !path.contains("lightswitch")
+    }
+
+    fn discover_nearby_smart_devices(
+        &self,
+        bridge: &StudioGameBridge<'_, '_>,
+        origin: IVec3,
+        radius: i32,
+    ) -> Vec<ModSmartDeviceView> {
+        let r = radius.clamp(4, 16);
+        let mut found = Vec::new();
+        for dx in -r..=r {
+            for dz in -r..=r {
+                for dy in -3..=5 {
+                    if dx == 0 && dy == 0 && dz == 0 {
+                        continue;
+                    }
+                    let c = origin + IVec3::new(dx, dy, dz);
+                    let st = bridge.get_block_state(c);
+                    if !Self::is_smart_device_block(&st) {
+                        continue;
+                    }
+                    let bare = st.split('[').next().unwrap_or(&st);
+                    let is_on = Self::block_bool_property(&st, "powered")
+                        .or_else(|| Self::block_bool_property(&st, "lit"))
+                        .or_else(|| Self::block_bool_property(&st, "enabled"))
+                        .or_else(|| Self::block_bool_property(&st, "open"))
+                        .unwrap_or(false);
+                    let dist = ((dx * dx + dy * dy + dz * dz) as f32).sqrt();
+                    found.push(ModSmartDeviceView {
+                        cell: [c.x, c.y, c.z],
+                        block_id: bare.to_owned(),
+                        label: pretty_resource_name(bare),
+                        is_on,
+                        distance_m: dist,
+                    });
+                }
+            }
+        }
+        found.sort_by(|a, b| {
+            a.distance_m
+                .partial_cmp(&b.distance_m)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        found.truncate(24);
+        found
+    }
+
+    fn is_cell_powered_by_generator(&self, cell: IVec3) -> bool {
+        for (coord, g) in &self.mod_entity_store.generators {
+            if !g.active || g.fuel_percent <= 0.0 {
+                continue;
+            }
+            if let Some([gx, gy, gz]) = ModWorldEntityStore::parse_coord_key(coord) {
+                let d = (cell - IVec3::new(gx, gy, gz)).abs();
+                if d.x <= g.radius_blocks && d.y <= g.radius_blocks && d.z <= g.radius_blocks {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn build_appliance_recipes_view(&self, appliance_kind: &str) -> Vec<ModApplianceRecipeView> {
+        let mut exact = Vec::new();
+        let mut fallback = Vec::new();
+        for plan in &self.mod_subsystem_plans {
+            for r in &plan.cooking_recipes {
+                let view = ModApplianceRecipeView {
+                    id: r.id.clone(),
+                    appliance_kind: r.appliance_kind.clone(),
+                    ingredients_label: r
+                        .ingredients
+                        .iter()
+                        .map(|i| pretty_resource_name(i))
+                        .collect::<Vec<_>>()
+                        .join(" + "),
+                    result_id: r.result.clone(),
+                    result_name: pretty_resource_name(&r.result),
+                    duration_s: r.interactive_duration_secs(),
+                };
+                if r.appliance_kind == appliance_kind {
+                    exact.push(view);
+                } else {
+                    fallback.push(view);
+                }
+            }
+        }
+        if !exact.is_empty() {
+            exact
+        } else {
+            fallback.truncate(16);
+            fallback
+        }
+    }
+
+    fn build_overlay_view_for_cell(
+        &mut self,
+        bridge: &StudioGameBridge<'_, '_>,
+        cell: IVec3,
+        kind: &str,
+        block_state: &str,
+    ) -> ActiveModOverlay {
+        let bare = block_state.split('[').next().unwrap_or(block_state);
+        match kind {
+            "generator" => {
+                let initial_on = Self::block_bool_property(block_state, "powered")
+                    .or_else(|| Self::block_bool_property(block_state, "enabled"))
+                    .unwrap_or(true);
+                let g = self
+                    .mod_entity_store
+                    .get_or_create_generator(cell.x, cell.y, cell.z, bare, initial_on)
+                    .clone();
+                self.mod_entity_store_dirty = true;
+                let powered_devices =
+                    self.discover_nearby_smart_devices(bridge, cell, g.radius_blocks);
+                ActiveModOverlay::Generator {
+                    cell: [cell.x, cell.y, cell.z],
+                    block_id: g.block_id,
+                    title: pretty_resource_name(bare),
+                    active: g.active,
+                    fuel_percent: g.fuel_percent,
+                    radius_blocks: g.radius_blocks,
+                    powered_devices,
+                }
+            }
+            "appliance" => {
+                let app = self
+                    .mod_entity_store
+                    .get_or_create_appliance(cell.x, cell.y, cell.z, bare)
+                    .clone();
+                self.mod_entity_store_dirty = true;
+                let powered = self.is_cell_powered_by_generator(cell)
+                    || Self::block_bool_property(block_state, "powered").unwrap_or(false);
+                let recipes = self.build_appliance_recipes_view(&app.appliance_kind);
+                let progress_01 = if app.duration_s > 0.01 && app.active_recipe_id.is_some() {
+                    (app.elapsed_s / app.duration_s).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let remaining_s = if app.active_recipe_id.is_some() {
+                    (app.duration_s - app.elapsed_s).max(0.0)
+                } else {
+                    0.0
+                };
+                ActiveModOverlay::Appliance {
+                    cell: [cell.x, cell.y, cell.z],
+                    block_id: app.block_id,
+                    title: pretty_resource_name(bare),
+                    appliance_kind: app.appliance_kind,
+                    powered,
+                    active_recipe_label: app.active_recipe_label,
+                    progress_01,
+                    remaining_s,
+                    ready_output: app.ready_output.map(|o| ModOverlayItemView {
+                        item_id: o.item_id,
+                        display_name: o.display_name,
+                        count: o.count,
+                    }),
+                    recipes,
+                }
+            }
+            "computer" => {
+                let devices = self.discover_nearby_smart_devices(bridge, cell, 16);
+                let mail_count: usize = self
+                    .mod_entity_store
+                    .containers
+                    .values()
+                    .filter(|c| c.block_id.contains("mail_box") || c.block_id.contains("post_box"))
+                    .map(|c| c.slots.iter().filter(|s| s.is_some()).count())
+                    .sum();
+                ActiveModOverlay::Computer {
+                    cell: [cell.x, cell.y, cell.z],
+                    block_id: bare.to_owned(),
+                    title: pretty_resource_name(bare),
+                    devices,
+                    mail_count,
+                }
+            }
+            _ => {
+                let c = self
+                    .mod_entity_store
+                    .get_or_create_container(cell.x, cell.y, cell.z, bare)
+                    .clone();
+                self.mod_entity_store_dirty = true;
+                ActiveModOverlay::Container {
+                    cell: [cell.x, cell.y, cell.z],
+                    block_id: c.block_id,
+                    title: c.title,
+                    slot_count: c.slot_count,
+                    slots: c
+                        .slots
+                        .into_iter()
+                        .map(|opt| {
+                            opt.map(|s| ModOverlayItemView {
+                                item_id: s.item_id,
+                                display_name: s.display_name,
+                                count: s.count,
+                            })
+                        })
+                        .collect(),
+                }
+            }
+        }
+    }
+
+    fn open_mod_overlay_for_cell(
+        &mut self,
+        bridge: &mut StudioGameBridge<'_, '_>,
+        cell: IVec3,
+    ) -> Option<serde_json::Value> {
+        let before = bridge.get_block_state(cell);
+        let kind = Self::classify_mod_overlay_kind(&before)?;
+        let center = [
+            f64::from(cell.x) + 0.5,
+            f64::from(cell.y) + 0.5,
+            f64::from(cell.z) + 0.5,
+        ];
+
+        // Open container door/drawer or turn on computer monitor when opening the modal!
+        let mut after = before.clone();
+        if kind == "container"
+            && let Some(opened) = Self::set_block_bool_property(&before, "open", true)
+        {
+            let _ = bridge.bulk_edit_blocks_fast(&[(cell, opened.clone())]);
+            after = opened;
+            self.mod_open_container_cell = Some(cell);
+        } else if kind == "computer"
+            && let Some(on_state) = Self::set_block_bool_property(&before, "powered", true)
+        {
+            let _ = bridge.bulk_edit_blocks_fast(&[(cell, on_state.clone())]);
+            after = on_state;
+        }
+
+        if let Some(rule) = find_interaction_rule(&self.mod_behaviors, &before, false)
+            && let Some(snd) = &rule.sound_on
+        {
+            bridge.play_mc_sound(snd, Some(center), 0.9, 1.0);
+        }
+
+        let overlay = self.build_overlay_view_for_cell(bridge, cell, kind, &after);
+        self.state.active_mod_overlay = Some(overlay);
+        self.play_cursor_captured = false;
+        bridge.set_cursor_captured(false);
+        self.save_mod_entity_store_if_dirty(bridge);
+
+        Some(serde_json::json!({
+            "ok": true,
+            "overlay_kind": kind,
+            "cell": [cell.x, cell.y, cell.z],
+            "before": before,
+            "after": after,
+        }))
+    }
+
+    fn close_active_mod_overlay(&mut self, bridge: &mut StudioGameBridge<'_, '_>) {
+        self.state.active_mod_overlay = None;
+        if let Some(cell) = self.mod_open_container_cell.take() {
+            let cur = bridge.get_block_state(cell);
+            if let Some(closed) = Self::set_block_bool_property(&cur, "open", false) {
+                let _ = bridge.bulk_edit_blocks_fast(&[(cell, closed)]);
+            }
+            if let Some(rule) = find_interaction_rule(&self.mod_behaviors, &cur, false)
+                && let Some(snd) = rule.sound_off.as_ref().or(rule.sound_on.as_ref())
+            {
+                bridge.play_mc_sound(
+                    snd,
+                    Some([
+                        f64::from(cell.x) + 0.5,
+                        f64::from(cell.y) + 0.5,
+                        f64::from(cell.z) + 0.5,
+                    ]),
+                    0.85,
+                    1.0,
+                );
+            }
+        }
+        self.save_mod_entity_store_if_dirty(bridge);
+    }
+
+    fn refresh_active_mod_overlay_view(&mut self, bridge: &StudioGameBridge<'_, '_>) {
+        let Some(cur) = self.state.active_mod_overlay.as_ref() else {
+            return;
+        };
+        let c = cur.cell();
+        let kind = match cur {
+            ActiveModOverlay::Container { .. } => "container",
+            ActiveModOverlay::Appliance { .. } => "appliance",
+            ActiveModOverlay::Generator { .. } => "generator",
+            ActiveModOverlay::Computer { .. } => "computer",
+        };
+        let cell = IVec3::new(c[0], c[1], c[2]);
+        let st = bridge.get_block_state(cell);
+        if st == "minecraft:air" || st.is_empty() {
+            self.state.active_mod_overlay = None;
+            return;
+        }
+        self.state.active_mod_overlay =
+            Some(self.build_overlay_view_for_cell(bridge, cell, kind, &st));
+    }
+
+    fn start_mod_appliance_cooking(
+        &mut self,
+        bridge: &mut StudioGameBridge<'_, '_>,
+        cell: IVec3,
+        recipe_id: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        let before = bridge.get_block_state(cell);
+        let bare = before.split('[').next().unwrap_or(&before);
+        let path = bare.split_once(':').map_or(bare, |(_, p)| p);
+        let kind = classify_appliance_block_kind(path);
+        let candidates = self.build_appliance_recipes_view(kind);
+        let chosen = if let Some(req_id) = recipe_id {
+            candidates
+                .iter()
+                .find(|r| r.id == req_id || r.result_id == req_id)
+                .or_else(|| candidates.first())
+        } else {
+            candidates.first()
+        }
+        .cloned()
+        .ok_or_else(|| format!("No cooking recipes available for `{bare}` ({kind})"))?;
+
+        let app = self
+            .mod_entity_store
+            .get_or_create_appliance(cell.x, cell.y, cell.z, bare);
+        app.active_recipe_id = Some(chosen.id.clone());
+        app.active_recipe_label = Some(format!(
+            "{} -> {}",
+            chosen.ingredients_label, chosen.result_name
+        ));
+        app.active_result_id = Some(chosen.result_id.clone());
+        app.elapsed_s = 0.0;
+        app.duration_s = chosen.duration_s;
+        app.ready_output = None;
+        self.mod_entity_store_dirty = true;
+
+        // Turn on lit / powered visual state on the 3D appliance block!
+        let mut after = before.clone();
+        if let Some(lit_on) = Self::set_block_bool_property(&after, "lit", true) {
+            after = lit_on;
+        }
+        if let Some(pow_on) = Self::set_block_bool_property(&after, "powered", true) {
+            after = pow_on;
+        }
+        if after != before {
+            let _ = bridge.bulk_edit_blocks_fast(&[(cell, after.clone())]);
+        }
+
+        let center = [
+            f64::from(cell.x) + 0.5,
+            f64::from(cell.y) + 0.5,
+            f64::from(cell.z) + 0.5,
+        ];
+        let cook_snd = match kind {
+            "microwave" => "refurbished_furniture:block.microwave.fan",
+            "toaster" => "refurbished_furniture:block.toaster.down",
+            _ => "refurbished_furniture:block.frying_pan.sizzling",
+        };
+        bridge.play_mc_sound(cook_snd, Some(center), 0.85, 1.0);
+        let _ = bridge.run_command_async(&format!(
+            "particle minecraft:flame {:.2} {:.2} {:.2} 0.18 0.12 0.18 0.02 6",
+            center[0],
+            f64::from(cell.y) + 0.95,
+            center[2]
+        ));
+
+        self.show_mod_toast(
+            format!("Cooking {} ({:.1}s)...", chosen.result_name, chosen.duration_s),
+            2.6,
+        );
+        self.refresh_active_mod_overlay_view(bridge);
+        self.save_mod_entity_store_if_dirty(bridge);
+
+        Ok(serde_json::json!({
+            "ok": true,
+            "cell": [cell.x, cell.y, cell.z],
+            "recipe_id": chosen.id,
+            "result": chosen.result_id,
+            "duration_s": chosen.duration_s,
+            "block_after": after,
+        }))
+    }
+
+    fn collect_mod_appliance_output(
+        &mut self,
+        bridge: &mut StudioGameBridge<'_, '_>,
+        cell: IVec3,
+    ) -> Result<serde_json::Value, String> {
+        let key = ModWorldEntityStore::coord_key(cell.x, cell.y, cell.z);
+        let Some(app) = self.mod_entity_store.appliances.get_mut(&key) else {
+            return Err("No active appliance state at this coordinate".to_owned());
+        };
+        let Some(item) = app.ready_output.take() else {
+            return Err("Appliance has no finished output ready yet".to_owned());
+        };
+        self.mod_entity_store_dirty = true;
+        let _ = bridge.run_command_async(&format!("give @p {} {}", item.item_id, item.count));
+        self.show_mod_toast(
+            format!("Collected {} × {}", item.display_name, item.count),
+            2.4,
+        );
+        self.refresh_active_mod_overlay_view(bridge);
+        self.save_mod_entity_store_if_dirty(bridge);
+        Ok(serde_json::json!({
+            "ok": true,
+            "collected": item,
+        }))
+    }
+
+    fn set_mod_generator_active(
+        &mut self,
+        bridge: &mut StudioGameBridge<'_, '_>,
+        cell: IVec3,
+        active: bool,
+    ) -> serde_json::Value {
+        let before = bridge.get_block_state(cell);
+        let bare = before.split('[').next().unwrap_or(&before);
+        let radius = {
+            let g = self
+                .mod_entity_store
+                .get_or_create_generator(cell.x, cell.y, cell.z, bare, active);
+            g.active = active && g.fuel_percent > 0.0;
+            g.radius_blocks
+        };
+        self.mod_entity_store_dirty = true;
+
+        let mut edits = Vec::new();
+        if let Some(updated) = Self::set_block_bool_property(&before, "powered", active)
+            .or_else(|| Self::set_block_bool_property(&before, "enabled", active))
+        {
+            edits.push((cell, updated));
+        }
+
+        // Cascade power state to lamps / TVs / fans in radius!
+        let devices = self.discover_nearby_smart_devices(bridge, cell, radius);
+        let mut cascaded = 0usize;
+        for dev in &devices {
+            let dc = IVec3::new(dev.cell[0], dev.cell[1], dev.cell[2]);
+            let dst = bridge.get_block_state(dc);
+            if let Some(updated) = Self::set_block_bool_property(&dst, "powered", active)
+                .or_else(|| Self::set_block_bool_property(&dst, "lit", active))
+            {
+                edits.push((dc, updated));
+                cascaded += 1;
+            }
+        }
+        if !edits.is_empty() {
+            let _ = bridge.bulk_edit_blocks_fast(&edits);
+        }
+        bridge.play_mc_sound(
+            if active {
+                "refurbished_furniture:block.electricity_generator.switch_on"
+            } else {
+                "refurbished_furniture:block.electricity_generator.switch_off"
+            },
+            Some([
+                f64::from(cell.x) + 0.5,
+                f64::from(cell.y) + 0.5,
+                f64::from(cell.z) + 0.5,
+            ]),
+            0.9,
+            1.0,
+        );
+        self.show_mod_toast(
+            format!(
+                "Generator {} — updated {cascaded} nearby device(s)",
+                if active { "ONLINE" } else { "OFFLINE" }
+            ),
+            2.6,
+        );
+        self.refresh_active_mod_overlay_view(bridge);
+        self.save_mod_entity_store_if_dirty(bridge);
+        serde_json::json!({
+            "ok": true,
+            "cell": [cell.x, cell.y, cell.z],
+            "active": active,
+            "cascaded_devices": cascaded,
+        })
+    }
+
+    fn cycle_mod_television_channel(
+        &mut self,
+        bridge: &mut StudioGameBridge<'_, '_>,
+        cell: IVec3,
+    ) -> serde_json::Value {
+        let before = bridge.get_block_state(cell);
+        let bare = before.split('[').next().unwrap_or(&before);
+        // Ensure television screen is powered ON when switching channels
+        if let Some(on_st) = Self::set_block_bool_property(&before, "powered", true) {
+            let _ = bridge.bulk_edit_blocks_fast(&[(cell, on_st)]);
+        }
+        let channels: Vec<String> = self
+            .state
+            .mc_sound_catalog
+            .iter()
+            .filter(|s| s.id.contains("television.channel"))
+            .map(|s| s.id.clone())
+            .collect();
+        let fallback_channels = [
+            "refurbished_furniture:block.television.channel.blizzard",
+            "refurbished_furniture:block.television.channel.block_game",
+            "refurbished_furniture:block.television.channel.ocean_sunset",
+            "refurbished_furniture:block.television.channel.retro",
+        ];
+        let count = if !channels.is_empty() {
+            channels.len()
+        } else {
+            fallback_channels.len()
+        };
+        let key = ModWorldEntityStore::coord_key(cell.x, cell.y, cell.z);
+        let tv = self
+            .mod_entity_store
+            .televisions
+            .entry(key)
+            .or_insert_with(|| studio_hmod::subsystem_port::ModTvData {
+                block_id: bare.to_owned(),
+                channel_index: 0,
+            });
+        tv.channel_index = (tv.channel_index + 1) % count.max(1);
+        let ch_idx = tv.channel_index;
+        self.mod_entity_store_dirty = true;
+
+        let sound_id = if !channels.is_empty() {
+            channels[ch_idx].clone()
+        } else {
+            fallback_channels[ch_idx].to_owned()
+        };
+        let ch_label = sound_id
+            .rsplit('.')
+            .next()
+            .map(pretty_resource_name)
+            .unwrap_or_else(|| format!("Channel {}", ch_idx + 1));
+        bridge.play_mc_sound(
+            &sound_id,
+            Some([
+                f64::from(cell.x) + 0.5,
+                f64::from(cell.y) + 0.5,
+                f64::from(cell.z) + 0.5,
+            ]),
+            0.9,
+            1.0,
+        );
+        self.show_mod_toast(format!("TV Channel #{}: {ch_label}", ch_idx + 1), 2.8);
+        self.save_mod_entity_store_if_dirty(bridge);
+        serde_json::json!({
+            "ok": true,
+            "cell": [cell.x, cell.y, cell.z],
+            "channel_index": ch_idx + 1,
+            "channel_name": ch_label,
+            "sound": sound_id,
+        })
+    }
+
+    /// Ticks active Fase 3 cooking appliances, electricity generators, and HUD toasts every frame.
+    fn step_mod_subsystems_runtime(&mut self, bridge: &mut StudioGameBridge<'_, '_>, dt: f32) {
+        if let Some((_, rem)) = &mut self.state.mod_overlay_toast {
+            *rem -= dt;
+            if *rem <= 0.0 {
+                self.state.mod_overlay_toast = None;
+            }
+        }
+
+        // 1. Tick active generators (gentle fuel drain)
+        let mut drained_gens = Vec::new();
+        for (coord, g) in &mut self.mod_entity_store.generators {
+            if g.active && g.fuel_percent > 0.0 {
+                g.fuel_percent = (g.fuel_percent - dt * 0.18).max(0.0);
+                if g.fuel_percent <= 0.0 {
+                    g.active = false;
+                    if let Some([x, y, z]) = ModWorldEntityStore::parse_coord_key(coord) {
+                        drained_gens.push(IVec3::new(x, y, z));
+                    }
+                    self.mod_entity_store_dirty = true;
+                }
+            }
+        }
+        for gc in drained_gens {
+            let _ = self.set_mod_generator_active(bridge, gc, false);
+        }
+
+        // 2. Tick active cooking appliances (progress, particles, completion sound + ready item)
+        self.mod_appliance_fx_accum += dt;
+        let emit_fx = self.mod_appliance_fx_accum >= 0.85;
+        if emit_fx {
+            self.mod_appliance_fx_accum = 0.0;
+        }
+        let mut completed: Vec<(IVec3, String, String)> = Vec::new();
+        let mut fx_cells: Vec<IVec3> = Vec::new();
+
+        for (coord, app) in &mut self.mod_entity_store.appliances {
+            if app.active_recipe_id.is_some() && app.duration_s > 0.01 {
+                app.elapsed_s += dt;
+                if let Some([x, y, z]) = ModWorldEntityStore::parse_coord_key(coord) {
+                    let cell = IVec3::new(x, y, z);
+                    if app.elapsed_s >= app.duration_s {
+                        let result_id = app
+                            .active_result_id
+                            .take()
+                            .unwrap_or_else(|| "minecraft:baked_potato".to_owned());
+                        let stack = ModItemStack::new(result_id.clone(), 1);
+                        let label = stack.display_name.clone();
+                        app.ready_output = Some(stack);
+                        app.active_recipe_id = None;
+                        app.active_recipe_label = None;
+                        app.elapsed_s = 0.0;
+                        app.duration_s = 0.0;
+                        self.mod_entity_store_dirty = true;
+                        completed.push((cell, app.appliance_kind.clone(), label));
+                    } else if emit_fx {
+                        fx_cells.push(cell);
+                    }
+                }
+            }
+        }
+
+        for cell in fx_cells {
+            let _ = bridge.run_command_async(&format!(
+                "particle minecraft:smoke {:.2} {:.2} {:.2} 0.14 0.14 0.14 0.01 3",
+                f64::from(cell.x) + 0.5,
+                f64::from(cell.y) + 1.05,
+                f64::from(cell.z) + 0.5
+            ));
+        }
+
+        for (cell, kind, label) in completed {
+            let cur = bridge.get_block_state(cell);
+            let mut next = cur.clone();
+            if let Some(off) = Self::set_block_bool_property(&next, "lit", false) {
+                next = off;
+            }
+            if next != cur {
+                let _ = bridge.bulk_edit_blocks_fast(&[(cell, next)]);
+            }
+            let done_snd = match kind.as_str() {
+                "toaster" => "refurbished_furniture:block.toaster.pop",
+                "microwave" => "refurbished_furniture:block.microwave.open",
+                _ => "minecraft:entity.experience_orb.pickup",
+            };
+            bridge.play_mc_sound(
+                done_snd,
+                Some([
+                    f64::from(cell.x) + 0.5,
+                    f64::from(cell.y) + 0.5,
+                    f64::from(cell.z) + 0.5,
+                ]),
+                0.95,
+                1.1,
+            );
+            self.show_mod_toast(format!("Ready to collect: {label}!"), 3.2);
+        }
+
+        if self.state.active_mod_overlay.is_some() {
+            self.refresh_active_mod_overlay_view(bridge);
+        }
+        self.save_mod_entity_store_if_dirty(bridge);
+    }
+
     /// Steps universal Tier-2A imported mod behaviors in Play Mode: active seat pose locking,
     /// hover HUD interaction prompts, and passive bounce pads (trampolines).
     fn step_mod_behaviors_runtime(&mut self, bridge: &mut StudioGameBridge<'_, '_>, dt: f32) {
+        self.step_mod_subsystems_runtime(bridge, dt);
         self.mod_interact_cooldown_s = (self.mod_interact_cooldown_s - dt).max(0.0);
         self.mod_bounce_cooldown_s = (self.mod_bounce_cooldown_s - dt).max(0.0);
 
@@ -3503,6 +4359,7 @@ impl McRustStudioHost {
             && !self.state.show_main_menu
             && !self.state.rpg_inventory_open
             && self.state.rpg_active_shop.is_none()
+            && self.state.active_mod_overlay.is_none()
             && !self.state.standalone_pause_open
         {
             let eye = pos + DVec3::new(0.0, 1.62, 0.0);
@@ -3550,7 +4407,7 @@ impl McRustStudioHost {
         true
     }
 
-    /// Triggers any matching Tier-2A mod behavior rule at `cell` (works in Play Mode via RMB / [F]
+    /// Triggers any matching Tier-2A / Fase 3 mod behavior rule at `cell` (works in Play Mode via RMB / [F]
     /// as well as headless/Editor automation via `studio.interact_block` MCP RPC).
     fn trigger_mod_block_interaction(
         &mut self,
@@ -3558,6 +4415,7 @@ impl McRustStudioHost {
         cell: IVec3,
         sneaking: bool,
         allow_seat: bool,
+        open_overlay: bool,
     ) -> Option<serde_json::Value> {
         if self.mod_behaviors.is_empty() {
             return None;
@@ -3566,6 +4424,93 @@ impl McRustStudioHost {
         if before == "minecraft:air" || before.is_empty() {
             return None;
         }
+        let bare_lower = before
+            .split('[')
+            .next()
+            .unwrap_or(&before)
+            .to_ascii_lowercase();
+
+        // Fase 3 Play Mode interactive overlays for Containers, Appliances, Generators, and Computers!
+        // (Shift+Click bypasses the modal so players can still quick-toggle doors/power directly.)
+        if open_overlay
+            && !sneaking
+            && Self::classify_mod_overlay_kind(&before).is_some()
+            && let Some(res) = self.open_mod_overlay_for_cell(bridge, cell)
+        {
+            return Some(res);
+        }
+
+        // Fase 3 Lightswitch room-wide cascade (toggles the switch + all lamps/ceiling lights/fans within 12 blocks!)
+        if bare_lower.contains("lightswitch") {
+            let next_on = !Self::block_bool_property(&before, "powered")
+                .or_else(|| Self::block_bool_property(&before, "enabled"))
+                .unwrap_or(false);
+            let mut edits = Vec::new();
+            let after = Self::set_block_bool_property(&before, "powered", next_on)
+                .or_else(|| Self::set_block_bool_property(&before, "enabled", next_on))
+                .unwrap_or_else(|| before.clone());
+            if after != before {
+                edits.push((cell, after.clone()));
+            }
+            let mut toggled_lights = 0usize;
+            for dx in -12..=12 {
+                for dz in -12..=12 {
+                    for dy in -4..=6 {
+                        if dx == 0 && dy == 0 && dz == 0 {
+                            continue;
+                        }
+                        let c = cell + IVec3::new(dx, dy, dz);
+                        let st = bridge.get_block_state(c);
+                        if Self::is_lighting_device_block(&st)
+                            && let Some(up) = Self::set_block_bool_property(&st, "powered", next_on)
+                                .or_else(|| Self::set_block_bool_property(&st, "lit", next_on))
+                        {
+                            edits.push((c, up));
+                            toggled_lights += 1;
+                        }
+                    }
+                }
+            }
+            if !edits.is_empty() {
+                let _ = bridge.bulk_edit_blocks_fast(&edits);
+            }
+            bridge.play_mc_sound(
+                "refurbished_furniture:block.lightswitch.flick",
+                Some([
+                    f64::from(cell.x) + 0.5,
+                    f64::from(cell.y) + 0.5,
+                    f64::from(cell.z) + 0.5,
+                ]),
+                0.9,
+                1.0,
+            );
+            self.show_mod_toast(
+                format!(
+                    "Lightswitch {} — toggled {toggled_lights} room light(s)",
+                    if next_on { "ON" } else { "OFF" }
+                ),
+                2.5,
+            );
+            return Some(serde_json::json!({
+                "ok": true,
+                "cell": [cell.x, cell.y, cell.z],
+                "action_kind": "lightswitch_room_toggle",
+                "before": before,
+                "after": after,
+                "turned_on": next_on,
+                "toggled_lights": toggled_lights,
+            }));
+        }
+
+        // Fase 3 Television: if already powered ON and normal-clicked in Play Mode, cycle live channels!
+        if bare_lower.contains("television")
+            && open_overlay
+            && !sneaking
+            && Self::block_bool_property(&before, "powered").unwrap_or(false)
+        {
+            return Some(self.cycle_mod_television_channel(bridge, cell));
+        }
+
         let rule = find_interaction_rule(&self.mod_behaviors, &before, sneaking)?.clone();
         let center = [
             f64::from(cell.x) + 0.5,
@@ -3680,6 +4625,7 @@ impl McRustStudioHost {
                         bridge,
                         hit.cell,
                         self.modifiers.shift_key(),
+                        true,
                         true,
                     )
                     .is_some()
@@ -6121,12 +7067,28 @@ impl McRustStudioHost {
                     .get("label")
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("Viewport Snapshot");
-                let path = self.queue_chat_viewport_snapshot(label);
+                let include_ui = params
+                    .get("include_ui")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let path = if include_ui {
+                    let abs = self
+                        .config
+                        .project_root
+                        .join(".local")
+                        .join("acp_snapshots")
+                        .join(format!("ui_snap_{}.png", self.frame_counter));
+                    self.pending_ui_screenshot = Some(abs.clone());
+                    abs
+                } else {
+                    self.queue_chat_viewport_snapshot(label)
+                };
                 let path_str = path.to_string_lossy().into_owned();
                 Ok(serde_json::json!({
                     "ok": true,
                     "path": path_str,
                     "label": label,
+                    "include_ui": include_ui,
                     "queued": true,
                     "summary": format!("Queued viewport capture `{path_str}`"),
                 }))
@@ -6759,7 +7721,7 @@ impl McRustStudioHost {
                     .unwrap_or(false);
                 let cell = IVec3::new(x, y, z);
                 let before = bridge.get_block_state(cell);
-                if let Some(res) = self.trigger_mod_block_interaction(bridge, cell, sneak, true) {
+                if let Some(res) = self.trigger_mod_block_interaction(bridge, cell, sneak, true, false) {
                     Ok(res)
                 } else {
                     Ok(serde_json::json!({
@@ -6768,6 +7730,211 @@ impl McRustStudioHost {
                         "block": before,
                         "summary": format!("No matching mod behavior rule for `{before}` (sneak={sneak})"),
                     }))
+                }
+            }
+            "studio.analyze_mod_subsystems" => {
+                let imported_root = self.imported_mods_root();
+                let open_modal = params
+                    .get("open_modal")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let requested = params
+                    .get("mod_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
+                let plans = if let Some(mod_id) = requested {
+                    let plan = analyze_mod_subsystems(&imported_root, mod_id)?;
+                    self.mod_subsystem_plans.retain(|p| p.mod_id != plan.mod_id);
+                    self.mod_subsystem_plans.push(plan.clone());
+                    vec![plan]
+                } else {
+                    let reg = load_imported_mods_registry(&imported_root);
+                    let mut analyzed = Vec::new();
+                    for m in &reg.mods {
+                        if let Ok(plan) = analyze_mod_subsystems(&imported_root, &m.mod_id) {
+                            analyzed.push(plan);
+                        }
+                    }
+                    self.mod_subsystem_plans = analyzed.clone();
+                    analyzed
+                };
+                self.sync_mod_subsystems_to_ui();
+                if open_modal {
+                    self.state.mod_subsystems_open = true;
+                }
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "count": plans.len(),
+                    "plans": plans,
+                }))
+            }
+            "studio.scaffold_wasm_mod" => {
+                let imported_root = self.imported_mods_root();
+                let mod_id = params
+                    .get("mod_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| self.state.imported_mods.first().map(|m| m.mod_id.clone()))
+                    .ok_or_else(|| {
+                        "studio.scaffold_wasm_mod requires `mod_id` (or at least one imported mod)"
+                            .to_owned()
+                    })?;
+                let subsystems: Vec<ModSubsystemKind> = params
+                    .get("subsystems")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .filter_map(ModSubsystemKind::from_str_loose)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let horizon_api_path = self
+                    .config
+                    .project_root
+                    .join("vendor")
+                    .join("horizon")
+                    .join("crates")
+                    .join("horizon-mod-api");
+                let report = scaffold_wasm_mod_project(
+                    &imported_root,
+                    &mod_id,
+                    &subsystems,
+                    &horizon_api_path,
+                )?;
+                self.mod_subsystem_plans = load_or_analyze_all_mod_subsystems(&imported_root);
+                self.sync_mod_subsystems_to_ui();
+                self.show_mod_toast(
+                    format!(
+                        "Scaffolded Horizon WASM crate: {}",
+                        report.project_dir.display()
+                    ),
+                    3.2,
+                );
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "report": report,
+                }))
+            }
+            "studio.open_mod_appliance" => {
+                let x = params
+                    .get("x")
+                    .and_then(serde_json::Value::as_i64)
+                    .ok_or_else(|| "studio.open_mod_appliance requires integer `x`".to_owned())?
+                    as i32;
+                let y = params
+                    .get("y")
+                    .and_then(serde_json::Value::as_i64)
+                    .ok_or_else(|| "studio.open_mod_appliance requires integer `y`".to_owned())?
+                    as i32;
+                let z = params
+                    .get("z")
+                    .and_then(serde_json::Value::as_i64)
+                    .ok_or_else(|| "studio.open_mod_appliance requires integer `z`".to_owned())?
+                    as i32;
+                let cell = IVec3::new(x, y, z);
+                let action = params
+                    .get("action")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("open");
+
+                match action {
+                    "close" => {
+                        self.close_active_mod_overlay(bridge);
+                        Ok(serde_json::json!({ "ok": true, "closed": true }))
+                    }
+                    "cook" => {
+                        let recipe_id = params.get("recipe_id").and_then(serde_json::Value::as_str);
+                        self.start_mod_appliance_cooking(bridge, cell, recipe_id)
+                    }
+                    "collect" => self.collect_mod_appliance_output(bridge, cell),
+                    "generator_on" => Ok(self.set_mod_generator_active(bridge, cell, true)),
+                    "generator_off" => Ok(self.set_mod_generator_active(bridge, cell, false)),
+                    "refuel" => {
+                        let before = bridge.get_block_state(cell);
+                        let bare = before.split('[').next().unwrap_or(&before);
+                        let g = self
+                            .mod_entity_store
+                            .get_or_create_generator(cell.x, cell.y, cell.z, bare, true);
+                        g.fuel_percent = 100.0;
+                        self.mod_entity_store_dirty = true;
+                        self.refresh_active_mod_overlay_view(bridge);
+                        self.save_mod_entity_store_if_dirty(bridge);
+                        Ok(serde_json::json!({ "ok": true, "fuel_percent": 100.0 }))
+                    }
+                    "toggle_device" => {
+                        let res = self
+                            .trigger_mod_block_interaction(bridge, cell, false, false, false)
+                            .unwrap_or_else(|| serde_json::json!({ "ok": false }));
+                        self.refresh_active_mod_overlay_view(bridge);
+                        Ok(res)
+                    }
+                    "next_channel" => Ok(self.cycle_mod_television_channel(bridge, cell)),
+                    "take_slot" => {
+                        let slot = params
+                            .get("slot")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0) as usize;
+                        let before = bridge.get_block_state(cell);
+                        let bare = before.split('[').next().unwrap_or(&before);
+                        let taken = {
+                            let c = self
+                                .mod_entity_store
+                                .get_or_create_container(cell.x, cell.y, cell.z, bare);
+                            c.slots.get_mut(slot).and_then(Option::take)
+                        };
+                        if let Some(item) = taken {
+                            self.mod_entity_store_dirty = true;
+                            let _ = bridge.run_command_async(&format!(
+                                "give @p {} {}",
+                                item.item_id, item.count
+                            ));
+                            self.refresh_active_mod_overlay_view(bridge);
+                            self.save_mod_entity_store_if_dirty(bridge);
+                            Ok(serde_json::json!({ "ok": true, "taken": item }))
+                        } else {
+                            Ok(serde_json::json!({ "ok": false, "summary": "Slot empty" }))
+                        }
+                    }
+                    "stock_item" => {
+                        let item_id = params
+                            .get("item_id")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("minecraft:potato");
+                        let count = params
+                            .get("count")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(4) as u8;
+                        let before = bridge.get_block_state(cell);
+                        let bare = before.split('[').next().unwrap_or(&before);
+                        let stacked = {
+                            let c = self
+                                .mod_entity_store
+                                .get_or_create_container(cell.x, cell.y, cell.z, bare);
+                            if let Some(slot) = c.slots.iter_mut().find(|s| s.is_none()) {
+                                *slot = Some(ModItemStack::new(item_id, count));
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        self.mod_entity_store_dirty = true;
+                        self.refresh_active_mod_overlay_view(bridge);
+                        self.save_mod_entity_store_if_dirty(bridge);
+                        Ok(serde_json::json!({ "ok": stacked, "item_id": item_id, "count": count }))
+                    }
+                    _ => self
+                        .open_mod_overlay_for_cell(bridge, cell)
+                        .ok_or_else(|| {
+                            format!(
+                                "Block at ({x},{y},{z}) (`{}`) does not have a Fase 3 overlay",
+                                bridge.get_block_state(cell)
+                            )
+                        }),
                 }
             }
             other => Err(format!("Unknown Studio RPC method `{other}`")),
@@ -7826,6 +8993,149 @@ impl McRustStudioHost {
                         }
                         Err(err) => {
                             self.state.status_message = format!("Failed toggling mod: {err}");
+                        }
+                    }
+                }
+                StudioCommand::CloseModOverlay => {
+                    self.close_active_mod_overlay(bridge);
+                }
+                StudioCommand::ModContainerTakeSlot { cell, slot } => {
+                    let c = IVec3::new(cell[0], cell[1], cell[2]);
+                    let before = bridge.get_block_state(c);
+                    let bare = before.split('[').next().unwrap_or(&before);
+                    let taken = {
+                        let cont = self
+                            .mod_entity_store
+                            .get_or_create_container(c.x, c.y, c.z, bare);
+                        cont.slots.get_mut(slot).and_then(Option::take)
+                    };
+                    if let Some(item) = taken {
+                        self.mod_entity_store_dirty = true;
+                        let _ = bridge.run_command_async(&format!(
+                            "give @p {} {}",
+                            item.item_id, item.count
+                        ));
+                        self.show_mod_toast(
+                            format!("Took {} × {}", item.display_name, item.count),
+                            2.0,
+                        );
+                        self.refresh_active_mod_overlay_view(bridge);
+                        self.save_mod_entity_store_if_dirty(bridge);
+                    }
+                }
+                StudioCommand::ModContainerAddSample {
+                    cell,
+                    item_id,
+                    count,
+                } => {
+                    let c = IVec3::new(cell[0], cell[1], cell[2]);
+                    let before = bridge.get_block_state(c);
+                    let bare = before.split('[').next().unwrap_or(&before);
+                    let added = {
+                        let cont = self
+                            .mod_entity_store
+                            .get_or_create_container(c.x, c.y, c.z, bare);
+                        if let Some(slot) = cont.slots.iter_mut().find(|s| s.is_none()) {
+                            *slot = Some(ModItemStack::new(item_id.clone(), count));
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if added {
+                        self.mod_entity_store_dirty = true;
+                        self.refresh_active_mod_overlay_view(bridge);
+                        self.save_mod_entity_store_if_dirty(bridge);
+                    }
+                }
+                StudioCommand::ModApplianceStartCook { cell, recipe_id } => {
+                    let c = IVec3::new(cell[0], cell[1], cell[2]);
+                    if let Err(err) =
+                        self.start_mod_appliance_cooking(bridge, c, Some(recipe_id.as_str()))
+                    {
+                        self.state.status_message = err;
+                    }
+                }
+                StudioCommand::ModApplianceCollectOutput { cell } => {
+                    let c = IVec3::new(cell[0], cell[1], cell[2]);
+                    if let Err(err) = self.collect_mod_appliance_output(bridge, c) {
+                        self.state.status_message = err;
+                    }
+                }
+                StudioCommand::ModGeneratorSetActive { cell, active } => {
+                    let c = IVec3::new(cell[0], cell[1], cell[2]);
+                    let _ = self.set_mod_generator_active(bridge, c, active);
+                }
+                StudioCommand::ModGeneratorRefuel { cell } => {
+                    let c = IVec3::new(cell[0], cell[1], cell[2]);
+                    let before = bridge.get_block_state(c);
+                    let bare = before.split('[').next().unwrap_or(&before);
+                    let g = self
+                        .mod_entity_store
+                        .get_or_create_generator(c.x, c.y, c.z, bare, true);
+                    g.fuel_percent = 100.0;
+                    self.mod_entity_store_dirty = true;
+                    self.show_mod_toast("Generator refueled to 100%!", 2.2);
+                    self.refresh_active_mod_overlay_view(bridge);
+                    self.save_mod_entity_store_if_dirty(bridge);
+                }
+                StudioCommand::ModSmartHomeToggleDevice { cell } => {
+                    let c = IVec3::new(cell[0], cell[1], cell[2]);
+                    let _ = self.trigger_mod_block_interaction(bridge, c, false, false, false);
+                    self.refresh_active_mod_overlay_view(bridge);
+                }
+                StudioCommand::RefreshModSubsystems { mod_id } => {
+                    let imported_root = self.imported_mods_root();
+                    if let Some(id) = mod_id {
+                        if let Ok(plan) = analyze_mod_subsystems(&imported_root, &id) {
+                            self.mod_subsystem_plans.retain(|p| p.mod_id != plan.mod_id);
+                            self.mod_subsystem_plans.push(plan);
+                        }
+                    } else {
+                        let reg = load_imported_mods_registry(&imported_root);
+                        let mut analyzed = Vec::new();
+                        for m in &reg.mods {
+                            if let Ok(plan) = analyze_mod_subsystems(&imported_root, &m.mod_id) {
+                                analyzed.push(plan);
+                            }
+                        }
+                        self.mod_subsystem_plans = analyzed;
+                    }
+                    self.sync_mod_subsystems_to_ui();
+                }
+                StudioCommand::ScaffoldModWasm { mod_id, subsystems } => {
+                    let imported_root = self.imported_mods_root();
+                    let parsed_subs: Vec<ModSubsystemKind> = subsystems
+                        .iter()
+                        .filter_map(|s| ModSubsystemKind::from_str_loose(s))
+                        .collect();
+                    let horizon_api_path = self
+                        .config
+                        .project_root
+                        .join("vendor")
+                        .join("horizon")
+                        .join("crates")
+                        .join("horizon-mod-api");
+                    match scaffold_wasm_mod_project(
+                        &imported_root,
+                        &mod_id,
+                        &parsed_subs,
+                        &horizon_api_path,
+                    ) {
+                        Ok(rep) => {
+                            self.mod_subsystem_plans =
+                                load_or_analyze_all_mod_subsystems(&imported_root);
+                            self.sync_mod_subsystems_to_ui();
+                            self.show_mod_toast(
+                                format!(
+                                    "Horizon WASM crate scaffolded: {}",
+                                    rep.project_dir.display()
+                                ),
+                                3.5,
+                            );
+                        }
+                        Err(err) => {
+                            self.state.status_message = format!("WASM scaffold failed: {err}");
                         }
                     }
                 }
@@ -11091,7 +12401,11 @@ impl StudioHost for McRustStudioHost {
                             self.audio.play(StudioSfx::UiClick);
                             return true;
                         }
-                        // Close in-game RPG Inventory / Shop overlay first on Esc!
+                        // Close in-game RPG Inventory / Shop or Mod BlockEntity overlay first on Esc!
+                        if self.state.active_mod_overlay.is_some() {
+                            self.close_active_mod_overlay(bridge);
+                            return true;
+                        }
                         if self.state.rpg_inventory_open || self.state.rpg_active_shop.is_some() {
                             self.state.rpg_inventory_open = false;
                             self.state.rpg_active_shop = None;
@@ -11422,6 +12736,8 @@ impl StudioHost for McRustStudioHost {
             || self.state.has_open_dialogue()
             || self.state.rpg_inventory_open
             || self.state.rpg_active_shop.is_some()
+            || self.state.active_mod_overlay.is_some()
+            || self.state.mod_subsystems_open
             || self.state.cutscene.locks_input(&self.state.sequencer);
 
         if self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon && !studio_modal_open {
@@ -11486,6 +12802,8 @@ impl StudioHost for McRustStudioHost {
             || self.state.has_open_dialogue()
             || self.state.rpg_inventory_open
             || self.state.rpg_active_shop.is_some()
+            || self.state.active_mod_overlay.is_some()
+            || self.state.mod_subsystems_open
             || self.state.cutscene.locks_input(&self.state.sequencer);
 
         if self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
@@ -11768,7 +13086,13 @@ impl StudioHost for McRustStudioHost {
             {
                 let cell = IVec3::new(*bx as i32, *by as i32, *bz as i32);
                 if self
-                    .trigger_mod_block_interaction(bridge, cell, self.modifiers.shift_key(), true)
+                    .trigger_mod_block_interaction(
+                        bridge,
+                        cell,
+                        self.modifiers.shift_key(),
+                        true,
+                        true,
+                    )
                     .is_some()
                 {
                     self.mod_interact_cooldown_s = 0.14;
@@ -12532,8 +13856,10 @@ impl StudioHost for McRustStudioHost {
                     self.screenshot_taken = true;
                 }
             }
-            bridge.request_exit();
-            return;
+            if self.config.ui_screenshot.is_some() {
+                bridge.request_exit();
+                return;
+            }
         }
 
         // 8. Automated `--smoke` exit (single clean print)
