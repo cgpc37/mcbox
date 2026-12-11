@@ -1099,7 +1099,34 @@ pub enum StudioCommand {
     },
     /// Refreshes the live Minecraft sound catalog from Horizon's `SoundRegistry`.
     RefreshMcSoundCatalog,
+    /// Opens a native OS file picker to select a local Java mod `.jar` (Fabric / NeoForge / Forge).
+    BrowseJavaModJar,
+    /// Imports a local Java mod `.jar` into `.local/imported-mods/` backed by Horizon's `[[jar]]`.
+    ImportJavaMod(PathBuf),
+    /// Toggles whether an imported Java mod loads automatically on Studio startup.
+    SetImportedModEnabled {
+        mod_id: String,
+        enabled: bool,
+    },
     LoadExperience(PathBuf),
+}
+
+/// UI summary of a locally imported Java `.jar` content mod (never redistributed by Studio).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportedModSummary {
+    pub mod_id: String,
+    pub name: String,
+    pub version: String,
+    pub license: String,
+    pub loader: String,
+    pub enabled: bool,
+    pub blocks_registered: usize,
+    pub total_block_states: usize,
+    pub standalone_items: usize,
+    pub sounds: usize,
+    pub textures: usize,
+    pub java_classes: usize,
+    pub dev_mod_dir: PathBuf,
 }
 
 /// Active interactive drag target inside the Graph Editor (F-Curves).
@@ -1475,6 +1502,10 @@ pub struct StudioState {
     pub scroll_accumulator: f32,
     pub hmod_name_input: String,
     pub last_exported_hmod_dir: Option<PathBuf>,
+    /// Locally imported Java `.jar` content mods registered under `.local/imported-mods/`.
+    pub imported_mods: Vec<ImportedModSummary>,
+    /// Last Java `.jar` import result or status notice shown in Block Palette / Mods UI.
+    pub java_mod_import_status: Option<String>,
 
     // Internal runtime helpers
     pre_play_primary_binding: ViewportCameraBinding,
@@ -1731,6 +1762,8 @@ impl Default for StudioState {
             scroll_accumulator: 0.0,
             hmod_name_input: "My Studio Mod".to_string(),
             last_exported_hmod_dir: None,
+            imported_mods: Vec::new(),
+            java_mod_import_status: None,
             pre_play_primary_binding: ViewportCameraBinding::EditorPerspective,
             flash_record_time: 0.0,
             flash_record_accum: 0.0,

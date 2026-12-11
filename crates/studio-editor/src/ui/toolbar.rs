@@ -234,6 +234,11 @@ fn draw_file_menu(state: &mut StudioState, ui: &mut egui::Ui) {
             state.active_experience_name.clone()
         };
 
+        if menu_action(ui, "Import Java Mod (.jar)...", None) {
+            state.pending_commands.push(StudioCommand::BrowseJavaModJar);
+            state.status_message = "Select a local Fabric or NeoForge mod .jar...".to_string();
+            ui.close();
+        }
         if menu_action(ui, "Export Horizon Mod (.hmod)...", None) {
             state.sync_extensions_to_sequence();
             let name = if state.hmod_name_input.trim().is_empty() {

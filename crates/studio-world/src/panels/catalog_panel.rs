@@ -187,7 +187,11 @@ pub fn catalog_panel(
         let rows_h = (prop_count.min(4) as f32) * 25.0 + 18.0;
         rows_h.min(126.0)
     };
-    let category_bar_height = 60.0;
+    let has_modded_blocks = catalog
+        .entries
+        .iter()
+        .any(|e| e.category == BlockCategory::Modded);
+    let category_bar_height = if has_modded_blocks { 88.0 } else { 60.0 };
     let footer_reserved = inspector_height + category_bar_height + 16.0;
     let grid_height = (ui.available_height() - footer_reserved).max(96.0);
 
@@ -422,7 +426,50 @@ pub fn catalog_panel(
             });
     }
 
-    // --- 4. Pinned 3x2 Category Buttons at Bottom ---
+    // --- 4. Pinned Category Buttons at Bottom (+ dedicated Modded pill when mod blocks exist) ---
+    let modded_count = catalog
+        .entries
+        .iter()
+        .filter(|e| e.category == BlockCategory::Modded)
+        .count();
+    if modded_count > 0 {
+        let active = state.category == Some(BlockCategory::Modded);
+        let fill = if active {
+            ACCENT_GREEN_SOLID_BG
+        } else {
+            BG_SURFACE
+        };
+        let stroke = if active {
+            Stroke::new(1.2, ACCENT_GREEN)
+        } else {
+            Stroke::new(1.0, BORDER_SUBTLE)
+        };
+        let label = format!("Modded ({modded_count})");
+        let text = if active {
+            RichText::new(label)
+                .strong()
+                .color(Color32::WHITE)
+                .size(11.5)
+        } else {
+            RichText::new(label).color(ACCENT_GREEN).size(11.5)
+        };
+        let btn = egui::Button::new(text)
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(CornerRadius::same(CORNER_RADIUS_U8));
+        if ui
+            .add_sized(Vec2::new(ui.available_width().max(64.0), 24.0), btn)
+            .clicked()
+        {
+            state.category = if active {
+                None
+            } else {
+                Some(BlockCategory::Modded)
+            };
+        }
+        ui.add_space(3.0);
+    }
+
     let rows: [[(&str, Option<BlockCategory>); 3]; 2] = [
         [
             ("Building", Some(BlockCategory::Building)),

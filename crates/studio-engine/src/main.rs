@@ -142,10 +142,12 @@ fn is_project_root(dir: &Path) -> bool {
 /// `--acp-call <METHOD> [JSON_PARAMS]` (one-shot JSON-RPC call against a live Studio window).
 fn maybe_run_headless_acp_cli() {
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    if !raw
-        .iter()
-        .any(|a| a == "--mcp-bridge" || a == "--acp-call" || a == "--import-mc-sounds")
-    {
+    if !raw.iter().any(|a| {
+        a == "--mcp-bridge"
+            || a == "--acp-call"
+            || a == "--import-mc-sounds"
+            || a == "--import-java-mod"
+    }) {
         return;
     }
 
@@ -156,6 +158,46 @@ fn maybe_run_headless_acp_cli() {
     let mut i = 0usize;
     while i < raw.len() {
         match raw[i].as_str() {
+            "--import-java-mod" => {
+                let Some(jar_str) = raw.get(i + 1).filter(|s| !s.starts_with("--")) else {
+                    eprintln!("[MC Rust Studio] ERROR: Missing <JAR_PATH> for --import-java-mod");
+                    std::process::exit(1);
+                };
+                let imported_root = PathBuf::from(".local").join("imported-mods");
+                let jar_store = PathBuf::from(".local").join("horizon-home").join("jars");
+                match studio_hmod::java_import::import_java_mod_jar(
+                    Path::new(jar_str),
+                    &imported_root,
+                    &jar_store,
+                ) {
+                    Ok(report) => {
+                        println!("[MC Rust Studio] {}", report.summary_line());
+                        println!("  Dev mod dir: {}", report.dev_mod_dir.display());
+                        println!("  Jar cache:   {}", report.jar_cache_path.display());
+                        println!(
+                            "  Sample blocks: {}",
+                            report
+                                .sample_blocks
+                                .iter()
+                                .take(10)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
+                        if !report.warnings.is_empty() {
+                            println!("  Warnings ({}):", report.warnings.len());
+                            for w in report.warnings.iter().take(10) {
+                                println!("    - {w}");
+                            }
+                        }
+                        std::process::exit(0);
+                    }
+                    Err(err) => {
+                        eprintln!("[MC Rust Studio] ERROR: {err}");
+                        std::process::exit(1);
+                    }
+                }
+            }
             "--import-mc-sounds" => {
                 let resources = PathBuf::from(".local").join("prepared-26.3");
                 let custom = raw
@@ -243,6 +285,9 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
     let mut horizon_args: Vec<OsString> = Vec::new();
     let mut resources_dir: Option<PathBuf> = None;
     let mut game_dir: Option<PathBuf> = None;
+    let mut home_set = false;
+    let mut auto_imported_mods = true;
+    let mut explicit_dev_mods: Vec<PathBuf> = Vec::new();
     let mut distance_set = false;
     let mut size_set = false;
 
@@ -271,6 +316,21 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
                 let val = next_val(&mut i, "--game-dir")?;
                 game_dir = Some(PathBuf::from(&val));
                 horizon_args.push(OsString::from("--game-dir"));
+                horizon_args.push(OsString::from(val));
+            }
+            "--home" => {
+                let val = next_val(&mut i, "--home")?;
+                home_set = true;
+                horizon_args.push(OsString::from("--home"));
+                horizon_args.push(OsString::from(val));
+            }
+            "--no-imported-mods" => {
+                auto_imported_mods = false;
+            }
+            "--dev-mod" => {
+                let val = next_val(&mut i, "--dev-mod")?;
+                explicit_dev_mods.push(PathBuf::from(&val));
+                horizon_args.push(OsString::from("--dev-mod"));
                 horizon_args.push(OsString::from(val));
             }
             "--distance" | "--render-distance" => {
@@ -529,6 +589,24 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
         horizon_args.push(default_game_dir.as_os_str().to_os_string());
     }
 
+    if !home_set {
+        let default_home = PathBuf::from(".local").join("horizon-home");
+        let _ = std::fs::create_dir_all(default_home.join("jars"));
+        horizon_args.push(OsString::from("--home"));
+        horizon_args.push(default_home.as_os_str().to_os_string());
+    }
+
+    if auto_imported_mods {
+        let imported_root = PathBuf::from(".local").join("imported-mods");
+        for dev_dir in studio_hmod::java_import::enabled_dev_mod_dirs(&imported_root) {
+            let already_listed = explicit_dev_mods.iter().any(|p| p == &dev_dir);
+            if !already_listed {
+                horizon_args.push(OsString::from("--dev-mod"));
+                horizon_args.push(dev_dir.into_os_string());
+            }
+        }
+    }
+
     if !distance_set {
         horizon_args.push(OsString::from("--render-distance"));
         horizon_args.push(OsString::from("10"));
@@ -577,7 +655,9 @@ fn print_help() {
            --smoke                    Automated GPU boot + multi-viewport smoke verification\n\
            --ui-screenshot <PNG>      Capture full Studio GPU window to PNG and exit cleanly\n\
            --screenshot-frames <N>    Frames to settle in-world before screenshot (default: 90)\n\
-           --dev-mod <DIR>            Load a Horizon API 0.2 .hmod dev folder natively"
+           --dev-mod <DIR>            Load a Horizon API 0.2 .hmod dev folder natively\n\
+           --import-java-mod <JAR>    Import a local Fabric/NeoForge .jar into .local/imported-mods/ ([[jar]] layer)\n\
+           --no-imported-mods         Boot vanilla-only without auto-loading .local/imported-mods/"
     );
 }
 

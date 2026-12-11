@@ -712,6 +712,8 @@ pub fn mcp_tool_name_to_rpc_method(tool_name: &str) -> String {
         "studio_add_audio_clip" => "studio.add_audio_clip".to_string(),
         "studio_remove_audio_clip" => "studio.remove_audio_clip".to_string(),
         "studio_override_sfx" => "studio.override_sfx".to_string(),
+        "studio_list_imported_mods" => "studio.list_imported_mods".to_string(),
+        "studio_import_java_mod" => "studio.import_java_mod".to_string(),
         other => {
             if let Some(rest) = other.strip_prefix("studio_") {
                 format!("studio.{rest}")
@@ -722,7 +724,7 @@ pub fn mcp_tool_name_to_rpc_method(tool_name: &str) -> String {
     }
 }
 
-/// Returns the complete MCP-compliant JSON array of all 19 MC Rust Studio tools
+/// Returns the complete MCP-compliant JSON array of all 21 MC Rust Studio tools
 /// (`name`, `description`, and JSON Schema `inputSchema`).
 pub fn studio_mcp_tool_definitions() -> Value {
     let vec3_number = || {
@@ -1207,6 +1209,34 @@ pub fn studio_mcp_tool_definitions() -> Value {
                     "source": { "type": "string", "description": "File path, minecraft:* event ID, or StudioSfx key (ignored when source_kind is 'reset')." }
                 },
                 "required": ["cue_key", "source_kind"]
+            }
+        },
+        {
+            "name": "studio_list_imported_mods",
+            "description": "List locally imported Java (.jar) content mods staged in .local/imported-mods/, including Tier-1 registered blocks/sounds/textures and Tier-2 pending Java class census (block entities, renderers, screens, dependencies) for AI-assisted logic porting (RPC: studio.list_imported_mods).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include_reports": {
+                        "type": "boolean",
+                        "description": "Include full Tier-1/Tier-2 import reports with sample block IDs and pending class lists (default true)."
+                    }
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "studio_import_java_mod",
+            "description": "Import a user-supplied local Fabric or NeoForge .jar into a Horizon API 0.2 dev-mod backed by native [[jar]] SHA-512 asset layering (zero asset redistribution) and return its full Tier-1/Tier-2 coverage report (RPC: studio.import_java_mod).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "jar_path": {
+                        "type": "string",
+                        "description": "Absolute or project-relative path to the local Java mod .jar file."
+                    }
+                },
+                "required": ["jar_path"]
             }
         }
     ])
@@ -3209,10 +3239,10 @@ mod tests {
     }
 
     #[test]
-    fn mcp_tool_catalog_has_all_19_tools_with_valid_schemas() {
+    fn mcp_tool_catalog_has_all_21_tools_with_valid_schemas() {
         let catalog = studio_mcp_tool_definitions();
         let tools = catalog.as_array().expect("tool catalog must be a JSON array");
-        assert_eq!(tools.len(), 19);
+        assert_eq!(tools.len(), 21);
 
         let expected = [
             ("studio_get_state", "studio.get_state"),
@@ -3234,6 +3264,8 @@ mod tests {
             ("studio_add_audio_clip", "studio.add_audio_clip"),
             ("studio_remove_audio_clip", "studio.remove_audio_clip"),
             ("studio_override_sfx", "studio.override_sfx"),
+            ("studio_list_imported_mods", "studio.list_imported_mods"),
+            ("studio_import_java_mod", "studio.import_java_mod"),
         ];
 
         for (idx, (expected_name, expected_rpc)) in expected.iter().enumerate() {

@@ -1,8 +1,13 @@
-//! Native Horizon API 0.2 `.hmod` content mod exporter and validator for MC Rust Studio.
+//! Native Horizon API 0.2 `.hmod` content mod exporter, Java `.jar` Tier-1 importer,
+//! and validator for MC Rust Studio.
 //!
 //! Generates strictly compliant Horizon API `0.2` `--dev-mod` folders and `.hmod` ZIP archives
 //! verified directly against `horizon_mod_package::Package` and `horizon_mod_package::Content`.
-//! Zero Mojang/vanilla assets are ever copied or redistributed.
+//! Zero Mojang/vanilla or third-party copyrighted assets are ever bundled in the repository.
+
+#![forbid(unsafe_code)]
+
+pub mod java_import;
 
 use horizon_mod_package::{Content, Manifest, Package};
 use serde::{Deserialize, Serialize};

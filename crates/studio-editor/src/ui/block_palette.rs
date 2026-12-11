@@ -5,12 +5,70 @@
 //! payloads onto the viewport hotbar, and 3x2 category tabs.
 
 use super::theme;
-use super::StudioState;
+use super::{StudioCommand, StudioState};
 use crate::voxel_edit::VoxelEditTool;
 use egui::RichText;
+use studio_world::catalog::BlockCategory;
 use studio_world::catalog_panel;
 
 pub fn draw_block_palette(state: &mut StudioState, ui: &mut egui::Ui) {
+    // Compact Java Mod (.jar) Tier-1 importer & status strip
+    ui.horizontal(|ui| {
+        if ui
+            .small_button("+ Import .jar")
+            .on_hover_text(
+                "Import a local Fabric / NeoForge mod .jar (Tier-1 blocks, models, textures, shapes & sounds via Horizon [[jar]])",
+            )
+            .clicked()
+        {
+            state.pending_commands.push(StudioCommand::BrowseJavaModJar);
+        }
+
+        let live_modded_blocks = state
+            .block_catalog
+            .entries
+            .iter()
+            .filter(|e| e.category == BlockCategory::Modded)
+            .count();
+        if !state.imported_mods.is_empty() || live_modded_blocks > 0 {
+            let enabled_count = state.imported_mods.iter().filter(|m| m.enabled).count();
+            let summary = if live_modded_blocks > 0 {
+                format!("{enabled_count} mod(s) · {live_modded_blocks} blocks live")
+            } else {
+                format!("{enabled_count} mod(s) staged (restart to mount)")
+            };
+            let label_resp = ui.small(
+                RichText::new(summary).color(if live_modded_blocks > 0 {
+                    theme::ACCENT_GREEN
+                } else {
+                    theme::AMBER
+                }),
+            );
+            if !state.imported_mods.is_empty() {
+                label_resp.on_hover_ui(|ui| {
+                    ui.strong("Imported Local Java Mods ([[jar]] layer)");
+                    for m in &state.imported_mods {
+                        ui.small(format!(
+                            "• {} ({} v{}, {}) — {} blocks, {} items, {} sounds | Tier-2: {} classes",
+                            m.name,
+                            m.mod_id,
+                            m.version,
+                            m.loader,
+                            m.blocks_registered,
+                            m.standalone_items,
+                            m.sounds,
+                            m.java_classes,
+                        ));
+                    }
+                });
+            }
+        }
+    });
+    if let Some(note) = &state.java_mod_import_status {
+        ui.small(RichText::new(note).color(theme::TEXT_MUTED));
+    }
+    ui.add_space(3.0);
+
     // Show compact context controls for Brush / BoxFill right above the catalog when active
     if state.voxel.tool == VoxelEditTool::BrushSphere {
         ui.horizontal(|ui| {

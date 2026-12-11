@@ -68,9 +68,9 @@ use studio_editor::showcase_experiences::{
     build_sidescroller_2d_experience, build_subway_surfer_experience,
 };
 use studio_editor::ui::{
-    BuiltinPropKind, LiveEntityEntry, PRIMARY_VIEWPORT_ID, Selection, StudioCommand,
-    StudioRuntimeMode, StudioShowcaseKind, StudioState, StudioTab, ViewportCameraBinding,
-    ViewportId, ViewportLayoutPreset, ViewportSlot, Workspace, apply_theme,
+    BuiltinPropKind, ImportedModSummary, LiveEntityEntry, PRIMARY_VIEWPORT_ID, Selection,
+    StudioCommand, StudioRuntimeMode, StudioShowcaseKind, StudioState, StudioTab,
+    ViewportCameraBinding, ViewportId, ViewportLayoutPreset, ViewportSlot, Workspace, apply_theme,
     build_builtin_prop_model, rig_palette_for_skin,
 };
 use studio_editor::voxel_edit::{
@@ -89,6 +89,10 @@ use studio_gameplay::{
     SurferObstacleKind, SurferPhase, WorldInteraction, build_dungeons_world_blocks,
     build_fishing_river_blocks, build_sidescroller_world_blocks, compute_isometric_arpg_camera,
     compute_mode_camera_override,
+};
+use studio_hmod::java_import::{
+    JavaModImportReport, import_java_mod_jar, load_import_report, load_imported_mods_registry,
+    set_imported_mod_enabled,
 };
 use studio_hmod::{StudioModProject, export_dev_mod_dir, export_hmod_archive};
 use studio_logic::{LogicEffect, LogicEvent, NodeKind};
@@ -165,6 +169,50 @@ fn pick_audio_file_blocking() -> Option<PathBuf> {
     None
 }
 
+/// Spawns a non-blocking native OS file picker for local Fabric / NeoForge `.jar` mod archives.
+fn spawn_native_jar_file_picker() -> std::sync::mpsc::Receiver<Option<PathBuf>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("studio-jar-file-picker".into())
+        .spawn(move || {
+            let picked = pick_jar_file_blocking();
+            let _ = tx.send(picked);
+        });
+    rx
+}
+
+#[cfg(target_os = "windows")]
+fn pick_jar_file_blocking() -> Option<PathBuf> {
+    let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = 'Import Java Mod (.jar) — MC Rust Studio'
+$dlg.Filter = 'Minecraft Java Mod (*.jar)|*.jar|All Files (*.*)|*.*'
+$dlg.Multiselect = $false
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    [Console]::Out.Write($dlg.FileName)
+}
+"#;
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-Command", script])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if path.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pick_jar_file_blocking() -> Option<PathBuf> {
+    None
+}
+
 /// Computes equal-power stereo `(gain_l, gain_r)` from linear `gain` and pan in `-1.0..=1.0`.
 fn stereo_gains(gain: f32, pan: f32) -> (f32, f32) {
     let g = gain.clamp(0.0, 2.5);
@@ -176,6 +224,8 @@ fn stereo_gains(gain: f32, pan: f32) -> (f32, f32) {
 /// Studio-level CLI launch options parsed before handing Horizon flags to `entry::prepare_with_args`.
 #[derive(Clone, Debug)]
 pub struct StudioLaunchConfig {
+    /// Absolute project root captured before Horizon changes CWD to `--game-dir`.
+    pub project_root: PathBuf,
     pub world_name: Option<String>,
     pub world_template: String,
     pub world_seed: i64,
@@ -223,6 +273,7 @@ pub struct StudioLaunchConfig {
 impl Default for StudioLaunchConfig {
     fn default() -> Self {
         Self {
+            project_root: std::env::current_dir().unwrap_or_default(),
             world_name: None,
             world_template: "overworld".to_owned(),
             world_seed: 42,
@@ -457,6 +508,7 @@ pub struct McRustStudioHost {
     was_audio_timeline_playing: bool,
     pending_audio_preview: Option<(AudioSource, Option<String>, f32, f32)>,
     audio_file_picker_rx: Option<std::sync::mpsc::Receiver<(AudioFilePickTarget, Option<PathBuf>)>>,
+    jar_file_picker_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     current_music_mode: MusicMode,
 
     // Automated screenshot / smoke / offline FFmpeg export state
@@ -572,6 +624,7 @@ impl McRustStudioHost {
             was_audio_timeline_playing: false,
             pending_audio_preview: None,
             audio_file_picker_rx: None,
+            jar_file_picker_rx: None,
             current_music_mode: MusicMode::Off,
             pending_ui_screenshot,
             screenshot_taken: false,
@@ -1948,6 +2001,67 @@ impl McRustStudioHost {
             .collect();
     }
 
+    fn imported_mods_root(&self) -> PathBuf {
+        self.config.project_root.join(".local").join("imported-mods")
+    }
+
+    fn jar_store_dir(&self) -> PathBuf {
+        self.config
+            .project_root
+            .join(".local")
+            .join("horizon-home")
+            .join("jars")
+    }
+
+    /// Synchronizes `state.imported_mods` from `.local/imported-mods/registry.json`.
+    fn refresh_imported_mods_state(&mut self) {
+        let imported_root = self.imported_mods_root();
+        let reg = load_imported_mods_registry(&imported_root);
+        self.state.imported_mods = reg
+            .mods
+            .into_iter()
+            .map(|m| ImportedModSummary {
+                mod_id: m.mod_id,
+                name: m.name,
+                version: m.version,
+                license: m.license,
+                loader: m.loader.label().to_owned(),
+                enabled: m.enabled,
+                blocks_registered: m.blocks_registered,
+                total_block_states: m.total_block_states,
+                standalone_items: m.standalone_items,
+                sounds: m.sounds,
+                textures: m.textures,
+                java_classes: m.java_classes,
+                dev_mod_dir: m.dev_mod_dir,
+            })
+            .collect();
+    }
+
+    fn import_java_mod_inner(&mut self, jar_path: &Path) -> Result<JavaModImportReport, String> {
+        let imported_root = self.imported_mods_root();
+        let jar_store = self.jar_store_dir();
+        let report = import_java_mod_jar(jar_path, &imported_root, &jar_store)?;
+        self.refresh_imported_mods_state();
+        let summary = report.summary_line();
+        self.state.java_mod_import_status = Some(format!(
+            "Staged '{}' ({} blocks, {} sounds) — restart Studio to mount in Horizon",
+            report.name, report.blocks_registered, report.asset_census.sounds
+        ));
+        self.state.status_message = summary.clone();
+        self.state.push_event_log(format!("[java-mod] {summary}"));
+        Ok(report)
+    }
+
+    fn handle_import_java_mod(&mut self, jar_path: &Path) {
+        if let Err(err) = self.import_java_mod_inner(jar_path) {
+            self.state.java_mod_import_status = Some(format!("Import failed: {err}"));
+            self.state.status_message = format!("Java mod import failed: {err}");
+            self.state
+                .push_event_log(format!("[java-mod] ERROR: {err}"));
+        }
+    }
+
     /// Resolves a creator custom audio path relative to either the active world project directory
     /// (supporting portable Standalone bundles with `studio/audio/<file>`) or the current workspace.
     fn resolve_custom_audio_path(raw: &str, bridge: &StudioGameBridge<'_, '_>) -> PathBuf {
@@ -2463,6 +2577,18 @@ impl McRustStudioHost {
                         self.state.status_message = format!("Overrode `{cue_key}` with '{name}'");
                     }
                 }
+            }
+        }
+
+        // 2b. Poll native Java Mod (.jar) OS file picker
+        let picked_jar = self
+            .jar_file_picker_rx
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok());
+        if let Some(jar_opt) = picked_jar {
+            self.jar_file_picker_rx = None;
+            if let Some(jar_path) = jar_opt {
+                self.handle_import_java_mod(&jar_path);
             }
         }
 
@@ -6044,6 +6170,75 @@ impl McRustStudioHost {
                     "summary": format!("Overrode `{cue_key}` -> {label}"),
                 }))
             }
+            "studio.list_imported_mods" => {
+                let include_reports = params
+                    .get("include_reports")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                let imported_root = self.imported_mods_root();
+                let reg = load_imported_mods_registry(&imported_root);
+                let live_modded_blocks: Vec<String> = self
+                    .state
+                    .block_catalog
+                    .entries
+                    .iter()
+                    .filter(|e| e.category == studio_world::catalog::BlockCategory::Modded)
+                    .map(|e| e.id.clone())
+                    .collect();
+                let mods_json: Vec<serde_json::Value> = reg
+                    .mods
+                    .iter()
+                    .map(|m| {
+                        let report = if include_reports {
+                            load_import_report(&imported_root, &m.mod_id)
+                        } else {
+                            None
+                        };
+                        serde_json::json!({
+                            "mod_id": m.mod_id,
+                            "original_id": m.original_id,
+                            "name": m.name,
+                            "version": m.version,
+                            "license": m.license,
+                            "loader": m.loader.label(),
+                            "enabled": m.enabled,
+                            "blocks_registered": m.blocks_registered,
+                            "total_block_states": m.total_block_states,
+                            "standalone_items": m.standalone_items,
+                            "sounds": m.sounds,
+                            "textures": m.textures,
+                            "java_classes": m.java_classes,
+                            "dev_mod_dir": m.dev_mod_dir.display().to_string(),
+                            "report": report,
+                        })
+                    })
+                    .collect();
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "imported_mod_count": mods_json.len(),
+                    "live_modded_block_count": live_modded_blocks.len(),
+                    "live_modded_blocks_sample": live_modded_blocks.into_iter().take(40).collect::<Vec<_>>(),
+                    "mods": mods_json,
+                }))
+            }
+            "studio.import_java_mod" => {
+                let jar_str = params
+                    .get("jar_path")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "studio.import_java_mod requires `jar_path`".to_owned())?
+                    .trim();
+                if jar_str.is_empty() {
+                    return Err("studio.import_java_mod `jar_path` cannot be empty".to_owned());
+                }
+                let report = self.import_java_mod_inner(Path::new(jar_str))?;
+                let summary = report.summary_line();
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "restart_required_to_mount_blocks": true,
+                    "summary": summary,
+                    "report": report,
+                }))
+            }
             other => Err(format!("Unknown Studio RPC method `{other}`")),
         }
     }
@@ -7074,6 +7269,34 @@ impl McRustStudioHost {
                         "No local Minecraft sounds prepared yet — click Import Local Minecraft Sounds"
                             .to_owned()
                     };
+                }
+                StudioCommand::BrowseJavaModJar => {
+                    self.jar_file_picker_rx = Some(spawn_native_jar_file_picker());
+                    self.state.status_message =
+                        "Select a local Fabric or NeoForge mod .jar...".to_owned();
+                }
+                StudioCommand::ImportJavaMod(jar_path) => {
+                    self.handle_import_java_mod(&jar_path);
+                }
+                StudioCommand::SetImportedModEnabled { mod_id, enabled } => {
+                    let imported_root = self.imported_mods_root();
+                    match set_imported_mod_enabled(&imported_root, &mod_id, enabled) {
+                        Ok(true) => {
+                            self.refresh_imported_mods_state();
+                            self.state.status_message = format!(
+                                "{} imported mod '{}' (restart Studio to apply)",
+                                if enabled { "Enabled" } else { "Disabled" },
+                                mod_id
+                            );
+                        }
+                        Ok(false) => {
+                            self.state.status_message =
+                                format!("Imported mod '{mod_id}' not found");
+                        }
+                        Err(err) => {
+                            self.state.status_message = format!("Failed toggling mod: {err}");
+                        }
+                    }
                 }
                 StudioCommand::CaptureSchematic { name, min, max } => {
                     let lo = min.min(max);
@@ -9623,6 +9846,7 @@ impl StudioHost for McRustStudioHost {
 
         self.skin_atlas.load_vanilla_skins(bridge.resources_dir());
         self.refresh_mc_sound_catalog(bridge);
+        self.refresh_imported_mods_state();
 
         self.gpu = Some(GpuUiRuntime {
             surface,

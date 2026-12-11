@@ -18,16 +18,18 @@ pub enum BlockCategory {
     Natural,
     Functional,
     Redstone,
+    Modded,
 }
 
 impl BlockCategory {
     /// All categories in UI display order.
-    pub const ALL: [BlockCategory; 5] = [
+    pub const ALL: [BlockCategory; 6] = [
         BlockCategory::Building,
         BlockCategory::Colored,
         BlockCategory::Natural,
         BlockCategory::Functional,
         BlockCategory::Redstone,
+        BlockCategory::Modded,
     ];
 
     /// Short label for category tabs.
@@ -38,6 +40,7 @@ impl BlockCategory {
             BlockCategory::Natural => "Natural",
             BlockCategory::Functional => "Functional",
             BlockCategory::Redstone => "Redstone",
+            BlockCategory::Modded => "Modded",
         }
     }
 }
@@ -355,6 +358,14 @@ impl BlockEntry {
 /// Single source of truth for mapping any Minecraft block ID into one of the five
 /// [`BlockCategory`] buckets (`Building`, `Colored`, `Natural`, `Functional`, `Redstone`).
 pub fn classify(id: &str) -> BlockCategory {
+    // 0. Non-vanilla namespaces (imported Java/.hmod content mods) get their own dedicated tab.
+    if let Some((ns, _)) = id.split_once(':')
+        && !ns.is_empty()
+        && !ns.eq_ignore_ascii_case("minecraft")
+    {
+        return BlockCategory::Modded;
+    }
+
     let raw = strip_namespace(id);
     let name = raw.to_ascii_lowercase();
     let s = name.as_str();

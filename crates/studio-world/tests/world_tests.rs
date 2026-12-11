@@ -142,12 +142,17 @@ fn builtin_fallback_catalog_is_sleek_and_valid() {
     assert_eq!(catalog.len(), 24);
 
     for cat in BlockCategory::ALL {
+        if cat == BlockCategory::Modded {
+            assert_eq!(catalog.count_in_category(Some(cat)), 0);
+            continue;
+        }
         assert!(
             catalog.count_in_category(Some(cat)) >= 3,
             "category {:?} should be represented in core fallback",
             cat
         );
     }
+    assert_eq!(classify("refurbished_furniture:oak_chair"), BlockCategory::Modded);
 
     // Verify key schemas
     let stairs = catalog.get("oak_stairs").expect("oak_stairs present");
