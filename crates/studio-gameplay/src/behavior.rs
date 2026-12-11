@@ -183,7 +183,13 @@ pub enum BehaviorAction {
     SetFlag { key: String, value: String },
     PlaceBlock { pos: [i32; 3], state: String },
     SetTimeOfDay { time: f32 },
-    PlaySound { sound: String },
+    PlaySound {
+        sound: String,
+        #[serde(default = "default_behavior_sound_volume")]
+        volume: f32,
+        #[serde(default = "default_behavior_sound_pitch")]
+        pitch: f32,
+    },
     RunRhaiHook { hook: String },
     RunMcCommand { command: String },
     SummonMob { kind: String, offset: [f32; 3] },
@@ -197,6 +203,14 @@ pub enum BehaviorAction {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_behavior_sound_volume() -> f32 {
+    1.0
+}
+
+fn default_behavior_sound_pitch() -> f32 {
+    1.0
 }
 
 /// One declarative gameplay behavior rule.

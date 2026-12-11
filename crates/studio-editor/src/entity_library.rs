@@ -3844,6 +3844,7 @@ fn draw_preview_stage(
             ui.spacing_mut().item_spacing.y = 5.0;
 
             let Some(target) = target else {
+                state.entity_preview_request = None;
                 let avail_w = ui.available_width().max(120.0);
                 let (canvas_rect, _) = ui.allocate_exact_size(
                     Vec2::new(avail_w, stage_height.max(84.0)),
@@ -3892,6 +3893,7 @@ fn draw_preview_stage(
 
             if reset_clicked || (canvas_resp.double_clicked() && !over_reset) {
                 state.entity_library.reset_preview_camera();
+                ui.ctx().request_repaint();
             } else if canvas_resp.dragged() && !over_reset {
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                 let delta = ui.input(|i| i.pointer.delta());
@@ -3899,6 +3901,7 @@ fn draw_preview_stage(
                     (state.entity_library.preview_yaw - delta.x * 0.013).rem_euclid(TAU);
                 state.entity_library.preview_pitch =
                     (state.entity_library.preview_pitch + delta.y * 0.012).clamp(-1.10, 1.25);
+                ui.ctx().request_repaint();
             } else if canvas_resp.hovered() && !over_reset {
                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
             } else if state.entity_library.preview_auto_rotate {
@@ -3906,12 +3909,25 @@ fn draw_preview_stage(
                 if dt > 0.0 {
                     state.entity_library.preview_yaw =
                         (state.entity_library.preview_yaw + dt * 0.42).rem_euclid(TAU);
+                    let delay_ms = if state.entity_preview_texture.is_some()
+                        && state.entity_preview_is_real_gpu
+                    {
+                        8
+                    } else {
+                        33
+                    };
                     ui.ctx()
-                        .request_repaint_after(Duration::from_millis(33));
+                        .request_repaint_after(Duration::from_millis(delay_ms));
                 }
             }
 
-            // Paint matte viewport backdrop + 3D voxel model + subtle HUD badges
+            // Request real GPU Minecraft 26.3 model render for the active entry at the current orbit angle
+            let active_entry_id = target.id().to_string();
+            let yaw = state.entity_library.preview_yaw;
+            let pitch = state.entity_library.preview_pitch;
+            state.entity_preview_request = Some((active_entry_id, yaw, pitch));
+
+            // Paint matte viewport backdrop + real GPU MC 26.3 model (or software voxel fallback) + HUD badges
             if ui.is_rect_visible(canvas_rect) {
                 let p = ui.painter();
                 let border_col = if canvas_resp.dragged() && !over_reset {
@@ -3921,22 +3937,64 @@ fn draw_preview_stage(
                 } else {
                     theme::BORDER_SUBTLE
                 };
-                p.rect(
+                p.rect_filled(
                     canvas_rect,
                     CornerRadius::same(theme::CORNER_RADIUS_U8),
                     stage_bg,
+                );
+
+                let using_real_gpu = if let Some(tex_id) = state.entity_preview_texture
+                    && state.entity_preview_is_real_gpu
+                {
+                    let inner = canvas_rect.shrink(1.0);
+                    let side = inner.width().min(inner.height()).max(1.0);
+                    let stage_rect = Rect::from_center_size(inner.center(), Vec2::splat(side));
+                    p.image(
+                        tex_id,
+                        stage_rect,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                    true
+                } else {
+                    paint_voxel_preview(p, canvas_rect, &boxes, yaw, pitch, true);
+                    false
+                };
+
+                p.rect_stroke(
+                    canvas_rect,
+                    CornerRadius::same(theme::CORNER_RADIUS_U8),
                     Stroke::new(1.0, border_col),
                     StrokeKind::Inside,
                 );
 
-                paint_voxel_preview(
-                    p,
-                    canvas_rect,
-                    &boxes,
-                    state.entity_library.preview_yaw,
-                    state.entity_library.preview_pitch,
-                    true,
-                );
+                // Top-left crisp matte badge when displaying a real GPU Minecraft 26.3 model
+                if using_real_gpu {
+                    let tag_galley = p.layout_no_wrap(
+                        "MC 26.3 Real Model".to_string(),
+                        FontId::proportional(9.2),
+                        theme::ACCENT_GREEN_BRIGHT,
+                    );
+                    let tag_size = tag_galley.size() + Vec2::new(10.0, 5.0);
+                    let tag_rect = Rect::from_min_size(
+                        Pos2::new(canvas_rect.left() + 6.0, canvas_rect.top() + 5.0),
+                        tag_size,
+                    );
+                    if tag_rect.right() < reset_btn_rect.left() - 4.0 {
+                        p.rect(
+                            tag_rect,
+                            CornerRadius::same(theme::CHIP_RADIUS_U8),
+                            Color32::from_rgba_unmultiplied(24, 24, 24, 215),
+                            Stroke::new(1.0, theme::BORDER_SUBTLE),
+                            StrokeKind::Inside,
+                        );
+                        p.galley(
+                            tag_rect.min + Vec2::new(5.0, 2.5),
+                            tag_galley,
+                            theme::ACCENT_GREEN_BRIGHT,
+                        );
+                    }
+                }
 
                 // Bottom-left matte dimensions pill (`0.6 × 1.95 × 0.6 blk`)
                 let dims_text = format_dims_badge(dims);
@@ -4387,7 +4445,12 @@ pub fn draw_entity_library_modal(state: &mut StudioState, ui: &egui::Ui) {
         });
 
     if let Some(id) = selected_preview_id {
-        state.entity_library.select_preview(id);
+        state.entity_library.select_preview(id.clone());
+        state.entity_preview_request = Some((
+            id,
+            state.entity_library.preview_yaw,
+            state.entity_library.preview_pitch,
+        ));
     }
 
     if let Some((click, target_pos)) = spawn_action {
@@ -4613,7 +4676,12 @@ pub fn draw_entity_library_panel(state: &mut StudioState, ui: &mut egui::Ui) {
     }
 
     if let Some(id) = selected_preview_id {
-        state.entity_library.select_preview(id);
+        state.entity_library.select_preview(id.clone());
+        state.entity_preview_request = Some((
+            id,
+            state.entity_library.preview_yaw,
+            state.entity_library.preview_pitch,
+        ));
     }
 
     if let Some((click, target_pos)) = spawn_action {
@@ -4781,7 +4849,7 @@ fn draw_recent_strip(
 }
 
 fn draw_entity_card_grid(
-    state: &StudioState,
+    state: &mut StudioState,
     entries: &[&'static EntityLibraryEntry],
     custom_models: &[DynamicBbModelEntry],
     active_preview_id: Option<&str>,
@@ -4811,8 +4879,11 @@ fn draw_entity_card_grid(
     let card_h = 52.0f32;
 
     let mut action: Option<CardInteraction> = None;
+    let placed_models = &state.custom_models;
+    let thumb_textures = &state.entity_thumbnail_textures;
+    let thumb_requests = &mut state.entity_thumbnail_requests;
 
-    // 1. Custom loaded `.bbmodel` models (real 3D box preview from CustomModel!)
+    // 1. Custom loaded `.bbmodel` models (real GPU thumbnail or 3D box preview from CustomModel!)
     if !custom_models.is_empty() {
         ui.small(
             RichText::new(format!("Loaded .bbmodel Assets ({})", custom_models.len()))
@@ -4829,7 +4900,8 @@ fn draw_entity_card_grid(
                         format!("{} cubes · custom .bbmodel", item.cube_count)
                     };
                     let selected = active_preview_id == Some(item.id.as_str());
-                    let model_ref = state.custom_models.get(item.source_index).map(|p| &p.model);
+                    let model_ref = placed_models.get(item.source_index).map(|p| &p.model);
+                    let thumb_tex = thumb_textures.get(&item.id).copied();
                     let ev = draw_library_card(
                         ui,
                         Vec2::new(card_w, card_h),
@@ -4838,6 +4910,8 @@ fn draw_entity_card_grid(
                         &summary,
                         EntityLibraryCategory::Models3D,
                         selected,
+                        thumb_tex,
+                        thumb_requests,
                         || {
                             model_ref
                                 .map(|m| preview_model_for_custom_model(m).0)
@@ -4870,12 +4944,13 @@ fn draw_entity_card_grid(
         }
     }
 
-    // 2. Built-in 85+ catalog entries with isometric 3D voxel thumbnails
+    // 2. Built-in 85+ catalog entries with real GPU 64×64 thumbnails (or voxel fallback)
     for row in entries.chunks(cols) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = spacing;
             for entry in row {
                 let selected = active_preview_id == Some(entry.id);
+                let thumb_tex = thumb_textures.get(entry.id).copied();
                 let ev = draw_library_card(
                     ui,
                     Vec2::new(card_w, card_h),
@@ -4884,6 +4959,8 @@ fn draw_entity_card_grid(
                     entry.summary,
                     entry.category,
                     selected,
+                    thumb_tex,
+                    thumb_requests,
                     || preview_model_for_entry(entry).0,
                 );
                 match ev {
@@ -4908,8 +4985,9 @@ enum CardClickKind {
     QuickSpawn,
 }
 
-/// Paints a calm Blender 4.2 Asset Browser card with a live 38×38 isometric 3D voxel thumbnail,
-/// bold name, muted ID, inline `+` quick-spawn vector icon, and steel-blue `#4772B3` selection state.
+/// Paints a calm Blender 4.2 Asset Browser card with a live 38×38 real GPU MC 26.3 thumbnail
+/// (falling back seamlessly to the 3D voxel thumbnail until cached), bold name, muted ID,
+/// inline `+` quick-spawn vector icon, and steel-blue `#4772B3` selection state.
 ///
 /// Single-clicking selects the entity into the Live 360° Preview Stage; double-clicking or clicking
 /// the `+` button places it directly into the scene.
@@ -4922,6 +5000,8 @@ fn draw_library_card(
     summary: &str,
     category: EntityLibraryCategory,
     selected: bool,
+    thumb_tex: Option<egui::TextureId>,
+    thumb_requests: &mut Vec<String>,
     build_boxes: impl FnOnce() -> Vec<PreviewBox>,
 ) -> Option<CardClickKind> {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
@@ -4965,27 +5045,43 @@ fn draw_library_card(
             StrokeKind::Inside,
         );
 
-        // Crisp 38×38 matte viewport thumbnail box rendered with our 3D voxel painter
+        // Crisp 38×38 matte viewport thumbnail square (real GPU MC 26.3 texture or voxel fallback)
         let thumb_size = (size.y - 12.0).clamp(34.0, 40.0);
         let thumb_rect = Rect::from_min_size(
             Pos2::new(rect.left() + 6.0, rect.center().y - thumb_size * 0.5),
             Vec2::splat(thumb_size),
         );
-        p.rect(
+        p.rect_filled(
             thumb_rect,
             CornerRadius::same(theme::CHIP_RADIUS_U8),
             Color32::from_rgb(31, 31, 31),
+        );
+        if let Some(tex_id) = thumb_tex {
+            p.image(
+                tex_id,
+                thumb_rect.shrink(1.0),
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            if thumb_requests.len() < 96 && !thumb_requests.iter().any(|req| req == id) {
+                thumb_requests.push(id.to_string());
+            }
+            let boxes = build_boxes();
+            paint_voxel_preview(
+                p,
+                thumb_rect,
+                &boxes,
+                DEFAULT_PREVIEW_YAW,
+                DEFAULT_PREVIEW_PITCH,
+                false,
+            );
+        }
+        p.rect_stroke(
+            thumb_rect,
+            CornerRadius::same(theme::CHIP_RADIUS_U8),
             Stroke::new(1.0, theme::BORDER_SUBTLE),
             StrokeKind::Inside,
-        );
-        let boxes = build_boxes();
-        paint_voxel_preview(
-            p,
-            thumb_rect,
-            &boxes,
-            DEFAULT_PREVIEW_YAW,
-            DEFAULT_PREVIEW_PITCH,
-            false,
         );
 
         // Text metadata cleanly clipped between thumbnail and `+` button
@@ -5457,5 +5553,106 @@ mod tests {
             state.draw_ui(ui, &std::collections::BTreeMap::new());
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn gpu_entity_preview_requests_textures_and_thumbnail_queue_work_cleanly() {
+        let ctx = egui::Context::default();
+        let mut state = StudioState::default();
+        state.entity_library.select_preview("minecraft:warden");
+        state.entity_library.preview_yaw = 1.25;
+        state.entity_library.preview_pitch = 0.28;
+        state.entity_library.preview_auto_rotate = false;
+
+        let mut custom = build_builtin_prop_model(BuiltinPropKind::GoldenRelic);
+        custom.name = "Dungeon Chalice".to_string();
+        state.custom_models.push(crate::ui::PlacedModel {
+            model: custom,
+            position: Vec3::new(0.0, 64.0, 0.0),
+            rotation_deg: Vec3::ZERO,
+            texture_slot: Some("chalice_tex".to_string()),
+        });
+
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 760.0))),
+            ..Default::default()
+        };
+
+        // 1. Without GPU textures ready: sets preview request, queues visible thumbnails (incl. .bbmodel)
+        let mut out1 = ctx.run_ui(raw.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                draw_entity_library_panel(&mut state, ui);
+            });
+        });
+        out1.textures_delta.clear();
+
+        let (req_id, req_yaw, req_pitch) = state
+            .entity_preview_request
+            .clone()
+            .expect("expected entity_preview_request to be populated");
+        assert_eq!(req_id, "minecraft:warden");
+        assert!((req_yaw - 1.25).abs() < 1e-4);
+        assert!((req_pitch - 0.28).abs() < 1e-4);
+        assert!(!state.entity_thumbnail_requests.is_empty());
+        assert!(state.entity_thumbnail_requests.len() <= 96);
+        assert!(
+            state
+                .entity_thumbnail_requests
+                .iter()
+                .any(|id| id == "bbmodel:dungeon_chalice"),
+            "custom .bbmodel card should queue GPU thumbnail request"
+        );
+
+        // Deduplicated on subsequent frame
+        let count_after_first = state.entity_thumbnail_requests.len();
+        let mut out2 = ctx.run_ui(raw.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                draw_entity_library_panel(&mut state, ui);
+            });
+        });
+        out2.textures_delta.clear();
+        assert_eq!(state.entity_thumbnail_requests.len(), count_after_first);
+
+        // 2. Supply real GPU preview texture + cached thumbnail textures -> renders textured meshes cleanly
+        let preview_tex = egui::TextureId::Managed(501);
+        let warden_thumb = egui::TextureId::Managed(601);
+        let chalice_thumb = egui::TextureId::Managed(602);
+        state.entity_preview_texture = Some(preview_tex);
+        state.entity_preview_is_real_gpu = true;
+        state
+            .entity_thumbnail_textures
+            .insert("minecraft:warden".to_string(), warden_thumb);
+        state
+            .entity_thumbnail_textures
+            .insert("bbmodel:dungeon_chalice".to_string(), chalice_thumb);
+        state.entity_thumbnail_requests.clear();
+
+        let mut out3 = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                draw_entity_library_panel(&mut state, ui);
+            });
+        });
+        let has_preview_mesh = out3.shapes.iter().any(|cs| {
+            matches!(&cs.shape, egui::Shape::Mesh(m) if m.texture_id == preview_tex)
+        });
+        let has_chalice_thumb = out3.shapes.iter().any(|cs| {
+            matches!(&cs.shape, egui::Shape::Mesh(m) if m.texture_id == chalice_thumb)
+        });
+        assert!(
+            has_preview_mesh,
+            "expected real GPU preview TextureId mesh in preview stage"
+        );
+        assert!(
+            has_chalice_thumb,
+            "expected real GPU thumbnail TextureId mesh for custom .bbmodel card"
+        );
+        assert!(
+            !state
+                .entity_thumbnail_requests
+                .iter()
+                .any(|id| id == "bbmodel:dungeon_chalice" || id == "minecraft:warden"),
+            "cached thumbnails must not be re-requested"
+        );
+        out3.textures_delta.clear();
     }
 }

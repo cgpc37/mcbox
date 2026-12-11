@@ -412,6 +412,10 @@ fn default_volume() -> f32 {
     1.0
 }
 
+fn default_pitch() -> f32 {
+    1.0
+}
+
 fn default_chance() -> f32 {
     0.5
 }
@@ -639,6 +643,8 @@ pub enum NodeKind {
         sound: String,
         #[serde(default = "default_volume")]
         volume: f32,
+        #[serde(default = "default_pitch")]
+        pitch: f32,
     },
 
     // ── Real Minecraft 26.3 Actions ──────────────────────────────────────────
@@ -1189,7 +1195,10 @@ impl NodeKind {
                 "Play Sound",
                 NodeCategory::Action,
                 "♪",
-                vec![PortSpec::new("in", PortKind::Exec)],
+                vec![
+                    PortSpec::new("in", PortKind::Exec),
+                    PortSpec::new("sound", PortKind::Text),
+                ],
                 vec![PortSpec::new("out", PortKind::Exec)],
             ),
             Self::RunMcCommand { .. } => make(
@@ -1449,8 +1458,9 @@ impl NodeKind {
                 seconds: 3.5,
             },
             Self::PlaySound {
-                sound: "cave_rumble".to_string(),
+                sound: "minecraft:ambient.cave".to_string(),
                 volume: 0.85,
+                pitch: 1.0,
             },
             Self::RunMcCommand {
                 command: "say Hello from MC Rust Studio!".to_string(),

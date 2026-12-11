@@ -638,6 +638,7 @@ pub fn apply_effect(state: &mut StudioState, eff: LogicEffect) {
                     PlayerControllerMode::OverTheShoulderFishing => {
                         CameraOverrideMode::OverTheShoulderFishing
                     }
+                    PlayerControllerMode::IsometricArpg => CameraOverrideMode::IsometricArpg,
                     PlayerControllerMode::LockedCinematic => CameraOverrideMode::DirectorCinematic,
                 };
                 state.push_event_log(format!("[mode] Player mode -> {}", parsed.label()));
@@ -686,11 +687,18 @@ pub fn apply_effect(state: &mut StudioState, eff: LogicEffect) {
             state.push_event_log(format!("[speech] {speaker}: {text}"));
             state.speech_bubble = Some(SpeechBubbleState::new(speaker, text, world_pos, seconds));
         }
-        LogicEffect::PlaySound { sound, volume } => {
-            state.push_event_log(format!("[sound] {sound} (vol {volume:.2})"));
-            state
-                .pending_commands
-                .push(StudioCommand::PlaySound { sound, volume });
+        LogicEffect::PlaySound {
+            sound,
+            volume,
+            pitch,
+        } => {
+            state.push_event_log(format!("[sound] {sound} (vol {volume:.2}, pitch {pitch:.2})"));
+            state.pending_commands.push(StudioCommand::PlaySoundPitched {
+                sound,
+                volume,
+                pitch,
+                spatial_pos: None,
+            });
         }
         LogicEffect::RunMcCommand { command } => {
             let command = state.blackboard.interpolate(&command);
@@ -1026,7 +1034,15 @@ pub fn behavior_action_to_logic(
         BehaviorAction::GiveItem { item, count } => Ok(LogicEffect::GiveItem { item, count }),
         BehaviorAction::PlaceBlock { pos, state } => Ok(LogicEffect::PlaceBlock { pos, state }),
         BehaviorAction::SetTimeOfDay { time } => Ok(LogicEffect::SetTimeOfDay { time }),
-        BehaviorAction::PlaySound { sound } => Ok(LogicEffect::PlaySound { sound, volume: 0.9 }),
+        BehaviorAction::PlaySound {
+            sound,
+            volume,
+            pitch,
+        } => Ok(LogicEffect::PlaySound {
+            sound,
+            volume,
+            pitch,
+        }),
         BehaviorAction::RunMcCommand { command } => Ok(LogicEffect::RunMcCommand { command }),
         BehaviorAction::SummonMob { kind, offset } => {
             let pos = anchor + Vec3::from_array(offset);
@@ -1539,7 +1555,14 @@ fn fire_sequencer_event(state: &mut StudioState, ev: SequencerEvent) {
             );
         }
         SequencerEventKind::PlaySfx { sound, volume } => {
-            apply_effect(state, LogicEffect::PlaySound { sound, volume });
+            apply_effect(
+                state,
+                LogicEffect::PlaySound {
+                    sound,
+                    volume,
+                    pitch: 1.0,
+                },
+            );
         }
         SequencerEventKind::SetVar { name, value } => {
             let v = json_to_logic_value(&value);

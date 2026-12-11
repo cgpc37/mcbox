@@ -442,6 +442,7 @@ mod tests {
             NodeKind::PlaySound {
                 sound: "cave_rumble".into(),
                 volume: 0.85,
+                pitch: 1.0,
             },
         );
 
@@ -468,7 +469,8 @@ mod tests {
             minimal_sound,
             NodeKind::PlaySound {
                 sound: String::new(),
-                volume: 1.0
+                volume: 1.0,
+                pitch: 1.0,
             }
         );
 
@@ -507,7 +509,8 @@ mod tests {
                 },
                 LogicEffect::PlaySound {
                     sound: "cave_rumble".into(),
-                    volume: 0.85
+                    volume: 0.85,
+                    pitch: 1.0,
                 },
             ]
         );
@@ -619,7 +622,8 @@ Chloe: "Try again."
         }));
         assert!(eff.contains(&LogicEffect::PlaySound {
             sound: "ui_click".into(),
-            volume: 0.5
+            volume: 0.5,
+            pitch: 1.0,
         }));
         assert!(eff.contains(&LogicEffect::NpcFollow {
             npc: "Chloe".into(),

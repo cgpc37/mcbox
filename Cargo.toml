@@ -57,8 +57,16 @@ wgpu-hal = { path = "vendor/horizon/third_party/wgpu-hal" }
 naga = { path = "vendor/horizon/third_party/naga" }
 libmimalloc-sys = { path = "vendor/horizon/third_party/libmimalloc-sys" }
 
+[profile.dev]
+# Keep crisp file:line backtraces while avoiding 100+ GB of full PDB/object debug bloat.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
 [profile.fast]
 inherits = "release"
+debug = 0
 lto = false
 codegen-units = 16
-incremental = true
+incremental = false

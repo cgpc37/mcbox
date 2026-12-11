@@ -8,8 +8,37 @@
 #![allow(dead_code)]
 
 use serde::{Deserialize, Serialize};
+use crate::audio_engine::DecodedClip;
+use glam::Vec3;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use studio_timeline::Sequence;
+
+/// Sample rate for deterministic offline MP4 audio mixdown (`48 kHz` stereo 16-bit PCM WAV).
+pub const MIXDOWN_SAMPLE_RATE: u32 = 48_000;
+
+/// Filename written inside the export output directory for offline multi-track audio mixdowns.
+pub const DEFAULT_MIXDOWN_WAV: &str = "mixdown.wav";
+
+/// Resolved offline audio source ready for deterministic frame-locked WAV mixdown.
+#[derive(Clone, Debug)]
+pub struct OfflineAudioClip {
+    pub clip: Arc<DecodedClip>,
+    pub start_time_s: f64,
+    pub trim_in_s: f64,
+    pub trim_out_s: f64,
+    pub fade_in_s: f32,
+    pub fade_out_s: f32,
+    pub volume: f32,
+    pub pitch: f32,
+    pub pan: f32,
+    pub looping: bool,
+    pub explicit_duration_s: Option<f64>,
+    pub spatial_pos: Option<[f32; 3]>,
+    pub attach_actor: Option<String>,
+    pub attenuation_radius: f32,
+}
 use studio_cinematics::AspectRatioGuide;
 
 /// Default FFmpeg input filename pattern for exported PNG sequences.
@@ -417,12 +446,207 @@ pub fn build_ffmpeg_args_with_resolution(
         args.extend([
             "-c:a".to_string(),
             "aac".to_string(),
-            "-shortest".to_string(),
+            "-b:a".to_string(),
+            "192k".to_string(),
         ]);
     }
     args.push(mp4_str);
 
     (mp4_path, args)
+}
+
+#[inline]
+fn mixdown_soft_clip(x: f32) -> f32 {
+    const KNEE: f32 = 0.68;
+    let abs = x.abs();
+    if abs <= KNEE {
+        x
+    } else {
+        let excess = (abs - KNEE) / (1.0 - KNEE);
+        let shaped = KNEE + (1.0 - KNEE) * excess.tanh();
+        shaped.copysign(x)
+    }
+}
+
+#[inline]
+fn mixdown_stereo_gains(gain: f32, pan: f32) -> (f32, f32) {
+    let g = gain.clamp(0.0, 2.5);
+    let p = pan.clamp(-1.0, 1.0);
+    let angle = (p + 1.0) * std::f32::consts::FRAC_PI_4;
+    (
+        g * angle.cos() * std::f32::consts::SQRT_2 * 0.70710677,
+        g * angle.sin() * std::f32::consts::SQRT_2 * 0.70710677,
+    )
+}
+
+/// Renders a deterministic 48 kHz 16-bit stereo PCM WAV mixdown covering `[start_time_s..end_time_s]`
+/// across all resolved multi-track timeline clips, sequencer SFX cues, trims, fades, pitch, loops,
+/// and optional 3D spatial camera attenuation.
+///
+/// Returns `Ok(None)` if there are no audible clips or audio is muted; otherwise writes `output_wav`
+/// with exact length `round((end_time_s - start_time_s) * 48000)` samples so FFmpeg muxing stays
+/// frame-accurate without truncating the video stream.
+pub fn render_offline_mixdown_wav(
+    output_wav: &Path,
+    start_time_s: f64,
+    end_time_s: f64,
+    master_volume: f32,
+    muted: bool,
+    sequence: &Sequence,
+    clips: &[OfflineAudioClip],
+) -> Result<Option<PathBuf>, String> {
+    let span_s = end_time_s - start_time_s;
+    if clips.is_empty() || muted || master_volume <= 1e-4 || !span_s.is_finite() || span_s <= 1e-4 {
+        return Ok(None);
+    }
+
+    let total_frames = (span_s * f64::from(MIXDOWN_SAMPLE_RATE)).round().max(1.0) as usize;
+    let mut mix = vec![[0.0f32; 2]; total_frames];
+    let inv_out_sr = 1.0 / f64::from(MIXDOWN_SAMPLE_RATE);
+
+    for item in clips {
+        let samples = &item.clip.samples;
+        if samples.is_empty() || item.volume <= 1e-4 {
+            continue;
+        }
+        let src_sr = f64::from(item.clip.sample_rate.max(8_000));
+        let src_total_s = samples.len() as f64 / src_sr;
+        let trim_in_s = item.trim_in_s.clamp(0.0, (src_total_s - 0.02).max(0.0));
+        let trim_end_s = (src_total_s - item.trim_out_s.max(0.0))
+            .clamp(trim_in_s + 0.02, src_total_s);
+        let trimmed_src_s = (trim_end_s - trim_in_s).max(0.02);
+        let pitch = f64::from(item.pitch.clamp(0.1, 4.0));
+        let clip_dur_s = if item.looping {
+            item.explicit_duration_s
+                .filter(|d| d.is_finite() && *d > 0.05)
+                .unwrap_or(span_s)
+        } else {
+            (trimmed_src_s / pitch).max(0.02)
+        };
+        let clip_start = item.start_time_s;
+        let clip_end = clip_start + clip_dur_s;
+        if clip_end <= start_time_s || clip_start >= end_time_s {
+            continue;
+        }
+
+        let seg_start_s = clip_start.max(start_time_s);
+        let seg_end_s = clip_end.min(end_time_s);
+        let f_start = ((seg_start_s - start_time_s) * f64::from(MIXDOWN_SAMPLE_RATE))
+            .floor()
+            .max(0.0) as usize;
+        let f_end = (((seg_end_s - start_time_s) * f64::from(MIXDOWN_SAMPLE_RATE)).ceil() as usize)
+            .min(total_frames);
+
+        let trim_start_frame = trim_in_s * src_sr;
+        let trim_end_frame = (trim_end_s * src_sr).min(samples.len() as f64);
+        let active_src_frames = (trim_end_frame - trim_start_frame).max(1.0);
+        let is_spatial = item.spatial_pos.is_some() || item.attach_actor.is_some();
+        let (mut cur_gl, mut cur_gr) = mixdown_stereo_gains(item.volume, item.pan);
+
+        for (i, out_frame) in mix[f_start..f_end].iter_mut().enumerate() {
+            let out_idx = f_start + i;
+            let world_t = start_time_s + out_idx as f64 * inv_out_sr;
+            let local_t = world_t - clip_start;
+            if local_t < 0.0 || local_t >= clip_dur_s {
+                continue;
+            }
+
+            // Recompute 3D spatial attenuation/panning every 64 frames (~1.3 ms) along Director camera
+            if is_spatial && i % 64 == 0 {
+                let src_pos = if let Some(actor_name) = &item.attach_actor {
+                    sequence
+                        .actors
+                        .iter()
+                        .find(|a| a.name == *actor_name)
+                        .map(|a| a.root_position.sample(world_t, Vec3::ZERO))
+                        .or_else(|| item.spatial_pos.map(Vec3::from))
+                } else {
+                    item.spatial_pos.map(Vec3::from)
+                };
+                if let Some(pos) = src_pos {
+                    let cam = sequence.camera.sample(world_t);
+                    let forward = (cam.target - cam.position).normalize_or(Vec3::NEG_Z);
+                    let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+                    let to_src = pos - cam.position;
+                    let dist = to_src.length();
+                    let radius = item.attenuation_radius.max(1.0);
+                    let atten = (1.0 - (dist / radius)).clamp(0.0, 1.0);
+                    let spatial_gain = item.volume * atten * atten;
+                    let spatial_pan = if dist > 0.01 {
+                        (item.pan + (to_src / dist).dot(right)).clamp(-1.0, 1.0)
+                    } else {
+                        item.pan
+                    };
+                    let (gl, gr) = mixdown_stereo_gains(spatial_gain, spatial_pan);
+                    cur_gl = gl;
+                    cur_gr = gr;
+                }
+            }
+
+            let mut src_pos_frames = trim_start_frame + local_t * pitch * src_sr;
+            if item.looping {
+                src_pos_frames =
+                    trim_start_frame + (src_pos_frames - trim_start_frame).rem_euclid(active_src_frames);
+            } else if src_pos_frames >= trim_end_frame {
+                continue;
+            }
+
+            let idx0 = (src_pos_frames as usize).min(samples.len().saturating_sub(1));
+            let idx1 = (idx0 + 1).min(samples.len().saturating_sub(1));
+            let frac = (src_pos_frames - idx0 as f64) as f32;
+            let s0 = samples[idx0];
+            let s1 = samples[idx1];
+            let sl = s0[0] + (s1[0] - s0[0]) * frac;
+            let sr = s0[1] + (s1[1] - s0[1]) * frac;
+
+            let mut env = 1.0f32;
+            if item.fade_in_s > 0.001 && local_t < f64::from(item.fade_in_s) {
+                env *= (local_t / f64::from(item.fade_in_s)) as f32;
+            }
+            if item.fade_out_s > 0.001 && local_t > clip_dur_s - f64::from(item.fade_out_s) {
+                env *= ((clip_dur_s - local_t).max(0.0) / f64::from(item.fade_out_s)) as f32;
+            }
+
+            out_frame[0] += sl * cur_gl * env;
+            out_frame[1] += sr * cur_gr * env;
+        }
+    }
+
+    // Write 48 kHz stereo 16-bit PCM WAV
+    if let Some(parent) = output_wav.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating mixdown directory {}: {e}", parent.display()))?;
+    }
+    let data_bytes = (total_frames * 4) as u32; // 2 channels * 2 bytes (i16)
+    let riff_len = 36u32.saturating_add(data_bytes);
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_len.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&2u16.to_le_bytes()); // stereo
+    wav.extend_from_slice(&MIXDOWN_SAMPLE_RATE.to_le_bytes());
+    wav.extend_from_slice(&(MIXDOWN_SAMPLE_RATE * 4).to_le_bytes()); // byte rate
+    wav.extend_from_slice(&4u16.to_le_bytes()); // block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+
+    let gain = master_volume.clamp(0.0, 1.5);
+    for [l, r] in mix {
+        let sl = (mixdown_soft_clip(l * gain).clamp(-1.0, 1.0) * 32767.0) as i16;
+        let sr = (mixdown_soft_clip(r * gain).clamp(-1.0, 1.0) * 32767.0) as i16;
+        wav.extend_from_slice(&sl.to_le_bytes());
+        wav.extend_from_slice(&sr.to_le_bytes());
+    }
+
+    std::fs::write(output_wav, wav)
+        .map_err(|e| format!("Failed writing offline mixdown {}: {e}", output_wav.display()))?;
+    Ok(Some(output_wav.to_path_buf()))
 }
 
 /// Encodes `output_dir/frame_%04d.png` (plus an optional audio file) into `output_dir/render.mp4`

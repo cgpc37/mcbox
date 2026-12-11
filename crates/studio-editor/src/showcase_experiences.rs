@@ -3,33 +3,37 @@
 //! 2. **Narrative Adventure: Eldergrove Shrine** (`build_narrative_adventure_experience` / `build_mini_rpg_experience`) — Shrine at Y=64 + 3-Choice Branching Quest + Real MC 26.3 Nodes + Archway ZoneTrigger
 //! 3. **The Whispering Cave** (`build_narrative_cave_experience`) — NarrativeCraft / Ink Story
 //! 4. **Minecraft Surfer** (`build_subway_surfer_experience`) — Infinite 3-Lane Runner + Officer Warden
-//! 5. **DOOMCRAFT: Deep Dark (FPS)** (`build_doomcraft_fps_experience`) — Classic First-Person Arena Shooter in the Deep Dark
+//! 9. **Minecraft Dungeons — Creeper Woods** (`build_minecraft_dungeons_experience`) — Isometric ARPG + Loot + Redstone Golem Boss
+//! 10. **The Sign in the Dark** (`build_cave_fall_animation_experience`) — 4-Shot Cinematic Steve Animation + Sealed Dark Cave Spotlight Fall
 
+use crate::ui::rig_palette_for_skin;
 use glam::{IVec3, Vec3};
 use std::collections::BTreeMap;
 use studio_cinematics::{
-    AtmosphereConfig, AtmospherePreset, CameraLensConfig, CinematicsState, LensPreset, LightKind,
-    ParticleEmitter, ParticleKind, PostFxPreset, PostFxStack, SceneLight, SceneLightingState,
-    kelvin_to_rgb,
+    AspectRatioGuide, AtmosphereConfig, AtmospherePreset, CameraLensConfig, CinematicsState,
+    LensPreset, LightKind, ParticleEmitter, ParticleKind, PostFxPreset, PostFxStack, SceneLight,
+    SceneLightingState, kelvin_to_rgb,
 };
 use studio_gameplay::{
-    BehaviorRegistry, CameraOverrideMode, CollectibleItem, EngineOverrides, ExperienceUiConfig,
-    GameRules, HudLayoutConfig, HudOverrideMode, InteractKey, InteractionKind, LaneRunnerConfig,
-    MainMenuConfig, MenuButtonAction, MenuButtonDef, MenuStyle, NPC_WORLD_EXTENSION_KEY,
-    NpcAgentState, NpcBehaviorKind, NpcWorldState, ObjectiveDef, ObjectiveKind, PlayGamemode,
-    PlayerControllerMode, PrefabDef, PrefabVisual, QuestDef, QuestStage, RULES_EXTENSION_KEY,
-    Reward, RpgProject, SIDESCROLLER_EXTENSION_KEY, SideScrollerConfig, SpawnerDef,
-    TextStyleConfig, TextStylePreset, TriggerAction, UI_CONFIG_EXTENSION_KEY, WorldInteraction,
-    build_fishing_river_blocks, build_sidescroller_world_blocks,
+    BehaviorRegistry, CameraOverrideMode, CollectibleItem, DungeonsConfig, EngineOverrides,
+    ExperienceUiConfig, GameRules, HudLayoutConfig, HudOverrideMode, InteractKey, InteractionKind,
+    LaneRunnerConfig, MainMenuConfig, MenuButtonAction, MenuButtonDef, MenuStyle,
+    NPC_WORLD_EXTENSION_KEY, NpcAgentState, NpcBehaviorKind, NpcWorldState, ObjectiveDef,
+    ObjectiveKind, PlayGamemode, PlayerControllerMode, PrefabDef, PrefabVisual, QuestDef,
+    QuestStage, RULES_EXTENSION_KEY, Reward, RpgProject, SIDESCROLLER_EXTENSION_KEY,
+    SideScrollerConfig, SpawnerDef, TextStyleConfig, TextStylePreset, TriggerAction,
+    UI_CONFIG_EXTENSION_KEY, UI_DESIGNER_EXTENSION_KEY, UiStudioDocument, WorldInteraction,
+    build_dungeons_world_blocks, build_fishing_river_blocks, build_sidescroller_world_blocks,
 };
 use studio_logic::{
-    DIALOGUE_TREE_EXTENSION_KEY, DialogueTree, EXTENSION_KEY as LOGIC_EXTENSION_KEY, NodeGraph,
-    NodeKind, Value, compile_story_to_graph,
+    DIALOGUE_TREE_EXTENSION_KEY, DialogueTree, EXTENSION_KEY as LOGIC_EXTENSION_KEY,
+    NarrativeAction, NodeGraph, NodeKind, Value, compile_story_to_graph,
 };
 use studio_timeline::{
-    BoneId, CameraCut, CameraPose, CameraTrack, CutsceneClipDef, EnvCurves, Interpolation,
-    NamedCamera, NamedSequence, NarrativeTrigger, ReturnCamera, RigPalette, RigTrack, Sequence,
-    SequencerDoc, SequencerEvent, SequencerEventKind, VoxelBlockPatch,
+    AudioTrack, AudioTrackClip, BoneId, CameraCut, CameraPose, CameraTrack, CutsceneClipDef,
+    EnvCurves, Interpolation, NamedCamera, NamedSequence, NarrativeTrigger, ReturnCamera,
+    RigPalette, RigTrack, Sequence, SequencerDoc, SequencerEvent, SequencerEventKind,
+    VoxelBlockPatch,
 };
 use studio_world::{
     Portal, SceneDef, SceneRegistry, SceneRules, SpawnPoint, WorldProject, WorldProjectManager,
@@ -458,26 +462,17 @@ pub fn build_animation_sandbox_experience() -> Sequence {
         ..Default::default()
     };
 
-    // Clean validated starter Logic Graph (0 diagnostics)
+    // Clean Minimal Cinema Logic Graph (0 diagnostics)
     let mut graph = NodeGraph::new();
     let n_start = graph.add_node([80.0, 80.0], NodeKind::OnStart);
-    let n_obj = graph.add_node(
-        [340.0, 80.0],
-        NodeKind::SetObjective {
-            text: "Animation Sandbox — Click Lights/Actors to pose, Space to play Timeline"
-                .to_string(),
-        },
-    );
     let n_sub = graph.add_node(
-        [620.0, 80.0],
+        [360.0, 80.0],
         NodeKind::ShowSubtitle {
-            text: "3-Point Studio Stage ready — right-click Viewport to insert Lights, Actors & Props"
-                .to_string(),
+            text: "Animation Sandbox — Press Space or F5 to preview".to_string(),
             seconds: 4.5,
         },
     );
-    let _ = graph.connect((n_start, 0), (n_obj, 0));
-    let _ = graph.connect((n_obj, 0), (n_sub, 0));
+    let _ = graph.connect((n_start, 0), (n_sub, 0));
 
     let ui_config = ExperienceUiConfig {
         player_mode: PlayerControllerMode::VanillaMinecraft,
@@ -551,8 +546,16 @@ pub fn build_animation_sandbox_experience() -> Sequence {
     extensions.insert("cinematics".to_string(), cinematics.to_json_value());
     extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
     extensions.insert(
+        UI_DESIGNER_EXTENSION_KEY.to_string(),
+        UiStudioDocument::vanilla_preset().to_extension_value(),
+    );
+    extensions.insert(
         NPC_WORLD_EXTENSION_KEY.to_string(),
         NpcWorldState::default().to_value(),
+    );
+    extensions.insert(
+        DIALOGUE_TREE_EXTENSION_KEY.to_string(),
+        DialogueTree::new("Animation Sandbox").to_extension_value(),
     );
     extensions.insert("time_of_day".to_string(), serde_json::json!(0.22));
     extensions.insert("world_spawn".to_string(), serde_json::json!([0.0, 64.0, 6.0]));
@@ -585,7 +588,9 @@ pub fn build_animation_sandbox_experience() -> Sequence {
             dialogue: NarrativeTrigger::demo().dialogue,
         },
         world_edits: edits,
+        audio_tracks: AudioTrack::default_tracks(),
         audio_clips: Vec::new(),
+        audio_overrides: BTreeMap::new(),
         extra_sequences: Vec::new(),
         extensions,
     }
@@ -747,6 +752,8 @@ pub fn build_narrative_adventure_experience() -> Sequence {
         fps: 60.0,
         camera: victory_cam,
         actors: vec![guardian.clone()],
+        audio_tracks: Vec::new(),
+        audio_clips: Vec::new(),
     };
 
     // Rich Branching Quest NodeGraph (0 validation diagnostics) using real Minecraft 26.3 nodes:
@@ -1221,6 +1228,10 @@ fn on_trigger(zone) {
     extensions.insert("cinematics".to_string(), cinematics.to_json_value());
     extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
     extensions.insert(
+        UI_DESIGNER_EXTENSION_KEY.to_string(),
+        UiStudioDocument::rpg_preset().to_extension_value(),
+    );
+    extensions.insert(
         DIALOGUE_TREE_EXTENSION_KEY.to_string(),
         DialogueTree::demo_twine_story().to_extension_value(),
     );
@@ -1257,7 +1268,9 @@ fn on_trigger(zone) {
             dialogue: NarrativeTrigger::demo().dialogue,
         },
         world_edits: edits,
+        audio_tracks: AudioTrack::default_tracks(),
         audio_clips: Vec::new(),
+        audio_overrides: BTreeMap::new(),
         extra_sequences: vec![victory_seq],
         extensions,
     }
@@ -1664,7 +1677,9 @@ Chloe: "Here we are. Listen closely — the cave is whispering."
             dialogue: NarrativeTrigger::demo().dialogue,
         },
         world_edits: edits,
+        audio_tracks: AudioTrack::default_tracks(),
         audio_clips: Vec::new(),
+        audio_overrides: BTreeMap::new(),
         extra_sequences: Vec::new(),
         extensions,
     }
@@ -1895,7 +1910,8 @@ pub fn build_subway_surfer_experience() -> Sequence {
     let n_obj = graph.add_node(
         [640.0, 80.0],
         NodeKind::SetObjective {
-            text: "A/D Switch Lanes  |  SPACE Jump  |  S Slide  |  R Restart".to_string(),
+            text: "Outrun the Warden! A/D Switch Lanes | SPACE Jump | S Slide | R Restart"
+                .to_string(),
         },
     );
     let _ = graph.connect((n_start, 0), (n_mode, 0));
@@ -2118,8 +2134,16 @@ pub fn build_subway_surfer_experience() -> Sequence {
     extensions.insert("cinematics".to_string(), cinematics.to_json_value());
     extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
     extensions.insert(
+        UI_DESIGNER_EXTENSION_KEY.to_string(),
+        UiStudioDocument::arcade_preset().to_extension_value(),
+    );
+    extensions.insert(
         NPC_WORLD_EXTENSION_KEY.to_string(),
         NpcWorldState::default().to_value(),
+    );
+    extensions.insert(
+        DIALOGUE_TREE_EXTENSION_KEY.to_string(),
+        DialogueTree::new("Minecraft Surfer").to_extension_value(),
     );
     extensions.insert(
         "collectibles".to_string(),
@@ -2156,7 +2180,9 @@ pub fn build_subway_surfer_experience() -> Sequence {
             dialogue: Vec::new(),
         },
         world_edits: edits,
+        audio_tracks: AudioTrack::default_tracks(),
         audio_clips: Vec::new(),
+        audio_overrides: BTreeMap::new(),
         extra_sequences: Vec::new(),
         extensions,
     }
@@ -2445,7 +2471,7 @@ pub fn build_doomcraft_fps_experience() -> Sequence {
     let n_core_sub = graph.add_node(
         [340.0, 260.0],
         NodeKind::ShowSubtitle {
-            text: "Sculk sensors tripped — hostile wave inbound!".to_string(),
+            text: "THE WARDEN AWAKENS! Sculk sensors tripped — hostile wave inbound!".to_string(),
             seconds: 3.5,
         },
     );
@@ -2454,6 +2480,7 @@ pub fn build_doomcraft_fps_experience() -> Sequence {
         NodeKind::PlaySound {
             sound: "warden_roar".to_string(),
             volume: 0.9,
+            pitch: 1.0,
         },
     );
     let _ = graph.connect((n_core_trig, 0), (n_core_sub, 0));
@@ -2574,7 +2601,15 @@ fn on_trigger_enter(zone) {
     );
     extensions.insert("cinematics".to_string(), cinematics.to_json_value());
     extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
+    extensions.insert(
+        UI_DESIGNER_EXTENSION_KEY.to_string(),
+        UiStudioDocument::arcade_preset().to_extension_value(),
+    );
     extensions.insert(NPC_WORLD_EXTENSION_KEY.to_string(), npc_world.to_value());
+    extensions.insert(
+        DIALOGUE_TREE_EXTENSION_KEY.to_string(),
+        DialogueTree::new("DOOMCRAFT: Deep Dark").to_extension_value(),
+    );
     extensions.insert("time_of_day".to_string(), serde_json::json!(0.82));
     extensions.insert("world_spawn".to_string(), serde_json::json!([0.0, 64.0, 8.0]));
     extensions.insert(
@@ -2603,7 +2638,9 @@ fn on_trigger_enter(zone) {
             dialogue: Vec::new(),
         },
         world_edits: edits,
+        audio_tracks: AudioTrack::default_tracks(),
         audio_clips: Vec::new(),
+        audio_overrides: BTreeMap::new(),
         extra_sequences: Vec::new(),
         extensions,
     }
@@ -2749,7 +2786,7 @@ pub fn build_riverfront_fishing_experience() -> Sequence {
     let n_obj = graph.add_node(
         [320.0, 80.0],
         NodeKind::SetObjective {
-            text: "Riverfront Fishing — SPACE/LMB Cast & Hold to Reel | Catch All 8 Species"
+            text: "Dockmaster: SPACE/LMB Cast & Hold to Reel | Catch All 8 River Species"
                 .to_string(),
         },
     );
@@ -2851,8 +2888,16 @@ fn on_start() {
     extensions.insert("cinematics".to_string(), cinematics.to_json_value());
     extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
     extensions.insert(
+        UI_DESIGNER_EXTENSION_KEY.to_string(),
+        UiStudioDocument::vanilla_preset().to_extension_value(),
+    );
+    extensions.insert(
         NPC_WORLD_EXTENSION_KEY.to_string(),
         NpcWorldState::default().to_value(),
+    );
+    extensions.insert(
+        DIALOGUE_TREE_EXTENSION_KEY.to_string(),
+        DialogueTree::new("Riverfront Fishing").to_extension_value(),
     );
     extensions.insert("time_of_day".to_string(), serde_json::json!(0.34));
     extensions.insert("world_spawn".to_string(), serde_json::json!([0.5, 65.5, -7.0]));
@@ -2882,7 +2927,9 @@ fn on_start() {
             dialogue: Vec::new(),
         },
         world_edits: edits,
+        audio_tracks: AudioTrack::default_tracks(),
         audio_clips: Vec::new(),
+        audio_overrides: BTreeMap::new(),
         extra_sequences: Vec::new(),
         extensions,
     }
@@ -3654,6 +3701,10 @@ fn on_event(name, args) {
     );
     extensions.insert("cinematics".to_string(), cinematics.to_json_value());
     extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
+    extensions.insert(
+        UI_DESIGNER_EXTENSION_KEY.to_string(),
+        UiStudioDocument::rpg_preset().to_extension_value(),
+    );
     extensions.insert(NPC_WORLD_EXTENSION_KEY.to_string(), npc_world.to_value());
     extensions.insert(
         DIALOGUE_TREE_EXTENSION_KEY.to_string(),
@@ -3694,7 +3745,9 @@ fn on_event(name, args) {
             dialogue: Vec::new(),
         },
         world_edits: edits,
+        audio_tracks: AudioTrack::default_tracks(),
         audio_clips: Vec::new(),
+        audio_overrides: BTreeMap::new(),
         extra_sequences: Vec::new(),
         extensions,
     }
@@ -3801,10 +3854,112 @@ pub fn build_sidescroller_2d_experience() -> Sequence {
     let idx = world_mgr.add_or_update(sc_world);
     world_mgr.select(idx);
 
+    let mut graph = NodeGraph::new();
+    let n_start = graph.add_node([60.0, 60.0], NodeKind::OnStart);
+    let n_title = graph.add_node(
+        [320.0, 60.0],
+        NodeKind::ShowTitleCard {
+            title: "WORLD 1-1".to_string(),
+            subtitle: "EMERALD KINGDOM 2D — ORTHOGRAPHIC PLATFORMER".to_string(),
+            seconds: 2.8,
+        },
+    );
+    let n_obj = graph.add_node(
+        [620.0, 60.0],
+        NodeKind::SetObjective {
+            text: "A/D Move | SPACE Jump | F1 Toggle Retro CRT Filter | Reach the Goal Flagpole"
+                .to_string(),
+        },
+    );
+    let _ = graph.connect((n_start, 0), (n_title, 0));
+    let _ = graph.connect((n_title, 0), (n_obj, 0));
+
+    let n_crt = graph.add_node(
+        [60.0, 220.0],
+        NodeKind::OnTriggerEnter {
+            zone: "retro_crt_toggle".to_string(),
+        },
+    );
+    let n_crt_sub = graph.add_node(
+        [340.0, 220.0],
+        NodeKind::ShowSubtitle {
+            text: "Retro CRT Filter Toggled".to_string(),
+            seconds: 2.2,
+        },
+    );
+    let _ = graph.connect((n_crt, 0), (n_crt_sub, 0));
+
+    let n_goal = graph.add_node(
+        [60.0, 380.0],
+        NodeKind::OnTriggerEnter {
+            zone: "goal_flagpole".to_string(),
+        },
+    );
+    let n_clear = graph.add_node(
+        [340.0, 380.0],
+        NodeKind::ShowTitleCard {
+            title: "COURSE CLEAR!".to_string(),
+            subtitle: "Flagpole reached — Emerald Kingdom 2D Complete".to_string(),
+            seconds: 4.0,
+        },
+    );
+    let _ = graph.connect((n_goal, 0), (n_clear, 0));
+
+    let ui_config = ExperienceUiConfig {
+        player_mode: PlayerControllerMode::SideScroller2D,
+        lane_runner: LaneRunnerConfig::default(),
+        main_menu: MainMenuConfig {
+            enabled: true,
+            title: "EMERALD KINGDOM 2D".to_string(),
+            subtitle: "WORLD 1-1 • ORTHOGRAPHIC 2D PLATFORMER".to_string(),
+            bg_camera_pos: [10.0, 67.5, 18.5],
+            bg_camera_target: [10.0, 67.5, 0.5],
+            theme: MenuStyle::ArcadeNeon,
+            buttons: vec![
+                MenuButtonDef {
+                    label: "Start World 1-1".to_string(),
+                    action: MenuButtonAction::StartExperience,
+                },
+                MenuButtonDef {
+                    label: "Return to Studio".to_string(),
+                    action: MenuButtonAction::QuitToEditor,
+                },
+            ],
+        },
+        hud: HudLayoutConfig {
+            show_objective: true,
+            show_score_counter: true,
+            objective_text: "WORLD 1-1 — Reach the Goal Flagpole!".to_string(),
+            score_label: "SCORE".to_string(),
+            score_value: 0,
+            coins_value: 0,
+            speed_value: 0.0,
+        },
+        text_style: TextStyleConfig::from_preset(TextStylePreset::NeonArcade),
+    };
+
     let mut extensions = BTreeMap::new();
+    extensions.insert(LOGIC_EXTENSION_KEY.to_string(), graph.to_value());
+    extensions.insert(
+        RULES_EXTENSION_KEY.to_string(),
+        GameRules::adventure().to_value(),
+    );
     extensions.insert(
         "cinematics".to_string(),
         serde_json::to_value(&cinematics).unwrap_or(serde_json::Value::Null),
+    );
+    extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
+    extensions.insert(
+        UI_DESIGNER_EXTENSION_KEY.to_string(),
+        UiStudioDocument::arcade_preset().to_extension_value(),
+    );
+    extensions.insert(
+        NPC_WORLD_EXTENSION_KEY.to_string(),
+        NpcWorldState::default().to_value(),
+    );
+    extensions.insert(
+        DIALOGUE_TREE_EXTENSION_KEY.to_string(),
+        DialogueTree::new("Emerald Kingdom 2D").to_extension_value(),
     );
     extensions.insert(
         SIDESCROLLER_EXTENSION_KEY.to_string(),
@@ -3815,6 +3970,13 @@ pub fn build_sidescroller_2d_experience() -> Sequence {
     extensions.insert(
         "experience_name".to_string(),
         serde_json::Value::String("Emerald Kingdom 2D".to_string()),
+    );
+    extensions.insert(
+        "rhai_script".to_string(),
+        serde_json::Value::String(
+            "// Emerald Kingdom 2D — World 1-1 Hook\nfn on_start() { log(\"WORLD 1-1 ready!\"); }\n"
+                .to_string(),
+        ),
     );
     if let Ok(val) = world_mgr.to_extension_value() {
         extensions.insert(WorldProjectManager::EXTENSION_KEY.to_string(), val);
@@ -3838,7 +4000,1629 @@ pub fn build_sidescroller_2d_experience() -> Sequence {
             dialogue: Vec::new(),
         },
         world_edits,
+        audio_tracks: AudioTrack::default_tracks(),
         audio_clips: Vec::new(),
+        audio_overrides: BTreeMap::new(),
+        extra_sequences: Vec::new(),
+        extensions,
+    }
+}
+
+/// Builds **Minecraft Dungeons — Creeper Woods** — a complete isometric ARPG showcase spanning
+/// Hero's Camp (Camp Blacksmith, Village Merchant, Camp Elder), Creeper Woods Trail + Ambush Gate #1,
+/// Enchanted Ruins Clearing, and the Ember Citadel Boss Arena (Redstone Golem & Obsidian Victory Chest),
+/// wired with `CameraOverrideMode::IsometricArpg`, authorable `DungeonsConfig`, warm twilight
+/// cinematics, a 7-branch dedicated `LogicGraph`, and a dedicated Hero's Camp `DialogueTree`.
+pub fn build_minecraft_dungeons_experience() -> Sequence {
+    let origin = IVec3::new(0, 64, 0);
+    let world_edits: Vec<VoxelBlockPatch> = build_dungeons_world_blocks(origin)
+        .into_iter()
+        .map(|(p, id)| patch(p.x, p.y, p.z, &id))
+        .collect();
+
+    // Animated Hero & Hero's Camp Actors positioned directly at their stalls in `build_dungeons_world_blocks`
+    let hero = build_actor(
+        "Hero_Kai",
+        "kai",
+        rig_palette_for_skin("kai").1,
+        Vec3::new(0.5, 64.0, 6.0),
+        0.0,
+    );
+    let blacksmith = build_actor(
+        "Camp Blacksmith",
+        "zuri",
+        rig_palette_for_skin("zuri").1,
+        Vec3::new(-6.5, 64.0, 7.5),
+        -70.0,
+    );
+    let merchant = build_actor(
+        "Village Merchant",
+        "ari",
+        rig_palette_for_skin("ari").1,
+        Vec3::new(6.5, 64.0, 7.5),
+        70.0,
+    );
+    let elder = build_actor(
+        "Camp Elder",
+        "efe",
+        rig_palette_for_skin("efe").1,
+        Vec3::new(0.5, 64.0, 12.5),
+        180.0,
+    );
+
+    // Classic Minecraft Dungeons isometric 3/4 establishing camera sweep
+    let mut camera = CameraTrack::default();
+    camera.set_key(
+        0.0,
+        CameraPose {
+            position: Vec3::new(-9.5, 74.0, -3.5),
+            target: Vec3::new(0.5, 65.0, 7.5),
+            fov_degrees: 36.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::SmoothStep,
+    );
+    camera.set_key(
+        3.0,
+        CameraPose {
+            position: Vec3::new(-8.5, 75.0, 18.0),
+            target: Vec3::new(0.5, 65.0, 29.0),
+            fov_degrees: 36.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::SmoothStep,
+    );
+    camera.set_key(
+        6.0,
+        CameraPose {
+            position: Vec3::new(-9.5, 74.0, -3.5),
+            target: Vec3::new(0.5, 65.0, 7.5),
+            fov_degrees: 36.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::SmoothStep,
+    );
+
+    // Warm Hero's Camp campfire & Ember Citadel dynamic lights
+    let mut camp_embers = ParticleEmitter::new(10, ParticleKind::Fire, Vec3::new(0.5, 64.8, 7.5));
+    camp_embers.name = "Hero's Camp Campfire".to_string();
+    camp_embers.rate = 12.0;
+
+    let lighting = SceneLightingState {
+        lights: vec![
+            SceneLight {
+                id: 1,
+                name: "Campfire Glow".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(0.5, 65.8, 7.5),
+                color_rgb: kelvin_to_rgb(2400.0),
+                kelvin: 2400.0,
+                use_kelvin: true,
+                intensity: 2.2,
+                range: 18.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.2,
+            },
+            SceneLight {
+                id: 2,
+                name: "Blacksmith Forge".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(-8.0, 66.0, 7.5),
+                color_rgb: kelvin_to_rgb(2000.0),
+                kelvin: 2000.0,
+                use_kelvin: true,
+                intensity: 1.9,
+                range: 14.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.2,
+            },
+            SceneLight {
+                id: 3,
+                name: "Ember Citadel Core".to_string(),
+                enabled: true,
+                kind: LightKind::Spot {
+                    direction: Vec3::new(0.0, -1.0, 0.0),
+                    inner_angle_deg: 18.0,
+                    outer_angle_deg: 42.0,
+                },
+                position: Vec3::new(0.5, 76.0, 90.0),
+                color_rgb: [1.0, 0.34, 0.18],
+                kelvin: 2200.0,
+                use_kelvin: false,
+                intensity: 2.8,
+                range: 28.0,
+                volumetric_cone: true,
+                volumetric_opacity: 0.30,
+            },
+        ],
+        selected_light: Some(0),
+        next_id: 20,
+        atmosphere: AtmosphereConfig::from_preset(AtmospherePreset::FoggyForest),
+        emitters: vec![camp_embers],
+    };
+
+    let mut postfx = PostFxStack::from_preset(PostFxPreset::Cinema35mm);
+    postfx.letterbox_aspect = 0.0;
+    postfx.vignette = 0.20;
+    postfx.contrast = 1.08;
+
+    let cinematics = CinematicsState {
+        lighting,
+        lens: CameraLensConfig::default(),
+        postfx,
+        actor_fx: BTreeMap::new(),
+        camera_cuts: Default::default(),
+        ..Default::default()
+    };
+
+    // Dedicated 7-branch LogicGraph for Minecraft Dungeons — Creeper Woods (0 diagnostics)
+    let mut graph = NodeGraph::new();
+
+    // Branch 1: OnStart -> Title Card + Mission Objective
+    let n_start = graph.add_node([60.0, 40.0], NodeKind::OnStart);
+    let n_title = graph.add_node(
+        [320.0, 40.0],
+        NodeKind::ShowTitleCard {
+            title: "MINECRAFT DUNGEONS".to_string(),
+            subtitle: "CREEPER WOODS — STORM THE EMBER CITADEL".to_string(),
+            seconds: 3.5,
+        },
+    );
+    let n_obj = graph.add_node(
+        [620.0, 40.0],
+        NodeKind::SetObjective {
+            text: "Prepare at Hero's Camp & march through Creeper Woods to defeat the Redstone Golem"
+                .to_string(),
+        },
+    );
+    let _ = graph.connect((n_start, 0), (n_title, 0));
+    let _ = graph.connect((n_title, 0), (n_obj, 0));
+
+    // Branch 2: Camp Blacksmith interaction
+    let n_bs = graph.add_node(
+        [60.0, 170.0],
+        NodeKind::OnNpcInteract {
+            npc: "Camp Blacksmith".to_string(),
+        },
+    );
+    let n_bs_sub = graph.add_node(
+        [340.0, 170.0],
+        NodeKind::ShowSubtitle {
+            text: "Camp Blacksmith: Bring me Emeralds and I will forge higher Power gear!".to_string(),
+            seconds: 3.5,
+        },
+    );
+    let _ = graph.connect((n_bs, 0), (n_bs_sub, 0));
+
+    // Branch 3: Village Merchant interaction
+    let n_vm = graph.add_node(
+        [60.0, 290.0],
+        NodeKind::OnNpcInteract {
+            npc: "Village Merchant".to_string(),
+        },
+    );
+    let n_vm_sub = graph.add_node(
+        [340.0, 290.0],
+        NodeKind::ShowSubtitle {
+            text: "Village Merchant: Rare weapons, bows, armor & artifacts fresh from the market!"
+                .to_string(),
+            seconds: 3.5,
+        },
+    );
+    let _ = graph.connect((n_vm, 0), (n_vm_sub, 0));
+
+    // Branch 4: Camp Elder interaction
+    let n_ce = graph.add_node(
+        [60.0, 410.0],
+        NodeKind::OnNpcInteract {
+            npc: "Camp Elder".to_string(),
+        },
+    );
+    let n_ce_sub = graph.add_node(
+        [340.0, 410.0],
+        NodeKind::ShowSubtitle {
+            text: "Camp Elder: Break through Ambush Gate #1 and shatter the Redstone Golem!".to_string(),
+            seconds: 4.0,
+        },
+    );
+    let _ = graph.connect((n_ce, 0), (n_ce_sub, 0));
+
+    // Branch 5: Ambush Gate #1 trigger
+    let n_gate = graph.add_node(
+        [60.0, 530.0],
+        NodeKind::OnTriggerEnter {
+            zone: "ambush_gate_1".to_string(),
+        },
+    );
+    let n_gate_sub = graph.add_node(
+        [340.0, 530.0],
+        NodeKind::ShowSubtitle {
+            text: "Ambush Gate #1 sealed! Defeat the Creeper Woods patrol to advance!".to_string(),
+            seconds: 3.8,
+        },
+    );
+    let _ = graph.connect((n_gate, 0), (n_gate_sub, 0));
+
+    // Branch 6: Ember Citadel Boss Arena trigger
+    let n_boss_zone = graph.add_node(
+        [60.0, 650.0],
+        NodeKind::OnTriggerEnter {
+            zone: "citadel_boss_arena".to_string(),
+        },
+    );
+    let n_boss_title = graph.add_node(
+        [340.0, 650.0],
+        NodeKind::ShowTitleCard {
+            title: "REDSTONE GOLEM".to_string(),
+            subtitle: "GUARDIAN OF EMBER CITADEL".to_string(),
+            seconds: 3.2,
+        },
+    );
+    let _ = graph.connect((n_boss_zone, 0), (n_boss_title, 0));
+
+    // Branch 7: Redstone Golem defeated -> Victory banner
+    let n_boss_die = graph.add_node(
+        [60.0, 770.0],
+        NodeKind::OnEntityDied {
+            entity_filter: "boss_redstone_golem".to_string(),
+        },
+    );
+    let n_victory = graph.add_node(
+        [340.0, 770.0],
+        NodeKind::ShowTitleCard {
+            title: "MISSION COMPLETE!".to_string(),
+            subtitle: "Ember Citadel liberated — Claim the Obsidian Boss Chest!".to_string(),
+            seconds: 4.5,
+        },
+    );
+    let _ = graph.connect((n_boss_die, 0), (n_victory, 0));
+
+    // Interactive Camp & Gate WorldInteractions (5 interactive zones/stalls)
+    let npc_world = NpcWorldState {
+        agents: Vec::new(),
+        interactions: vec![
+            WorldInteraction {
+                id: "camp_blacksmith".to_string(),
+                label: "Camp Blacksmith".to_string(),
+                kind: InteractionKind::NpcTalk {
+                    npc_name: "Camp Blacksmith".to_string(),
+                },
+                position: Vec3::new(-6.5, 64.0, 7.5),
+                radius: 3.0,
+                ..WorldInteraction::default()
+            },
+            WorldInteraction {
+                id: "village_merchant".to_string(),
+                label: "Village Merchant".to_string(),
+                kind: InteractionKind::NpcTalk {
+                    npc_name: "Village Merchant".to_string(),
+                },
+                position: Vec3::new(6.5, 64.0, 7.5),
+                radius: 3.0,
+                ..WorldInteraction::default()
+            },
+            WorldInteraction {
+                id: "camp_elder".to_string(),
+                label: "Camp Elder".to_string(),
+                kind: InteractionKind::NpcTalk {
+                    npc_name: "Camp Elder".to_string(),
+                },
+                position: Vec3::new(0.5, 64.0, 12.5),
+                radius: 3.2,
+                ..WorldInteraction::default()
+            },
+            WorldInteraction {
+                id: "ambush_gate_1".to_string(),
+                label: "Ambush Gate #1".to_string(),
+                kind: InteractionKind::ZoneTrigger,
+                position: Vec3::new(0.5, 65.0, 42.0),
+                radius: 4.5,
+                ..WorldInteraction::default()
+            },
+            WorldInteraction {
+                id: "citadel_boss_arena".to_string(),
+                label: "Ember Citadel Boss Arena".to_string(),
+                kind: InteractionKind::ZoneTrigger,
+                position: Vec3::new(0.5, 65.0, 74.0),
+                radius: 5.0,
+                ..WorldInteraction::default()
+            },
+        ],
+    };
+
+    // Dedicated Hero's Camp DialogueTree (zero Eldergrove / Chloe leakage!)
+    let mut dialogue_tree = DialogueTree::new("Hero's Camp — Creeper Woods");
+    let p_elder = dialogue_tree.add_passage(
+        "Camp Elder Briefing",
+        "Camp Elder",
+        "Welcome back to Hero's Camp! The Arch-Illager's forces have fortified Creeper Woods and awakened the Redstone Golem in Ember Citadel.",
+        [40.0, 120.0],
+    );
+    let p_smith = dialogue_tree.add_passage(
+        "Blacksmith Forge",
+        "Camp Blacksmith",
+        "My anvil burns hot! Salvage spare drops for Emeralds and I will upgrade your weapon, bow, or armor.",
+        [360.0, 40.0],
+    );
+    let p_merch = dialogue_tree.add_passage(
+        "Merchant Stall",
+        "Village Merchant",
+        "Fine blades, enchanted bows, and glowing artifacts — all stocked for heroes heading into Creeper Woods!",
+        [360.0, 220.0],
+    );
+    dialogue_tree.entry_passage_id = p_elder;
+    if let Some(p) = dialogue_tree.passage_mut(p_elder) {
+        p.portrait_skin = "efe".to_string();
+        p.on_enter_actions = vec![NarrativeAction::SetObjective {
+            text: "Cross the bridge into Creeper Woods".to_string(),
+        }];
+    }
+    if let Some(p) = dialogue_tree.passage_mut(p_smith) {
+        p.portrait_skin = "zuri".to_string();
+    }
+    if let Some(p) = dialogue_tree.passage_mut(p_merch) {
+        p.portrait_skin = "ari".to_string();
+    }
+    let _ = dialogue_tree.add_choice(p_elder, "Visit the Camp Blacksmith", Some(p_smith));
+    let _ = dialogue_tree.add_choice(p_elder, "Browse the Village Merchant", Some(p_merch));
+    let _ = dialogue_tree.add_choice(p_elder, "March into Creeper Woods", None);
+
+    let ui_config = ExperienceUiConfig {
+        player_mode: PlayerControllerMode::IsometricArpg,
+        lane_runner: LaneRunnerConfig::default(),
+        main_menu: MainMenuConfig {
+            enabled: true,
+            title: "MINECRAFT DUNGEONS".to_string(),
+            subtitle: "CREEPER WOODS • ISOMETRIC ARPG".to_string(),
+            bg_camera_pos: [-9.5, 74.0, -3.5],
+            bg_camera_target: [0.5, 65.0, 7.5],
+            theme: MenuStyle::CinematicDark,
+            buttons: vec![
+                MenuButtonDef {
+                    label: "Play Mission".to_string(),
+                    action: MenuButtonAction::StartExperience,
+                },
+                MenuButtonDef {
+                    label: "Return to Studio".to_string(),
+                    action: MenuButtonAction::QuitToEditor,
+                },
+            ],
+        },
+        hud: HudLayoutConfig {
+            show_objective: true,
+            show_score_counter: true,
+            objective_text: "Creeper Woods — Defeat the Redstone Golem in Ember Citadel"
+                .to_string(),
+            score_label: "EMERALDS".to_string(),
+            score_value: 0,
+            coins_value: 0,
+            speed_value: 0.0,
+        },
+        text_style: TextStyleConfig::from_preset(TextStylePreset::CinematicTypewriter),
+    };
+
+    let overrides = EngineOverrides {
+        hud_mode: HudOverrideMode::CustomOnly,
+        camera_mode: CameraOverrideMode::IsometricArpg,
+        play_gamemode: PlayGamemode::Adventure,
+        allow_vanilla_inventory: false,
+        allow_villager_trading: false,
+        allow_vanilla_containers: false,
+        allow_vanilla_entity_interact: false,
+        allow_item_drop: false,
+        allow_block_breaking: false,
+        allow_block_placing: false,
+        interact_key: InteractKey::KeyF,
+        iso_yaw_deg: -135.0,
+        iso_pitch_deg: 40.0,
+        iso_distance: 15.5,
+        iso_fov_deg: 36.0,
+        iso_lookahead: 1.6,
+        cinematics_fx: true,
+        logic_and_scripts: true,
+        ..EngineOverrides::vanilla_1to1()
+    };
+
+    let mut dungeons_world = WorldProject::new(
+        "Minecraft Dungeons — Creeper Woods",
+        WorldTemplate::EmptyVoid {
+            seed: 202611,
+            starter_platform: false,
+        },
+    );
+    dungeons_world.id = "minecraft_dungeons".to_string();
+    dungeons_world.folder_name = "minecraft_dungeons".to_string();
+    dungeons_world.creative = false;
+    let mut world_mgr = WorldProjectManager::default();
+    let idx = world_mgr.add_or_update(dungeons_world);
+    world_mgr.select(idx);
+
+    let rhai_script = r#"// Minecraft Dungeons — Creeper Woods Mission Script
+fn on_start() {
+    log("Minecraft Dungeons — Creeper Woods mission initialized!");
+}
+
+fn on_trigger_enter(zone) {
+    if zone == "ambush_gate_1" {
+        log("Ambush Gate #1 engaged — clear all Creeper Woods monsters!");
+    } else if zone == "citadel_boss_arena" {
+        log("Redstone Golem awakened inside Ember Citadel!");
+    }
+}
+"#;
+
+    let mut extensions = BTreeMap::new();
+    if let Ok(val) = world_mgr.to_extension_value() {
+        extensions.insert(WorldProjectManager::EXTENSION_KEY.to_string(), val);
+    }
+    overrides.save_to_extensions(&mut extensions);
+    DungeonsConfig::default().save_to_extensions(&mut extensions);
+    extensions.insert(LOGIC_EXTENSION_KEY.to_string(), graph.to_value());
+    extensions.insert(
+        RULES_EXTENSION_KEY.to_string(),
+        GameRules::adventure().to_value(),
+    );
+    extensions.insert(
+        studio_gameplay::BEHAVIORS_EXTENSION_KEY.to_string(),
+        BehaviorRegistry::default_behaviors().to_value(),
+    );
+    extensions.insert("cinematics".to_string(), cinematics.to_json_value());
+    extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
+    extensions.insert(
+        UI_DESIGNER_EXTENSION_KEY.to_string(),
+        UiStudioDocument::dungeons_preset().to_extension_value(),
+    );
+    extensions.insert(NPC_WORLD_EXTENSION_KEY.to_string(), npc_world.to_value());
+    extensions.insert(
+        DIALOGUE_TREE_EXTENSION_KEY.to_string(),
+        dialogue_tree.to_extension_value(),
+    );
+    extensions.insert("time_of_day".to_string(), serde_json::json!(0.22));
+    extensions.insert("world_spawn".to_string(), serde_json::json!([0.5, 64.0, 6.0]));
+    extensions.insert(
+        "experience_name".to_string(),
+        serde_json::Value::String("Minecraft Dungeons — Creeper Woods".to_string()),
+    );
+    extensions.insert(
+        "rhai_script".to_string(),
+        serde_json::Value::String(rhai_script.to_string()),
+    );
+
+    Sequence {
+        name: "Minecraft Dungeons — Creeper Woods".to_string(),
+        fps: 60.0,
+        duration: 6.0,
+        current_time: 0.0,
+        playing: false,
+        looping: true,
+        time_scale: 1.0,
+        camera,
+        actors: vec![hero, blacksmith, merchant, elder],
+        trigger: NarrativeTrigger {
+            name: "heros_camp_plaza".to_string(),
+            center: Vec3::new(0.5, 65.0, 7.5),
+            size: Vec3::new(10.0, 3.0, 10.0),
+            dialogue: Vec::new(),
+        },
+        world_edits,
+        audio_tracks: AudioTrack::default_tracks(),
+        audio_clips: Vec::new(),
+        audio_overrides: BTreeMap::new(),
+        extra_sequences: Vec::new(),
+        extensions,
+    }
+}
+
+/// Exact timeline timestamp (in seconds) when the 3x3 cracked stone trap floor shatters
+/// beneath Steve's feet in *"The Sign in the Dark"* (`cave_fall`).
+pub const CAVE_FALL_BREAK_TIME_S: f64 = 6.2;
+
+/// Builds the complete Minecraft 26.3 block set for *"The Sign in the Dark"* (`cave_fall`),
+/// anchored relative to `origin` (typically `(0, 64, 0)`):
+/// - **Sealed Pitch-Black Underground Cavern** (`y = 28..62`, `x = -12..=12, z = -12..=12`):
+///   solid deepslate/tuff/moss floor at `y = 28`, light-tight double walls (`x = +/-11, +/-12`,
+///   `z = +/-11, +/-12`), organic overhanging stalactite ledges & pointed dripstone around the
+///   outer perimeter (`r = 7..10`, keeping Shot 4's camera orbit corridor clear), and a thick
+///   ceiling (`y = 62, 63`) with a single breakable 3x3 `cracked_stone_bricks` trap at `(0, 63, 0)`
+///   over an air pocket at `y = 62`.
+/// - **Surface Rocky Woodland Path** (`y = 64+`, `x = -12..=12, z = -12..=12`):
+///   winding stone/coarse_dirt trail from `(0, 63, -8)` to `(0, 63, 3)` framed by spruce trees,
+///   mossy boulders, ferns, short grass, and oak fence posts — leaving `(0, 64, 3)` completely
+///   unobstructed for the high-detail 3D carved sad-face wooden signpost at `(0.5, 64.0, 3.25)`.
+pub fn build_cave_fall_world_blocks(origin: glam::IVec3) -> Vec<(glam::IVec3, String)> {
+    let mut blocks: BTreeMap<(i32, i32, i32), &'static str> = BTreeMap::new();
+    let mut set = |dx: i32, dy: i32, dz: i32, id: &'static str| {
+        blocks.insert((origin.x + dx, origin.y + dy, origin.z + dz), id);
+    };
+
+    let hash3 = |x: i32, y: i32, z: i32| -> i32 {
+        (x.wrapping_mul(374_761_393)
+            .wrapping_add(y.wrapping_mul(668_265_263))
+            .wrapping_add(z.wrapping_mul(2_147_483_647 ^ 0x5bd1_e995)))
+        .rem_euclid(100)
+    };
+
+    // 1. Explicitly carve the hollow underground cavern interior (`y = 29..=61`, `dy = -35..=-3`)
+    //    so the set works identically on BOTH `Superflat` and `EmptyVoid` worlds.
+    for dy in -35..=-3 {
+        for dx in -10..=10 {
+            for dz in -10..=10 {
+                set(dx, dy, dz, "minecraft:air");
+            }
+        }
+    }
+
+    // 2. Solid Cavern Floor (`dy = -36` -> `y = 28`) across `x = -12..=12, z = -12..=12`
+    for dx in -12..=12 {
+        for dz in -12..=12 {
+            let h = hash3(dx, -36, dz);
+            let r_sq = dx * dx + dz * dz;
+            let floor_blk = if r_sq <= 20 && h < 18 {
+                "minecraft:moss_block"
+            } else if h < 44 {
+                "minecraft:deepslate"
+            } else if h < 78 {
+                "minecraft:cobbled_deepslate"
+            } else {
+                "minecraft:tuff"
+            };
+            set(dx, -36, dz, floor_blk);
+
+            // Subtle outer perimeter cave rubble mounds at `y = 29` (`dy = -35`)
+            if r_sq >= 64 && dx.abs() <= 10 && dz.abs() <= 10 && h < 42 {
+                let rubble = if h < 16 {
+                    "minecraft:moss_block"
+                } else if h < 30 {
+                    "minecraft:cobbled_deepslate"
+                } else {
+                    "minecraft:tuff"
+                };
+                set(dx, -35, dz, rubble);
+            }
+        }
+    }
+
+    // 3. Completely Sealed Double-Thick 4 Cavern Walls (`x = +/-11, +/-12` and `z = +/-11, +/-12`, `y = 28..=63`)
+    for dy in -36_i32..=-1 {
+        for dx in -12_i32..=12 {
+            for dz in -12_i32..=12 {
+                if dx.abs() < 11 && dz.abs() < 11 {
+                    continue;
+                }
+                let h = hash3(dx, dy, dz);
+                let wall_blk = if dy <= -22 {
+                    if h < 52 {
+                        "minecraft:deepslate"
+                    } else if h < 82 {
+                        "minecraft:cobbled_deepslate"
+                    } else {
+                        "minecraft:tuff"
+                    }
+                } else if dy <= -10 {
+                    if h < 36 {
+                        "minecraft:deepslate"
+                    } else if h < 66 {
+                        "minecraft:tuff"
+                    } else if h < 86 {
+                        "minecraft:cobbled_deepslate"
+                    } else {
+                        "minecraft:stone"
+                    }
+                } else if h < 45 {
+                    "minecraft:stone"
+                } else if h < 72 {
+                    "minecraft:tuff"
+                } else if h < 90 {
+                    "minecraft:cobbled_deepslate"
+                } else {
+                    "minecraft:deepslate"
+                };
+                set(dx, dy, dz, wall_blk);
+            }
+        }
+    }
+
+    // 4. Jagged Overhanging Cave Ledges & Stalactites (`r = 7..10`)
+    //    Keep Shot 4's negative-Z camera orbit corridor (`dz < 0 && r^2 < 74`) wide open so the
+    //    sweeping orbit camera never clips into cave rock!
+    for dy in -34..=-3 {
+        for dx in -10..=10 {
+            for dz in -10..=10 {
+                let r_sq = dx * dx + dz * dz;
+                let min_r_sq = if dz < 0 { 74 } else { 54 };
+                if r_sq < min_r_sq {
+                    continue;
+                }
+                let h = hash3(dx, dy, dz);
+                let wall_edge = dx.abs() >= 9 || dz.abs() >= 9;
+                let ledge_band = (dy + 34).rem_euclid(7) <= 2;
+                let outer_jut = (wall_edge && (ledge_band || h < 42))
+                    || (r_sq >= 82 && h < 58)
+                    || (dz >= 7 && ledge_band && h < 48);
+                if outer_jut {
+                    let rock = if dy <= -20 {
+                        if h < 45 {
+                            "minecraft:deepslate"
+                        } else if h < 78 {
+                            "minecraft:cobbled_deepslate"
+                        } else {
+                            "minecraft:tuff"
+                        }
+                    } else if h < 45 {
+                        "minecraft:tuff"
+                    } else if h < 78 {
+                        "minecraft:cobbled_deepslate"
+                    } else {
+                        "minecraft:stone"
+                    };
+                    set(dx, dy, dz, rock);
+                }
+            }
+        }
+    }
+
+    // Pointed dripstone stalactites hanging from the upper cavern ceiling perimeter (`r >= 8`)
+    for dx in -10..=10 {
+        for dz in -10..=10 {
+            let r_sq = dx * dx + dz * dz;
+            if r_sq < 64 || (dz < 0 && r_sq < 76) {
+                continue;
+            }
+            let h = hash3(dx, -3, dz);
+            if h < 18 {
+                let drop_len = 1 + (h % 3);
+                for k in 0..drop_len {
+                    set(dx, -3 - k, dz, "minecraft:pointed_dripstone");
+                }
+            }
+        }
+    }
+
+    // 5. Thick Cavern Ceiling at `y = 62` (`dy = -2`) and Surface Ground at `y = 63` (`dy = -1`)
+    for dx in -12_i32..=12 {
+        for dz in -12_i32..=12 {
+            let in_trap_3x3 = dx.abs() <= 1 && dz.abs() <= 1;
+            let h = hash3(dx, -2, dz);
+
+            // Sub-ceiling at `y = 62` (`dy = -2`): air directly below the 3x3 trap, solid rock elsewhere
+            if in_trap_3x3 {
+                set(dx, -2, dz, "minecraft:air");
+            } else {
+                let sub_blk = if h < 55 {
+                    "minecraft:stone"
+                } else {
+                    "minecraft:deepslate"
+                };
+                set(dx, -2, dz, sub_blk);
+            }
+
+            // Surface floor at `y = 63` (`dy = -1`)
+            if in_trap_3x3 {
+                // Single breakable 3x3 trapdoor centered at `(0, 63, 0)`
+                set(dx, -1, dz, "minecraft:cracked_stone_bricks");
+            } else {
+                // Winding rocky woodland path from `(0, 63, -8)` straight to `(0, 63, 3)`
+                let path_center_x = if dz <= -7 { -1 } else { 0 };
+                let on_path = (-10..=4).contains(&dz) && (dx - path_center_x).abs() <= 1;
+                let path_edge = (-10..=4).contains(&dz) && (dx - path_center_x).abs() == 2 && h < 35;
+
+                let surface_blk = if on_path {
+                    if h < 42 {
+                        "minecraft:coarse_dirt"
+                    } else if h < 72 {
+                        "minecraft:cobblestone"
+                    } else if h < 88 {
+                        "minecraft:mossy_cobblestone"
+                    } else {
+                        "minecraft:stone"
+                    }
+                } else if path_edge {
+                    if h < 60 {
+                        "minecraft:coarse_dirt"
+                    } else {
+                        "minecraft:moss_block"
+                    }
+                } else if h < 18 {
+                    "minecraft:moss_block"
+                } else if h < 28 {
+                    "minecraft:coarse_dirt"
+                } else {
+                    "minecraft:grass_block"
+                };
+                set(dx, -1, dz, surface_blk);
+            }
+        }
+    }
+
+    // 6. Surface Rocky Woodland Set Dressing (`y = 64+`, `dy >= 0`)
+    //    Spruce trees framing the woodland clearing (leaving all 3 surface camera sightlines & `(0, 64, 3)` clear)
+    let spruce_trees: [(i32, i32, i32); 9] = [
+        (-7, -7, 6),
+        (-8, -1, 7),
+        (-7, 5, 6),
+        (-4, 9, 7),
+        (0, 10, 6),
+        (4, 9, 7),
+        (8, 5, 6),
+        (8, -2, 7),
+        (7, -8, 6),
+    ];
+    for &(tx, tz, height) in &spruce_trees {
+        for ty in 0..height {
+            set(tx, ty, tz, "minecraft:spruce_log");
+        }
+        // Layered spruce foliage cone
+        for (layer_y, radius) in [
+            (height - 4, 2i32),
+            (height - 3, 2),
+            (height - 2, 1),
+            (height - 1, 1),
+            (height, 0),
+        ] {
+            if layer_y < 2 {
+                continue;
+            }
+            for lx in -radius..=radius {
+                for lz in -radius..=radius {
+                    if radius == 2 && lx.abs() == 2 && lz.abs() == 2 {
+                        continue;
+                    }
+                    let bx = tx + lx;
+                    let bz = tz + lz;
+                    if bx.abs() <= 12 && bz.abs() <= 12 {
+                        if lx == 0 && lz == 0 && layer_y < height {
+                            continue;
+                        }
+                        set(bx, layer_y, bz, "minecraft:spruce_leaves");
+                    }
+                }
+            }
+        }
+    }
+
+    // Mossy woodland boulders flanking the path (kept outside camera frustums)
+    for &(bx, bz) in &[(-4, -5), (-5, 2), (5, 5), (-4, 6), (5, -1)] {
+        set(bx, 0, bz, "minecraft:mossy_cobblestone");
+        set(bx + 1, 0, bz, "minecraft:cobblestone");
+        set(bx, 0, bz + 1, "minecraft:moss_block");
+        set(bx, 1, bz, "minecraft:mossy_cobblestone");
+    }
+
+    // Oak fence posts framing the path & wooden signpost clearing
+    for &(fx, fz) in &[(-2, 3), (2, 3), (-2, -4), (2, -6)] {
+        set(fx, 0, fz, "minecraft:oak_fence");
+    }
+
+    // Woodland short grass & ferns along outer meadow margins (never blocking path or signpost)
+    for dx in -11_i32..=11 {
+        for dz in -11_i32..=11 {
+            if dx.abs() <= 2 && dz <= 4 {
+                continue;
+            }
+            let pos_key = (origin.x + dx, origin.y, origin.z + dz);
+            if blocks.contains_key(&pos_key) {
+                continue;
+            }
+            let ground = blocks.get(&(origin.x + dx, origin.y - 1, origin.z + dz));
+            if !matches!(ground, Some(&"minecraft:grass_block" | &"minecraft:moss_block")) {
+                continue;
+            }
+            let h = hash3(dx, 0, dz);
+            if h < 12 {
+                blocks.insert(pos_key, "minecraft:short_grass");
+            } else if h < 18 {
+                blocks.insert(pos_key, "minecraft:fern");
+            }
+        }
+    }
+
+    // Guarantee `(0, 64, 3)` has NO vanilla block so the 3D carved sad-face wooden signpost
+    // at `(0.5, 64.0, 3.25)` renders completely unobstructed!
+    blocks.remove(&(origin.x, origin.y, origin.z + 3));
+    blocks.remove(&(origin.x, origin.y + 1, origin.z + 3));
+
+    blocks
+        .into_iter()
+        .map(|((x, y, z), id)| (IVec3::new(x, y, z), id.to_string()))
+        .collect()
+}
+
+/// Builds **The Sign in the Dark** (`cave_fall`) — a 14-second, 60 FPS, 4-shot choreographed
+/// 3D cinematic Minecraft animation starring `Steve`:
+/// - **Shot 1 (`0.0s..3.0s`)**: Tracking surface walk along the rocky woodland trail.
+/// - **Shot 2 (`3.0s..5.4s`)**: Dramatic dolly-zoom onto the carved wooden sad-face sign `:(`.
+/// - **Shot 3 (`5.4s..6.8s`)**: Low-angle shock looking down as the 3x3 cracked stone trapdoor
+///   shatters at `t = 6.2s` and Steve plunges downward.
+/// - **Shot 4 (`6.8s..14.0s`)**: Slow-motion weightless fall down the pitch-black cavern shaft
+///   under a dramatic volumetric ceiling spotlight beam.
+pub fn build_cave_fall_animation_experience() -> Sequence {
+    let origin = IVec3::new(0, 64, 0);
+    let world_edits: Vec<VoxelBlockPatch> = build_cave_fall_world_blocks(origin)
+        .into_iter()
+        .map(|(p, b)| patch(p.x, p.y, p.z, &b))
+        .collect();
+
+    // ── Actor: Steve (rendered with authentic Minecraft 26.3 Steve skin texture) ──
+    let mut steve = RigTrack {
+        name: "Steve".to_string(),
+        skin_name: "steve".to_string(),
+        palette: RigPalette::steve(),
+        bendable_limbs: true,
+        ..Default::default()
+    };
+
+    // Shot 1 (0.0s -> 2.8s): Natural walking cycle along +Z toward the wooden sad-face sign at z = 3.25
+    let walk_steps = 8usize;
+    let walk_start_z = -5.2f32;
+    let walk_end_z = 0.35f32;
+    for step in 0..=walk_steps {
+        let t = step as f64 * 0.35;
+        let frac = step as f32 / walk_steps as f32;
+        let z = walk_start_z + (walk_end_z - walk_start_z) * frac;
+        let bob_y = if step == 0 || step == walk_steps {
+            64.0
+        } else if step % 2 == 1 {
+            64.07
+        } else {
+            64.0
+        };
+        steve
+            .root_position
+            .set_key(t, Vec3::new(0.5, bob_y, z), Interpolation::SmoothStep);
+
+        let stride_sign = if step == 0 || step == walk_steps {
+            0.0f32
+        } else if step % 2 == 1 {
+            1.0
+        } else {
+            -1.0
+        };
+        let leg_pitch = stride_sign * 34.0;
+        let arm_pitch = stride_sign * 30.0;
+        steve.set_bone_rotation(
+            BoneId::RightLeg,
+            t,
+            Vec3::new(leg_pitch, 0.0, 0.0),
+            Interpolation::SmoothStep,
+        );
+        steve.set_bone_rotation(
+            BoneId::LeftLeg,
+            t,
+            Vec3::new(-leg_pitch, 0.0, 0.0),
+            Interpolation::SmoothStep,
+        );
+        steve.set_bone_rotation(
+            BoneId::RightArm,
+            t,
+            Vec3::new(-arm_pitch, 0.0, 4.0),
+            Interpolation::SmoothStep,
+        );
+        steve.set_bone_rotation(
+            BoneId::LeftArm,
+            t,
+            Vec3::new(arm_pitch, 0.0, -4.0),
+            Interpolation::SmoothStep,
+        );
+        steve.set_bone_rotation(
+            BoneId::Body,
+            t,
+            Vec3::new(3.5, stride_sign * 4.0, 0.0),
+            Interpolation::SmoothStep,
+        );
+        steve.set_limb_bend(
+            BoneId::RightLeg,
+            t,
+            if stride_sign < 0.0 { 22.0 } else { 8.0 },
+            Interpolation::SmoothStep,
+        );
+        steve.set_limb_bend(
+            BoneId::LeftLeg,
+            t,
+            if stride_sign > 0.0 { 22.0 } else { 8.0 },
+            Interpolation::SmoothStep,
+        );
+        steve.set_limb_bend(BoneId::RightArm, t, -14.0, Interpolation::SmoothStep);
+        steve.set_limb_bend(BoneId::LeftArm, t, -14.0, Interpolation::SmoothStep);
+    }
+
+    // Face +Z throughout the surface walk, stop, and shock; then turn toward the Shot 4 camera
+    // so Steve's real face, torso, and upward-reaching arms catch the overhead spotlight beam!
+    steve.set_bone_rotation(BoneId::Root, 0.0, Vec3::ZERO, Interpolation::SmoothStep);
+    steve.set_bone_rotation(BoneId::Root, 6.76, Vec3::ZERO, Interpolation::Constant);
+    steve.set_bone_rotation(
+        BoneId::Root,
+        6.8,
+        Vec3::new(0.0, 162.0, 0.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::Root,
+        14.0,
+        Vec3::new(0.0, 198.0, 0.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::Head,
+        0.0,
+        Vec3::new(-2.0, 0.0, 0.0),
+        Interpolation::SmoothStep,
+    );
+
+    // Shot 2 (2.8s -> 5.4s): Stopping on the cracked trap floor & curiously staring at the sad sign
+    steve
+        .root_position
+        .set_key(3.0, Vec3::new(0.5, 64.0, 0.45), Interpolation::SmoothStep);
+    steve
+        .root_position
+        .set_key(5.4, Vec3::new(0.5, 64.0, 0.45), Interpolation::SmoothStep);
+    steve.set_bone_rotation(BoneId::Body, 3.0, Vec3::ZERO, Interpolation::SmoothStep);
+    steve.set_bone_rotation(BoneId::Body, 5.4, Vec3::ZERO, Interpolation::SmoothStep);
+    steve.set_bone_rotation(BoneId::RightLeg, 3.0, Vec3::ZERO, Interpolation::SmoothStep);
+    steve.set_bone_rotation(BoneId::LeftLeg, 3.0, Vec3::ZERO, Interpolation::SmoothStep);
+    steve.set_bone_rotation(BoneId::RightLeg, 5.4, Vec3::ZERO, Interpolation::SmoothStep);
+    steve.set_bone_rotation(BoneId::LeftLeg, 5.4, Vec3::ZERO, Interpolation::SmoothStep);
+    steve.set_limb_bend(BoneId::RightLeg, 3.0, 0.0, Interpolation::SmoothStep);
+    steve.set_limb_bend(BoneId::LeftLeg, 3.0, 0.0, Interpolation::SmoothStep);
+    steve.set_bone_rotation(
+        BoneId::RightArm,
+        3.0,
+        Vec3::new(-6.0, 0.0, 5.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::LeftArm,
+        3.0,
+        Vec3::new(-6.0, 0.0, -5.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::RightArm,
+        5.3,
+        Vec3::new(-6.0, 0.0, 5.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::LeftArm,
+        5.3,
+        Vec3::new(-6.0, 0.0, -5.0),
+        Interpolation::SmoothStep,
+    );
+    // Gentle curious head tilt gazing at `:(`
+    steve.set_bone_rotation(
+        BoneId::Head,
+        3.1,
+        Vec3::new(-4.0, 0.0, 10.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::Head,
+        5.3,
+        Vec3::new(-4.0, 2.0, 10.0),
+        Interpolation::SmoothStep,
+    );
+
+    // Shot 3 (5.4s -> 6.8s): Looking down in shock at the cracking stone + floor shatters at 6.2s!
+    steve.set_bone_rotation(
+        BoneId::Head,
+        6.0,
+        Vec3::new(38.0, 0.0, 0.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::Body,
+        6.0,
+        Vec3::new(12.0, 0.0, 0.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::RightArm,
+        6.0,
+        Vec3::new(20.0, 0.0, 12.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::LeftArm,
+        6.0,
+        Vec3::new(20.0, 0.0, -12.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::RightLeg,
+        6.0,
+        Vec3::new(6.0, 0.0, 4.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::LeftLeg,
+        6.0,
+        Vec3::new(-6.0, 0.0, -4.0),
+        Interpolation::SmoothStep,
+    );
+
+    // 6.2s BREAK! Floor shatters — arms fly skyward, rapid drop into the dark shaft!
+    steve.root_position.set_key(
+        CAVE_FALL_BREAK_TIME_S,
+        Vec3::new(0.5, 64.0, 0.45),
+        Interpolation::Linear,
+    );
+    steve
+        .root_position
+        .set_key(6.45, Vec3::new(0.5, 62.6, 0.48), Interpolation::Linear);
+    steve
+        .root_position
+        .set_key(6.78, Vec3::new(0.5, 58.2, 0.5), Interpolation::Constant);
+
+    steve.set_bone_rotation(
+        BoneId::RightArm,
+        6.45,
+        Vec3::new(-135.0, 0.0, 32.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::LeftArm,
+        6.45,
+        Vec3::new(-135.0, 0.0, -32.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::Head,
+        6.55,
+        Vec3::new(-18.0, 0.0, 0.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::Body,
+        6.55,
+        Vec3::new(-24.0, 6.0, -4.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::RightLeg,
+        6.55,
+        Vec3::new(28.0, 0.0, 6.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::LeftLeg,
+        6.55,
+        Vec3::new(-18.0, 0.0, -6.0),
+        Interpolation::SmoothStep,
+    );
+
+    // Shot 4 (6.8s -> 14.0s): CINEMATIC SLOW-MOTION WEIGHTLESS FALL IN THE DARK CAVE!
+    steve
+        .root_position
+        .set_key(6.8, Vec3::new(0.5, 55.5, 0.5), Interpolation::SmoothStep);
+    steve
+        .root_position
+        .set_key(8.8, Vec3::new(0.5, 51.5, 0.5), Interpolation::Linear);
+    steve
+        .root_position
+        .set_key(11.0, Vec3::new(0.5, 47.2, 0.5), Interpolation::Linear);
+    steve
+        .root_position
+        .set_key(13.2, Vec3::new(0.5, 42.5, 0.5), Interpolation::Linear);
+    steve
+        .root_position
+        .set_key(14.0, Vec3::new(0.5, 40.8, 0.5), Interpolation::SmoothStep);
+
+    // Heroic dramatic falling pose: Torso gently arched back catching the downward ceiling spotlight
+    // with arms thrown wide skyward so Steve's iconic Minecraft face stays 100% unobstructed!
+    steve.set_bone_rotation(
+        BoneId::Body,
+        6.8,
+        Vec3::new(-22.0, 10.0, -5.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::Body,
+        10.4,
+        Vec3::new(-22.0, -4.0, 2.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::Body,
+        14.0,
+        Vec3::new(-21.0, -14.0, 6.0),
+        Interpolation::SmoothStep,
+    );
+
+    // Head tilted slightly up toward the distant sunlit ceiling hole while facing the camera
+    steve.set_bone_rotation(
+        BoneId::Head,
+        6.8,
+        Vec3::new(-8.0, 4.0, -3.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::Head,
+        14.0,
+        Vec3::new(-8.0, -6.0, 4.0),
+        Interpolation::SmoothStep,
+    );
+
+    // Both arms thrown wide & reaching skyward toward the shaft of light (never covering his face!)
+    // Negative Z on RightArm / positive Z on LeftArm abducts both arms outward into a heroic V-pose!
+    steve.set_bone_rotation(
+        BoneId::RightArm,
+        6.8,
+        Vec3::new(-146.0, 0.0, -34.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::RightArm,
+        14.0,
+        Vec3::new(-136.0, 0.0, -44.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::LeftArm,
+        6.8,
+        Vec3::new(-146.0, 0.0, 34.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::LeftArm,
+        14.0,
+        Vec3::new(-136.0, 0.0, 44.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_limb_bend(BoneId::RightArm, 6.8, -14.0, Interpolation::SmoothStep);
+    steve.set_limb_bend(BoneId::RightArm, 14.0, -22.0, Interpolation::SmoothStep);
+    steve.set_limb_bend(BoneId::LeftArm, 6.8, -14.0, Interpolation::SmoothStep);
+    steve.set_limb_bend(BoneId::LeftArm, 14.0, -22.0, Interpolation::SmoothStep);
+
+    // Dramatic asymmetric slow-motion mid-air leg silhouette
+    steve.set_bone_rotation(
+        BoneId::RightLeg,
+        6.8,
+        Vec3::new(34.0, 0.0, 8.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::RightLeg,
+        14.0,
+        Vec3::new(26.0, 0.0, 12.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::LeftLeg,
+        6.8,
+        Vec3::new(-14.0, 0.0, -6.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_bone_rotation(
+        BoneId::LeftLeg,
+        14.0,
+        Vec3::new(-22.0, 0.0, -10.0),
+        Interpolation::SmoothStep,
+    );
+    steve.set_limb_bend(BoneId::RightLeg, 6.8, 52.0, Interpolation::SmoothStep);
+    steve.set_limb_bend(BoneId::RightLeg, 14.0, 58.0, Interpolation::SmoothStep);
+    steve.set_limb_bend(BoneId::LeftLeg, 6.8, 18.0, Interpolation::SmoothStep);
+    steve.set_limb_bend(BoneId::LeftLeg, 14.0, 26.0, Interpolation::SmoothStep);
+
+    // ── 4-Shot Director Camera Choreography (crisp cuts at 3.0s, 5.4s, 6.8s via Constant holds) ──
+    let mut camera = CameraTrack::default();
+    let shot1_a = CameraPose {
+        position: Vec3::new(4.2, 65.8, -7.2),
+        target: Vec3::new(0.5, 65.2, -3.5),
+        fov_degrees: 46.0,
+        roll_degrees: 0.0,
+    };
+    let shot1_b = CameraPose {
+        position: Vec3::new(3.4, 65.5, -2.6),
+        target: Vec3::new(0.5, 65.2, 1.8),
+        fov_degrees: 44.0,
+        roll_degrees: 0.0,
+    };
+    camera.set_key(0.0, shot1_a, Interpolation::SmoothStep);
+    camera.set_key(2.98, shot1_b, Interpolation::Constant);
+
+    let shot2_a = CameraPose {
+        position: Vec3::new(0.5, 65.50, -0.25),
+        target: Vec3::new(0.5, 65.45, 3.25),
+        fov_degrees: 42.0,
+        roll_degrees: 0.0,
+    };
+    let shot2_b = CameraPose {
+        position: Vec3::new(0.5, 65.48, 0.78),
+        target: Vec3::new(0.5, 65.45, 3.25),
+        fov_degrees: 36.0,
+        roll_degrees: 0.0,
+    };
+    camera.set_key(3.0, shot2_a, Interpolation::SmoothStep);
+    camera.set_key(5.38, shot2_b, Interpolation::Constant);
+
+    let shot3_a = CameraPose {
+        position: Vec3::new(2.7, 64.9, 2.5),
+        target: Vec3::new(0.5, 64.5, 0.5),
+        fov_degrees: 48.0,
+        roll_degrees: 0.0,
+    };
+    let shot3_b = CameraPose {
+        position: Vec3::new(2.5, 65.4, 2.3),
+        target: Vec3::new(0.5, 62.2, 0.5),
+        fov_degrees: 52.0,
+        roll_degrees: 0.0,
+    };
+    camera.set_key(5.4, shot3_a, Interpolation::SmoothStep);
+    camera.set_key(6.78, shot3_b, Interpolation::Constant);
+
+    let shot4_a = CameraPose {
+        position: Vec3::new(4.8, 56.8, -6.0),
+        target: Vec3::new(0.5, 56.2, 0.5),
+        fov_degrees: 44.0,
+        roll_degrees: 0.0,
+    };
+    let shot4_b = CameraPose {
+        position: Vec3::new(1.8, 50.6, -7.0),
+        target: Vec3::new(0.5, 49.8, 0.5),
+        fov_degrees: 44.0,
+        roll_degrees: 0.0,
+    };
+    let shot4_c = CameraPose {
+        position: Vec3::new(-4.2, 42.6, -6.2),
+        target: Vec3::new(0.5, 42.0, 0.5),
+        fov_degrees: 44.0,
+        roll_degrees: 0.0,
+    };
+    camera.set_key(6.8, shot4_a, Interpolation::SmoothStep);
+    camera.set_key(10.2, shot4_b, Interpolation::SmoothStep);
+    camera.set_key(14.0, shot4_c, Interpolation::SmoothStep);
+
+    // Matching 4-camera SequencerDoc with clean cuts & named cameras
+    let mut cam1_track = CameraTrack::default();
+    cam1_track.set_key(0.0, shot1_a, Interpolation::SmoothStep);
+    cam1_track.set_key(3.0, shot1_b, Interpolation::SmoothStep);
+
+    let mut cam2_track = CameraTrack::default();
+    cam2_track.set_key(3.0, shot2_a, Interpolation::SmoothStep);
+    cam2_track.set_key(5.4, shot2_b, Interpolation::SmoothStep);
+
+    let mut cam3_track = CameraTrack::default();
+    cam3_track.set_key(5.4, shot3_a, Interpolation::SmoothStep);
+    cam3_track.set_key(6.8, shot3_b, Interpolation::SmoothStep);
+
+    let mut cam4_track = CameraTrack::default();
+    cam4_track.set_key(6.8, shot4_a, Interpolation::SmoothStep);
+    cam4_track.set_key(10.2, shot4_b, Interpolation::SmoothStep);
+    cam4_track.set_key(14.0, shot4_c, Interpolation::SmoothStep);
+
+    let seq_doc = SequencerDoc {
+        cameras: vec![
+            NamedCamera {
+                id: 1,
+                name: "Shot 1: Woodland Walk".to_string(),
+                track: cam1_track,
+                lens_mm: 35.0,
+            },
+            NamedCamera {
+                id: 2,
+                name: "Shot 2: Sad Sign Dolly-Zoom".to_string(),
+                track: cam2_track,
+                lens_mm: 85.0,
+            },
+            NamedCamera {
+                id: 3,
+                name: "Shot 3: Trap Floor Shatter".to_string(),
+                track: cam3_track,
+                lens_mm: 28.0,
+            },
+            NamedCamera {
+                id: 4,
+                name: "Shot 4: Slow-Mo Cave Spotlight".to_string(),
+                track: cam4_track,
+                lens_mm: 50.0,
+            },
+        ],
+        cuts: vec![
+            CameraCut {
+                id: 101,
+                camera_id: 1,
+                start: 0.0,
+                end: 3.0,
+                blend_s: 0.0,
+            },
+            CameraCut {
+                id: 102,
+                camera_id: 2,
+                start: 3.0,
+                end: 5.4,
+                blend_s: 0.0,
+            },
+            CameraCut {
+                id: 103,
+                camera_id: 3,
+                start: 5.4,
+                end: 6.8,
+                blend_s: 0.0,
+            },
+            CameraCut {
+                id: 104,
+                camera_id: 4,
+                start: 6.8,
+                end: 14.0,
+                blend_s: 0.0,
+            },
+        ],
+        events: Vec::new(),
+        env: EnvCurves::default(),
+        clips: vec![CutsceneClipDef {
+            name: "the_sign_in_the_dark".to_string(),
+            start: 0.0,
+            end: 14.0,
+            lock_input: true,
+            letterbox_aspect: 2.39,
+            blend_in_s: 0.0,
+            blend_out_s: 0.35,
+            skippable: true,
+            return_camera: ReturnCamera::Player,
+        }],
+    };
+
+    // ── Cinematics Lighting, Volumetric Spotlight, Dust Motes & 2.39:1 Cinema35mm Letterbox ──
+    let mut dust_motes = ParticleEmitter::new(10, ParticleKind::Dust, Vec3::new(0.5, 50.0, 0.5));
+    dust_motes.name = "Cave Shaft Dust Motes".to_string();
+    dust_motes.rate = 14.0;
+
+    let lighting = SceneLightingState {
+        lights: vec![
+            SceneLight {
+                id: 1,
+                name: "Cave Hole Spotlight".to_string(),
+                enabled: true,
+                kind: LightKind::Spot {
+                    direction: Vec3::new(0.0, -1.0, 0.0),
+                    inner_angle_deg: 10.0,
+                    outer_angle_deg: 22.0,
+                },
+                position: Vec3::new(0.5, 63.2, 0.5),
+                color_rgb: [1.0, 0.94, 0.78],
+                kelvin: 4400.0,
+                use_kelvin: false,
+                intensity: 3.6,
+                range: 42.0,
+                volumetric_cone: true,
+                volumetric_opacity: 0.42,
+            },
+            SceneLight {
+                id: 2,
+                name: "Moonlight Cave Rim".to_string(),
+                enabled: false,
+                kind: LightKind::Spot {
+                    direction: Vec3::new(-0.42, -0.72, 0.55).normalize(),
+                    inner_angle_deg: 18.0,
+                    outer_angle_deg: 36.0,
+                },
+                position: Vec3::new(4.2, 56.5, -4.4),
+                color_rgb: [0.56, 0.74, 1.0],
+                kelvin: 8400.0,
+                use_kelvin: false,
+                intensity: 0.35,
+                range: 12.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.12,
+            },
+        ],
+        selected_light: Some(0),
+        next_id: 20,
+        atmosphere: AtmosphereConfig::from_preset(AtmospherePreset::ClearDay),
+        emitters: vec![dust_motes],
+    };
+
+    let mut postfx = PostFxStack::from_preset(PostFxPreset::Cinema35mm);
+    postfx.enabled = true;
+    postfx.letterbox_aspect = 2.39;
+    postfx.vignette = 0.28;
+    postfx.film_grain = 0.05;
+
+    let lens = CameraLensConfig {
+        aspect_guide: AspectRatioGuide::Anamorphic239,
+        ..CameraLensConfig::default()
+    };
+
+    let cinematics = CinematicsState {
+        lighting,
+        lens,
+        postfx,
+        actor_fx: BTreeMap::new(),
+        camera_cuts: Default::default(),
+        ..Default::default()
+    };
+
+    let ui_config = ExperienceUiConfig {
+        player_mode: PlayerControllerMode::VanillaMinecraft,
+        lane_runner: LaneRunnerConfig::default(),
+        main_menu: MainMenuConfig {
+            enabled: false,
+            title: "THE SIGN IN THE DARK".to_string(),
+            subtitle: "4-Shot 3D Cinematic Minecraft Animation".to_string(),
+            bg_camera_pos: [4.2, 65.8, -7.2],
+            bg_camera_target: [0.5, 65.2, -3.5],
+            theme: MenuStyle::CinematicDark,
+            buttons: vec![
+                MenuButtonDef {
+                    label: "Watch Short".to_string(),
+                    action: MenuButtonAction::StartExperience,
+                },
+                MenuButtonDef {
+                    label: "Return to Studio".to_string(),
+                    action: MenuButtonAction::QuitToEditor,
+                },
+            ],
+        },
+        hud: HudLayoutConfig {
+            show_objective: false,
+            show_score_counter: false,
+            objective_text: String::new(),
+            score_label: "SHOT".to_string(),
+            score_value: 1,
+            coins_value: 0,
+            speed_value: 0.0,
+        },
+        text_style: TextStyleConfig::from_preset(TextStylePreset::CinematicTypewriter),
+    };
+
+    let overrides = EngineOverrides {
+        hud_mode: HudOverrideMode::Vanilla1To1,
+        camera_mode: CameraOverrideMode::VanillaPlayer,
+        play_gamemode: PlayGamemode::Creative,
+        allow_vanilla_inventory: true,
+        interact_key: InteractKey::KeyF,
+        cinematics_fx: true,
+        logic_and_scripts: false,
+        ..EngineOverrides::vanilla_1to1()
+    };
+
+    let mut cave_world = WorldProject::new(
+        "The Sign in the Dark",
+        WorldTemplate::Superflat {
+            seed: 202614,
+            preset: DEFAULT_SUPERFLAT_PRESET.to_string(),
+            structures: false,
+        },
+    );
+    cave_world.id = "cave_fall_short".to_string();
+    cave_world.folder_name = "cave_fall_short".to_string();
+    let mut world_mgr = WorldProjectManager::default();
+    let idx = world_mgr.add_or_update(cave_world);
+    world_mgr.select(idx);
+
+    // Strictly isolated clean NodeGraph, DialogueTree & Vanilla UI Studio preset
+    let graph = NodeGraph::new();
+    let dialogue_tree = DialogueTree::new("The Sign in the Dark");
+
+    let mut extensions = BTreeMap::new();
+    if let Ok(val) = world_mgr.to_extension_value() {
+        extensions.insert(WorldProjectManager::EXTENSION_KEY.to_string(), val);
+    }
+    overrides.save_to_extensions(&mut extensions);
+    seq_doc.write_extensions(&mut extensions);
+    extensions.insert(LOGIC_EXTENSION_KEY.to_string(), graph.to_value());
+    extensions.insert(
+        RULES_EXTENSION_KEY.to_string(),
+        GameRules::creative().to_value(),
+    );
+    extensions.insert("cinematics".to_string(), cinematics.to_json_value());
+    extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
+    extensions.insert(
+        UI_DESIGNER_EXTENSION_KEY.to_string(),
+        UiStudioDocument::vanilla_preset().to_extension_value(),
+    );
+    extensions.insert(
+        NPC_WORLD_EXTENSION_KEY.to_string(),
+        NpcWorldState::default().to_value(),
+    );
+    extensions.insert(
+        DIALOGUE_TREE_EXTENSION_KEY.to_string(),
+        dialogue_tree.to_extension_value(),
+    );
+    extensions.insert("time_of_day".to_string(), serde_json::json!(0.25));
+    extensions.insert(
+        "world_spawn".to_string(),
+        serde_json::json!([0.5, 64.0, -5.2]),
+    );
+    extensions.insert(
+        "experience_name".to_string(),
+        serde_json::Value::String("The Sign in the Dark".to_string()),
+    );
+    extensions.insert(
+        "rhai_script".to_string(),
+        serde_json::Value::String(
+            "// The Sign in the Dark — 4-Shot Cinematic Short\nfn on_start() { log(\"The Sign in the Dark ready.\"); }\n"
+                .to_string(),
+        ),
+    );
+
+    Sequence {
+        name: "The Sign in the Dark".to_string(),
+        fps: 60.0,
+        duration: 14.0,
+        current_time: 0.0,
+        playing: false,
+        looping: true,
+        time_scale: 1.0,
+        camera,
+        actors: vec![steve],
+        trigger: NarrativeTrigger {
+            name: "Sad_Sign_Trapdoor".to_string(),
+            center: Vec3::new(0.5, 64.0, 0.5),
+            size: Vec3::new(3.0, 2.0, 3.0),
+            dialogue: Vec::new(),
+        },
+        world_edits,
+        audio_tracks: AudioTrack::default_tracks(),
+        audio_clips: {
+            // Editable modular timeline audio clips for "The Sign in the Dark":
+            // Each clip references a legal Minecraft sound event (resolved at runtime from the
+            // user's local Minecraft build, never packaged) with a procedural fallback synth if
+            // local MC sounds have not been imported yet — and can be swapped in 1 click for any
+            // custom .wav / .ogg / .mp3 / .flac audio file!
+            let mut footsteps = AudioTrackClip::new_minecraft(
+                1,
+                1, // SFX track
+                "Grass Footsteps",
+                "minecraft:block.grass.step",
+                1,
+                0.75,
+                Some("block_place"),
+            );
+            footsteps.volume = 0.7;
+
+            let mut floor_shatter = AudioTrackClip::new_minecraft(
+                2,
+                1, // SFX track
+                "Floor Shatter",
+                "minecraft:block.deepslate.break",
+                1,
+                6.20,
+                Some("cave_fall.floor_break"),
+            );
+            floor_shatter.volume = 1.0;
+
+            let mut drop_whoosh = AudioTrackClip::new_minecraft(
+                3,
+                1, // SFX track
+                "Drop Whoosh",
+                "minecraft:entity.ender_dragon.flap",
+                2,
+                6.26,
+                Some("cave_fall.whoosh"),
+            );
+            drop_whoosh.volume = 0.75;
+            drop_whoosh.pitch = 1.25;
+            drop_whoosh.fade_out_s = 0.25;
+
+            let mut impact = AudioTrackClip::new_minecraft(
+                4,
+                1, // SFX track
+                "Cavern Impact",
+                "minecraft:entity.player.big_fall",
+                1,
+                7.45,
+                Some("cave_fall.impact"),
+            );
+            impact.volume = 0.95;
+
+            let mut cave_bed = AudioTrackClip::new_minecraft(
+                5,
+                4, // Ambience track
+                "Deep Cavern Ambience",
+                "minecraft:ambient.cave",
+                3,
+                6.80,
+                None,
+            );
+            cave_bed.volume = 0.55;
+            cave_bed.fade_in_s = 0.6;
+            cave_bed.fade_out_s = 1.2;
+
+            vec![footsteps, floor_shatter, drop_whoosh, impact, cave_bed]
+        },
+        audio_overrides: BTreeMap::new(),
         extra_sequences: Vec::new(),
         extensions,
     }
@@ -3848,6 +5632,7 @@ pub fn build_sidescroller_2d_experience() -> Sequence {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use studio_gameplay::DUNGEONS_EXTENSION_KEY;
 
     fn workspace_experiences_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -4264,5 +6049,419 @@ mod tests {
         assert_eq!(nar_ov.play_gamemode, PlayGamemode::Adventure);
         assert!(nar_ov.villager_trading_blocked());
         assert!(nar_ov.vanilla_containers_blocked());
+    }
+
+    #[test]
+    fn minecraft_dungeons_showcase_validates_cleanly() {
+        let dungeons = build_minecraft_dungeons_experience();
+        assert_experience_valid(&dungeons, PlayerControllerMode::IsometricArpg);
+        assert_eq!(dungeons.name, "Minecraft Dungeons — Creeper Woods");
+        assert_eq!(
+            dungeons.extensions["experience_name"].as_str(),
+            Some("Minecraft Dungeons — Creeper Woods")
+        );
+        assert!(
+            (dungeons.extensions["time_of_day"].as_f64().unwrap() - 0.22).abs() < 1e-4
+        );
+        assert_eq!(
+            dungeons.extensions["world_spawn"],
+            serde_json::json!([0.5, 64.0, 6.0])
+        );
+
+        // World blocks generated from build_dungeons_world_blocks(IVec3::new(0, 64, 0))
+        assert!(
+            dungeons.world_edits.len() > 4000,
+            "expected complete 4-zone Dungeons world (>4000 blocks), got {}",
+            dungeons.world_edits.len()
+        );
+        assert!(dungeons
+            .world_edits
+            .iter()
+            .any(|b| b.block_id == "minecraft:campfire"));
+        assert!(dungeons
+            .world_edits
+            .iter()
+            .any(|b| b.block_id == "minecraft:crying_obsidian"));
+
+        // Hero & Hero's Camp NPCs
+        let actor_names: Vec<&str> = dungeons.actors.iter().map(|a| a.name.as_str()).collect();
+        assert!(actor_names.contains(&"Hero_Kai"));
+        assert!(actor_names.contains(&"Camp Blacksmith"));
+        assert!(actor_names.contains(&"Village Merchant"));
+        assert!(actor_names.contains(&"Camp Elder"));
+
+        // Isometric ARPG EngineOverrides + vanilla restrictions
+        let ov = EngineOverrides::load_from_extensions(&dungeons.extensions);
+        assert_eq!(ov.camera_mode, CameraOverrideMode::IsometricArpg);
+        assert_eq!(ov.hud_mode, HudOverrideMode::CustomOnly);
+        assert_eq!(ov.play_gamemode, PlayGamemode::Adventure);
+        assert!((ov.iso_yaw_deg - (-135.0)).abs() < 1e-4);
+        assert!((ov.iso_pitch_deg - 40.0).abs() < 1e-4);
+        assert!((ov.iso_distance - 15.5).abs() < 1e-4);
+        assert!((ov.iso_fov_deg - 36.0).abs() < 1e-4);
+        assert!((ov.iso_lookahead - 1.6).abs() < 1e-4);
+        assert!(!ov.allow_vanilla_inventory);
+        assert!(!ov.allow_villager_trading);
+        assert!(!ov.allow_vanilla_containers);
+        assert!(!ov.allow_item_drop);
+        assert!(!ov.allow_block_breaking);
+        assert!(!ov.allow_block_placing);
+
+        // Authorable DungeonsConfig extension roundtrip
+        let dg_val = dungeons
+            .extensions
+            .get(DUNGEONS_EXTENSION_KEY)
+            .expect("dungeons_config extension present");
+        let cfg = DungeonsConfig::from_value(dg_val).expect("DungeonsConfig deserialize");
+        assert_eq!(cfg, DungeonsConfig::default());
+
+        // Dedicated 7-branch LogicGraph
+        let graph =
+            NodeGraph::from_value(&dungeons.extensions[LOGIC_EXTENSION_KEY]).expect("logic graph");
+        assert!(graph.validate().is_empty(), "diagnostics: {:?}", graph.validate());
+        assert!(graph.nodes.iter().any(|n| matches!(
+            &n.kind,
+            NodeKind::ShowTitleCard { title, .. } if title == "MINECRAFT DUNGEONS"
+        )));
+        assert!(graph.nodes.iter().any(|n| matches!(
+            &n.kind,
+            NodeKind::OnNpcInteract { npc } if npc == "Camp Blacksmith"
+        )));
+        assert!(graph.nodes.iter().any(|n| matches!(
+            &n.kind,
+            NodeKind::OnNpcInteract { npc } if npc == "Village Merchant"
+        )));
+        assert!(graph.nodes.iter().any(|n| matches!(
+            &n.kind,
+            NodeKind::OnNpcInteract { npc } if npc == "Camp Elder"
+        )));
+        assert!(graph.nodes.iter().any(|n| matches!(
+            &n.kind,
+            NodeKind::OnTriggerEnter { zone } if zone == "ambush_gate_1"
+        )));
+        assert!(graph.nodes.iter().any(|n| matches!(
+            &n.kind,
+            NodeKind::OnTriggerEnter { zone } if zone == "citadel_boss_arena"
+        )));
+        assert!(graph.nodes.iter().any(|n| matches!(
+            &n.kind,
+            NodeKind::OnEntityDied { entity_filter } if entity_filter == "boss_redstone_golem"
+        )));
+
+        // Interactive Camp & Gate WorldInteractions
+        let npc_world =
+            NpcWorldState::from_value(&dungeons.extensions[NPC_WORLD_EXTENSION_KEY]).unwrap();
+        assert_eq!(npc_world.interactions.len(), 5);
+
+        // Dedicated Hero's Camp DialogueTree (zero Eldergrove/Chloe leakage)
+        let tree = DialogueTree::from_extension_value(
+            &dungeons.extensions[DIALOGUE_TREE_EXTENSION_KEY],
+        )
+        .expect("dungeons dialogue tree");
+        assert!(tree.passages.len() >= 3);
+        let tree_json = serde_json::to_string(&tree).unwrap();
+        assert!(tree_json.contains("Camp Elder"));
+        assert!(tree_json.contains("Camp Blacksmith"));
+        assert!(!tree_json.contains("Eldergrove"));
+        assert!(!tree_json.contains("Chloe"));
+
+        // Rhai script compiles cleanly + Sequence JSON roundtrips
+        let mut rhai_rt = studio_scripting::ScriptRuntime::default();
+        rhai_rt.source = dungeons.extensions["rhai_script"]
+            .as_str()
+            .expect("rhai_script")
+            .to_string();
+        rhai_rt
+            .compile()
+            .expect("Minecraft Dungeons Rhai script compiles cleanly");
+
+        let json = serde_json::to_string(&dungeons).expect("serialize dungeons");
+        let rt: Sequence = serde_json::from_str(&json).expect("roundtrip dungeons");
+        assert_experience_valid(&rt, PlayerControllerMode::IsometricArpg);
+    }
+
+    #[test]
+    fn strict_logic_and_dialogue_isolation_across_projects() {
+        use crate::ui::StudioState;
+        use studio_gameplay::UiThemePreset;
+
+        let mut state = StudioState::default();
+
+        // 1. Load Emerald Vale RPG
+        state.sequence = build_emerald_vale_rpg_experience();
+        state.sync_extensions_from_sequence();
+        assert!(state.logic_graph.validate().is_empty());
+        assert_eq!(state.ui_studio.theme, UiThemePreset::FantasyRpg);
+        let rpg_graph_json = serde_json::to_string(&state.logic_graph).unwrap();
+        assert!(
+            rpg_graph_json.contains("Elder Rowan"),
+            "Emerald Vale RPG should show its own RPG graph"
+        );
+
+        // 2. Switch to Emerald Kingdom 2D -> MUST show ONLY 2D platformer logic, empty dialogue & ArcadeNeon UI
+        state.sequence = build_sidescroller_2d_experience();
+        state.sync_extensions_from_sequence();
+        assert_experience_valid(&state.sequence, PlayerControllerMode::SideScroller2D);
+        assert!(state.logic_graph.validate().is_empty());
+        assert_eq!(state.ui_studio.theme, UiThemePreset::ArcadeNeon);
+        let sc_graph_json = serde_json::to_string(&state.logic_graph).unwrap();
+        assert!(sc_graph_json.contains("WORLD 1-1"));
+        assert!(sc_graph_json.contains("Retro CRT Filter Toggled"));
+        assert!(sc_graph_json.contains("COURSE CLEAR!"));
+        assert!(sc_graph_json.contains("goal_flagpole"));
+        assert!(
+            !sc_graph_json.contains("Eldergrove") && !sc_graph_json.contains("Elder Rowan"),
+            "Zero Eldergrove/RPG nodes may leak into 2D Side-Scroller"
+        );
+        assert!(
+            state.dialogue_tree.passages.is_empty(),
+            "2D Side-Scroller must have a clean empty DialogueTree"
+        );
+
+        // 3. Switch to Minecraft Dungeons -> MUST show ONLY Dungeons logic, Camp dialogue & MinecraftDungeons UI
+        state.sequence = build_minecraft_dungeons_experience();
+        state.sync_extensions_from_sequence();
+        assert!(state.logic_graph.validate().is_empty());
+        assert_eq!(state.ui_studio.theme, UiThemePreset::MinecraftDungeons);
+        let dg_graph_json = serde_json::to_string(&state.logic_graph).unwrap();
+        assert!(dg_graph_json.contains("MINECRAFT DUNGEONS"));
+        assert!(dg_graph_json.contains("ambush_gate_1"));
+        assert!(dg_graph_json.contains("boss_redstone_golem"));
+        assert!(
+            !dg_graph_json.contains("Eldergrove")
+                && !dg_graph_json.contains("Elder Rowan")
+                && !dg_graph_json.contains("WORLD 1-1"),
+            "Zero foreign showcase nodes may leak into Minecraft Dungeons"
+        );
+        let dg_tree_json = serde_json::to_string(&state.dialogue_tree).unwrap();
+        assert!(dg_tree_json.contains("Camp Elder"));
+        assert!(!dg_tree_json.contains("Eldergrove") && !dg_tree_json.contains("Chloe"));
+
+        // 3b. Switch directly from Minecraft Dungeons -> Emerald Kingdom 2D -> ui_studio switches cleanly!
+        state.sequence = build_sidescroller_2d_experience();
+        state.sync_extensions_from_sequence();
+        assert_eq!(state.ui_studio.theme, UiThemePreset::ArcadeNeon);
+
+        // 3c. Verify Narrative Adventure carries FantasyRpg UI preset
+        state.sequence = build_narrative_adventure_experience();
+        state.sync_extensions_from_sequence();
+        assert_eq!(state.ui_studio.theme, UiThemePreset::FantasyRpg);
+
+        // 4. Verify all other showcases also carry authentic isolated LogicGraphs, DialogueTrees & UiStudio presets
+        for (seq, expected_marker, expected_theme) in [
+            (
+                build_subway_surfer_experience(),
+                "Outrun the Warden!",
+                UiThemePreset::ArcadeNeon,
+            ),
+            (
+                build_doomcraft_fps_experience(),
+                "THE WARDEN AWAKENS!",
+                UiThemePreset::ArcadeNeon,
+            ),
+            (
+                build_riverfront_fishing_experience(),
+                "Dockmaster",
+                UiThemePreset::VanillaMinecraft,
+            ),
+            (
+                build_animation_sandbox_experience(),
+                "Animation Sandbox — Press Space or F5 to preview",
+                UiThemePreset::VanillaMinecraft,
+            ),
+        ] {
+            state.sequence = seq;
+            state.sync_extensions_from_sequence();
+            assert_eq!(
+                state.ui_studio.theme, expected_theme,
+                "{}: unexpected UiStudio theme preset",
+                state.sequence.name
+            );
+            assert!(
+                state.logic_graph.validate().is_empty(),
+                "{}: invalid logic graph",
+                state.sequence.name
+            );
+            let json = serde_json::to_string(&state.logic_graph).unwrap();
+            assert!(
+                json.contains(expected_marker),
+                "{}: missing authentic logic marker '{expected_marker}'",
+                state.sequence.name
+            );
+            assert!(
+                !json.contains("Eldergrove") && !json.contains("Elder Rowan"),
+                "{}: leaked Eldergrove/RPG logic nodes",
+                state.sequence.name
+            );
+            assert!(
+                state.dialogue_tree.passages.is_empty(),
+                "{}: must have a clean empty DialogueTree",
+                state.sequence.name
+            );
+        }
+
+        // 5. Switch to a fresh blank user world -> ZERO logic nodes, ZERO dialogue passages & default Vanilla UI
+        state.sequence = Sequence {
+            name: "Blank User World".to_string(),
+            fps: 60.0,
+            duration: 6.0,
+            current_time: 0.0,
+            playing: false,
+            looping: true,
+            time_scale: 1.0,
+            camera: CameraTrack::default(),
+            actors: Vec::new(),
+            trigger: NarrativeTrigger {
+                name: "Blank_Zone".to_string(),
+                center: Vec3::ZERO,
+                size: Vec3::splat(2.0),
+                dialogue: Vec::new(),
+            },
+            world_edits: Vec::new(),
+            audio_tracks: AudioTrack::default_tracks(),
+            audio_clips: Vec::new(),
+            audio_overrides: BTreeMap::new(),
+            extra_sequences: Vec::new(),
+            extensions: BTreeMap::new(),
+        };
+        state.sync_extensions_from_sequence();
+        assert_eq!(state.ui_studio, UiStudioDocument::default());
+        assert_eq!(state.ui_studio.theme, UiThemePreset::VanillaMinecraft);
+        assert!(
+            state.logic_graph.nodes.is_empty(),
+            "Blank User World must have 0 logic nodes, found {}",
+            state.logic_graph.nodes.len()
+        );
+        assert!(
+            state.dialogue_tree.passages.is_empty(),
+            "Blank User World must have 0 dialogue passages"
+        );
+    }
+
+    #[test]
+    fn cave_fall_animation_experience_world_shots_and_isolation_validate() {
+        use crate::ui::StudioState;
+        use studio_gameplay::UiThemePreset;
+
+        assert!((CAVE_FALL_BREAK_TIME_S - 6.2).abs() < 1e-6);
+
+        let origin = IVec3::new(0, 64, 0);
+        let world_blocks = build_cave_fall_world_blocks(origin);
+        let block_map: std::collections::HashMap<IVec3, String> = world_blocks.into_iter().collect();
+
+        // 1. Sealed dark cavern floor, walls, ceiling, 3x3 trapdoor, and unobstructed signpost spot
+        assert!(block_map.contains_key(&IVec3::new(0, 28, 0)));
+        assert!(block_map.contains_key(&IVec3::new(12, 45, 0)));
+        assert!(block_map.contains_key(&IVec3::new(-12, 45, 0)));
+        assert!(block_map.contains_key(&IVec3::new(0, 45, 12)));
+        assert!(block_map.contains_key(&IVec3::new(0, 45, -12)));
+        // Hollow interior carved explicitly as air for Superflat compatibility
+        assert_eq!(
+            block_map.get(&IVec3::new(0, 48, 0)).map(String::as_str),
+            Some("minecraft:air")
+        );
+        // 3x3 breakable trapdoor at y = 63 with air directly below at y = 62
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                assert_eq!(
+                    block_map.get(&IVec3::new(dx, 63, dz)).map(String::as_str),
+                    Some("minecraft:cracked_stone_bricks")
+                );
+                assert_eq!(
+                    block_map.get(&IVec3::new(dx, 62, dz)).map(String::as_str),
+                    Some("minecraft:air")
+                );
+            }
+        }
+        // Signpost spot at (0, 64, 3) MUST NOT have a vanilla block
+        assert!(
+            !block_map.contains_key(&IVec3::new(0, 64, 3)),
+            "(0, 64, 3) must remain empty for the 3D carved sad-face wooden signpost"
+        );
+        assert!(block_map.values().any(|b| b == "minecraft:spruce_log"));
+        assert!(block_map.values().any(|b| b == "minecraft:pointed_dripstone"));
+        assert!(block_map.values().any(|b| b == "minecraft:oak_fence"));
+
+        // 2. Sequence metadata, Steve 4-shot animation, and crisp 4-shot camera cuts
+        let seq = build_cave_fall_animation_experience();
+        assert_experience_valid(&seq, PlayerControllerMode::VanillaMinecraft);
+        assert_eq!(seq.name, "The Sign in the Dark");
+        assert!((seq.duration - 14.0).abs() < 1e-4);
+        assert!((seq.fps - 60.0).abs() < 1e-4);
+        assert_eq!(seq.actors.len(), 1);
+        let steve = &seq.actors[0];
+        assert_eq!(steve.name, "Steve");
+        assert_eq!(steve.skin_name, "steve");
+
+        // Shot 1 walk progression -> Shot 2 settled -> Shot 3 break drop -> Shot 4 slow-mo fall
+        let p0 = steve.root_position.sample(0.0, Vec3::ZERO);
+        let p28 = steve.root_position.sample(2.8, Vec3::ZERO);
+        let p45 = steve.root_position.sample(4.5, Vec3::ZERO);
+        let p68 = steve.root_position.sample(6.8, Vec3::ZERO);
+        let p14 = steve.root_position.sample(14.0, Vec3::ZERO);
+        assert!((p0.z - (-5.2)).abs() < 0.05);
+        assert!((p28.z - 0.35).abs() < 0.05);
+        assert!((p45.y - 64.0).abs() < 0.05);
+        assert!((p68.y - 55.5).abs() < 0.1);
+        assert!((p14.y - 40.8).abs() < 0.1);
+
+        // Shot 3 shock look down & Shot 4 arched torso + reaching arms
+        let head_shock = steve.bone_rotation_at(BoneId::Head, 6.0);
+        assert!(head_shock.x > 30.0, "expected head looking down at 6.0s: {head_shock:?}");
+        let body_fall = steve.bone_rotation_at(BoneId::Body, 9.0);
+        assert!(body_fall.x < -20.0, "expected torso arched back in Shot 4: {body_fall:?}");
+        let r_arm_fall = steve.bone_rotation_at(BoneId::RightArm, 9.0);
+        assert!(r_arm_fall.x < -120.0, "expected arm reaching skyward in Shot 4: {r_arm_fall:?}");
+
+        // Crisp 4-shot camera cuts at 3.0s, 5.4s, 6.8s
+        let c_shot1 = seq.camera.sample(0.0);
+        let c_shot2_start = seq.camera.sample(3.0);
+        let c_shot2_end = seq.camera.sample(5.38);
+        let c_shot3 = seq.camera.sample(5.4);
+        let c_shot4_start = seq.camera.sample(6.8);
+        let c_shot4_end = seq.camera.sample(14.0);
+        assert!((c_shot1.position - Vec3::new(4.2, 65.8, -7.2)).length() < 0.05);
+        assert!((c_shot2_start.target - Vec3::new(0.5, 65.45, 3.25)).length() < 0.05);
+        assert!((c_shot2_end.fov_degrees - 36.0).abs() < 0.2);
+        assert!((c_shot3.position - Vec3::new(2.7, 64.9, 2.5)).length() < 0.05);
+        assert!((c_shot4_start.position - Vec3::new(4.8, 56.8, -6.0)).length() < 0.05);
+        assert!((c_shot4_end.position - Vec3::new(-4.2, 42.6, -6.2)).length() < 0.05);
+
+        // SequencerDoc carries all 4 named cameras and 4 cuts
+        let seq_doc = SequencerDoc::from_extensions(&seq.extensions);
+        assert_eq!(seq_doc.cameras.len(), 4);
+        assert_eq!(seq_doc.cuts.len(), 4);
+
+        // Cinematics lighting, volumetric spotlight, dust emitter, Cinema35mm & 2.39:1 letterbox
+        let cin: CinematicsState =
+            serde_json::from_value(seq.extensions["cinematics"].clone()).unwrap();
+        assert_eq!(cin.postfx.preset, PostFxPreset::Cinema35mm);
+        assert_eq!(cin.lens.aspect_guide, AspectRatioGuide::Anamorphic239);
+        assert!((cin.postfx.letterbox_aspect - 2.39).abs() < 0.05);
+        let spot = cin
+            .lighting
+            .lights
+            .iter()
+            .find(|l| l.name == "Cave Hole Spotlight")
+            .expect("Cave Hole Spotlight must exist");
+        assert!(spot.volumetric_cone);
+        assert!((spot.intensity - 3.6).abs() < 0.05);
+        assert!((spot.range - 42.0).abs() < 0.1);
+        assert!(cin
+            .lighting
+            .emitters
+            .iter()
+            .any(|e| e.kind == ParticleKind::Dust));
+        assert!((seq.extensions["time_of_day"].as_f64().unwrap() - 0.25).abs() < 1e-4);
+
+        // Strict project isolation when switching from RPG -> The Sign in the Dark
+        let mut state = StudioState::default();
+        state.sequence = build_emerald_vale_rpg_experience();
+        state.sync_extensions_from_sequence();
+        state.sequence = seq;
+        state.sync_extensions_from_sequence();
+        assert!(state.logic_graph.nodes.is_empty());
+        assert!(state.dialogue_tree.passages.is_empty());
+        assert_eq!(state.ui_studio.theme, UiThemePreset::VanillaMinecraft);
     }
 }

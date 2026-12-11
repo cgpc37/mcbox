@@ -1,3 +1,4 @@
+pub mod acp_chat;
 pub mod audio_waveform;
 pub mod camera;
 pub mod edit_history;

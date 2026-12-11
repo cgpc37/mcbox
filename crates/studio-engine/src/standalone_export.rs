@@ -8,11 +8,13 @@
 
 #![allow(dead_code)]
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use studio_timeline::Sequence;
+use studio_timeline::{AudioSource, Sequence};
 
 const STUDIO_SUBDIR: &str = "studio";
+const STUDIO_AUDIO_SUBDIR: &str = "audio";
 const PROJECT_FILE: &str = "project.mcstudio.json";
 const SCRIPT_FILE: &str = "experience_script.rhai";
 
@@ -25,6 +27,9 @@ pub struct StandaloneExportReport {
     pub script_file: PathBuf,
     pub manifest_file: PathBuf,
     pub launcher_bat: PathBuf,
+    /// Creator-owned custom audio files copied into `<world_dir>/studio/audio/`.
+    /// Never includes any Mojang/Minecraft asset.
+    pub bundled_audio_files: Vec<PathBuf>,
 }
 
 /// Exports a self-contained, Mojang-compliant standalone World-as-Project bundle into `output_dir`:
@@ -113,8 +118,10 @@ fn export_bundle_inner(
     let manifest_file = output_dir.join(manifest_name);
     let launcher_bat = output_dir.join(&launcher_name);
 
-    // 1. Save full Sequence JSON into <world_dir>/studio/project.mcstudio.json
-    sequence.save_json(&project_file)?;
+    // 1. Bundle ONLY creator-owned custom audio files into <world_dir>/studio/audio/ (never Mojang
+    //    assets) and save the rewritten Sequence JSON into <world_dir>/studio/project.mcstudio.json.
+    let (portable_sequence, bundled_audio_files) = bundle_creator_audio_files(sequence, &studio_dir);
+    portable_sequence.save_json(&project_file)?;
 
     // 2. Save Rhai experience script into <world_dir>/studio/experience_script.rhai
     std::fs::write(&script_file, rhai_script).map_err(|e| {
@@ -166,7 +173,103 @@ fn export_bundle_inner(
         script_file,
         manifest_file,
         launcher_bat,
+        bundled_audio_files,
     })
+}
+
+/// Strictly guards against accidentally copying any Mojang/Minecraft sound asset into a project
+/// or standalone bundle. Minecraft sounds MUST only be stored as logical `minecraft:*` IDs and
+/// resolved on the player's machine from their own legal Minecraft installation.
+pub fn is_mojang_protected_path(path: &Path) -> bool {
+    let lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    lower.contains("/prepared-")
+        || lower.starts_with(".local/prepared-")
+        || lower.contains("assets/minecraft/sounds")
+        || lower.contains("/.minecraft/assets/")
+        || lower.contains("/modrinthapp/meta/assets/")
+        || lower.contains("/prismlauncher/assets/")
+        || lower.contains("/atlauncher/assets/")
+}
+
+/// Copies ONLY creator-owned `AudioSource::CustomFile` assets referenced by `sequence` into
+/// `<studio_dir>/audio/` and rewrites their paths to portable relative `studio/audio/<file>`
+/// references. `MinecraftEvent` clips remain pure logical event IDs with zero Mojang files copied.
+fn bundle_creator_audio_files(sequence: &Sequence, studio_dir: &Path) -> (Sequence, Vec<PathBuf>) {
+    let mut seq = sequence.clone();
+    let audio_dir = studio_dir.join(STUDIO_AUDIO_SUBDIR);
+    let mut copied_by_src: HashMap<PathBuf, String> = HashMap::new();
+    let mut used_names: HashSet<String> = HashSet::new();
+    let mut bundled = Vec::new();
+
+    let mut copy_custom = |raw_path: &str| -> Option<String> {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let src = PathBuf::from(trimmed);
+        if is_mojang_protected_path(&src) || !src.is_file() {
+            return None;
+        }
+        let canon = std::fs::canonicalize(&src).unwrap_or_else(|_| src.clone());
+        if let Some(existing_rel) = copied_by_src.get(&canon) {
+            return Some(existing_rel.clone());
+        }
+        let stem = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(slugify)
+            .unwrap_or_else(|| "audio".to_owned());
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .filter(|e| matches!(e.as_str(), "wav" | "ogg" | "mp3" | "flac"))
+            .unwrap_or_else(|| "wav".to_owned());
+        let mut candidate = format!("{stem}.{ext}");
+        let mut suffix = 2u32;
+        while used_names.contains(&candidate) {
+            candidate = format!("{stem}_{suffix}.{ext}");
+            suffix += 1;
+        }
+        if std::fs::create_dir_all(&audio_dir).is_err() {
+            return None;
+        }
+        let dest = audio_dir.join(&candidate);
+        if std::fs::copy(&src, &dest).is_err() {
+            return None;
+        }
+        let rel = format!("{STUDIO_SUBDIR}/{STUDIO_AUDIO_SUBDIR}/{candidate}");
+        used_names.insert(candidate);
+        copied_by_src.insert(canon, rel.clone());
+        bundled.push(dest);
+        Some(rel)
+    };
+
+    for clip in &mut seq.audio_clips {
+        if let AudioSource::CustomFile { path } = clip.effective_source()
+            && let Some(rel) = copy_custom(&path)
+        {
+            clip.set_source(AudioSource::CustomFile { path: rel });
+        }
+    }
+    for extra in &mut seq.extra_sequences {
+        for clip in &mut extra.audio_clips {
+            if let AudioSource::CustomFile { path } = clip.effective_source()
+                && let Some(rel) = copy_custom(&path)
+            {
+                clip.set_source(AudioSource::CustomFile { path: rel });
+            }
+        }
+    }
+    for src in seq.audio_overrides.values_mut() {
+        if let AudioSource::CustomFile { path } = src
+            && let Some(rel) = copy_custom(path)
+        {
+            *path = rel;
+        }
+    }
+
+    (seq, bundled)
 }
 
 /// Converts an arbitrary experience title into a safe lowercase filename slug (`a-z0-9_`).
@@ -331,6 +434,10 @@ fn build_launcher_bat(
         "    echo Please prepare assets from your legal Minecraft 26.3 installation into .local\\prepared-26.3".into(),
         "    echo or pass: %~nx0 --resources \"C:\\path\\to\\prepared-26.3\"".into(),
         "    exit /b 1".into(),
+        ")".into(),
+        "if not exist \"%RESOURCES_DIR%\\assets\\minecraft\\sounds.json\" (".into(),
+        format!("    echo [{safe_title}] Note: Local Minecraft sounds not yet imported into %RESOURCES_DIR%."),
+        "    echo Run studio-engine.exe --import-mc-sounds to adapt sounds from your legal Minecraft install.".into(),
         ")".into(),
         String::new(),
         "set \"ENGINE_EXE=\"".into(),

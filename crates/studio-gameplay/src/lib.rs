@@ -34,6 +34,7 @@
 pub mod behavior;
 pub mod controller_modes;
 pub mod doom_fps;
+pub mod dungeons;
 pub mod fishing;
 pub mod menu_hud;
 pub mod npc_ai;
@@ -44,6 +45,7 @@ pub mod rpg;
 pub mod rules;
 pub mod sidescroller;
 pub mod surfer;
+pub mod ui_designer;
 
 pub use behavior::{
     BehaviorAction, BehaviorContext, BehaviorDef, BehaviorRegistry, Condition,
@@ -51,13 +53,29 @@ pub use behavior::{
 };
 pub use controller_modes::{
     CollectibleItem, LaneRunnerConfig, ModeCameraOverride, PlayerControllerMode, RemappedMoveInput,
-    compute_mode_camera_override, remap_wasd_for_mode,
+    compute_isometric_arpg_camera, compute_mode_camera_override, remap_wasd_for_mode,
 };
 pub use doom_fps::{
     DoomEndAction, DoomEnemy, DoomEnemyKind, DoomEvents, DoomFpsConfig, DoomFpsEngine, DoomInput,
     DoomMenuAction, DoomPhase, DoomPickup, DoomPickupKind, DoomProjectile, DoomProjectileKind,
     DoomWeaponKind, build_doom_e1m1_blocks, draw_doom_end_overlay,
     draw_doom_hud_and_weapon_overlay, draw_doom_menu_overlay, paint_doom_hud_and_weapon,
+};
+pub use dungeons::{
+    ArtifactKind, DUNGEONS_EXTENSION_KEY, DUNGEONS_GLADE_CAMPFIRE_OFFSET,
+    DUNGEONS_GLADE_HERO_OFFSET, DUNGEONS_HERO_ACTIONS, DUNGEONS_HERO_DESCRIPTIONS,
+    DUNGEONS_HERO_SKINS, DungeonsChest, DungeonsChestKind, DungeonsClickMarker,
+    DungeonsClickMarkerKind, DungeonsConfig, DungeonsDifficulty, DungeonsEnemy, DungeonsEnemyKind,
+    DungeonsEngine, DungeonsFloatingNumber, DungeonsGate, DungeonsImpactSpark, DungeonsInput,
+    DungeonsInventoryCategory, DungeonsItem, DungeonsLootDrop, DungeonsLootKind,
+    DungeonsMinimapCorner, DungeonsNpc, DungeonsNpcKind, DungeonsPhase, DungeonsProjectile,
+    DungeonsSelectedSlot, DungeonsSlashArc, DungeonsStepEvents, DungeonsTelegraph,
+    DungeonsTelegraphKind, DungeonsUiAction, DungeonsVendorKind, EnchantmentKind,
+    FloatingNumberKind, GearSlot, HeroAnimState, ItemRarity, build_dungeons_world_blocks,
+    draw_dungeons_camp_shop_overlay, draw_dungeons_config_panel, draw_dungeons_controls_overlay,
+    draw_dungeons_end_overlay, draw_dungeons_floating_numbers, draw_dungeons_hero_select_overlay,
+    draw_dungeons_hud_overlay, draw_dungeons_inventory_overlay, draw_dungeons_title_overlay,
+    draw_dungeons_world_labels,
 };
 pub use fishing::{
     CatchRecord, FishBehavior, FishGeometryHint, FishSpecies, FishingEngine, FishingEvents,
@@ -115,6 +133,12 @@ pub use surfer::{
     SurferInput, SurferMenuAction, SurferObstacle, SurferObstacleKind, SurferPhase,
     SurferTrackDelta, draw_surfer_busted_overlay, draw_surfer_hud_overlay,
     draw_surfer_menu_overlay,
+};
+pub use ui_designer::{
+    REFERENCE_CANVAS_H, REFERENCE_CANVAS_W, UI_DESIGNER_EXTENSION_KEY, UiAnchor, UiMinimapCorner,
+    UiScreenKind, UiStudioDocument, UiThemePreset, UiWidgetKind, UiWidgetNode,
+    draw_ui_designer_canvas, draw_ui_designer_hierarchy, draw_ui_designer_inspector,
+    draw_ui_designer_workspace,
 };
 
 #[cfg(test)]

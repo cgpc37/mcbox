@@ -1030,6 +1030,79 @@ pub fn draw_outliner_v2(
                     );
                 }
             }
+
+            // Audio Clips section
+            if filter == OutlinerFilter::All {
+                let total_clips = state.sequence.audio_clips.len();
+                let matched_clips: Vec<usize> = state
+                    .sequence
+                    .audio_clips
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, clip)| {
+                        if !searching {
+                            return true;
+                        }
+                        let src_label = clip.effective_source().display_label();
+                        matches_query(&clip.name, &query_lower)
+                            || matches_query(&src_label, &query_lower)
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if total_clips > 0 || !searching {
+                    ui.add_space(4.0);
+                    let badge = count_badge(matched_clips.len(), total_clips, searching);
+                    let salt = ("outliner_audio_sec", searching && !matched_clips.is_empty());
+                    theme::collapsible_section(
+                        ui,
+                        salt,
+                        "Audio Clips",
+                        Some((&badge, theme::PillTone::Neutral)),
+                        total_clips > 0,
+                        |ui| {
+                            if matched_clips.is_empty() {
+                                ui.small(
+                                    RichText::new("No audio clips yet. Open Audio & MC Sounds or drop a .wav/.ogg/.mp3.")
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                return;
+                            }
+                            for idx in matched_clips {
+                                let clip = &state.sequence.audio_clips[idx];
+                                let row_sel = Selection::AudioClip(clip.id);
+                                let selected = is_row_selected(state, sel, row_sel);
+                                let src = clip.effective_source();
+                                let label = format!(
+                                    "[{}] {} ({:.2}s)",
+                                    src.source_badge(),
+                                    clip.name,
+                                    clip.start_time
+                                );
+                                let tip = format!(
+                                    "{}\nSource: {}\nStart: {:.2}s | Vol: {:.0}% | Pitch: {:.2}x",
+                                    clip.name,
+                                    src.display_label(),
+                                    clip.start_time,
+                                    clip.volume * 100.0,
+                                    clip.pitch
+                                );
+                                let resp = draw_scene_row(
+                                    ui,
+                                    Color32::from_rgb(96, 210, 198),
+                                    &label,
+                                    selected,
+                                    !clip.muted,
+                                    &tip,
+                                    None,
+                                );
+                                if resp.row.clicked() {
+                                    clicked_row = Some(row_sel);
+                                }
+                            }
+                        },
+                    );
+                }
+            }
         });
 
     if reset_filters_clicked {
@@ -1715,7 +1788,43 @@ fn duplicate_selection(
                 outcome.duplicated = true;
             }
         }
-        Selection::WorldStage | Selection::DirectorCamera | Selection::TriggerZone => {}
+        Selection::WorldBlock(pos) => {
+            let dst = pos + glam::IVec3::Y;
+            let block_id = state
+                .selected_block_id
+                .clone()
+                .filter(|b| !b.is_empty() && b != "minecraft:air")
+                .unwrap_or_else(|| state.active_block_spec().id.clone());
+            state.pending_commands.push(StudioCommand::BulkVoxelApply {
+                label: format!("Duplicate Block ({}, {}, {})", dst.x, dst.y, dst.z),
+                edits: vec![(dst, block_id.clone())],
+            });
+            let next = Selection::WorldBlock(dst);
+            state.selection = next;
+            sel.set_only(next);
+            state.selected_block_id = Some(block_id);
+            state.status_message = format!("Duplicated block to ({}, {}, {})", dst.x, dst.y, dst.z);
+            outcome.duplicated = true;
+        }
+        Selection::AudioClip(id) => {
+            if let Some(orig) = state.sequence.audio_clip_by_id(id).cloned() {
+                let mut copy = orig;
+                copy.id = 0;
+                copy.name = format!("{} Copy", copy.name);
+                copy.start_time = (copy.start_time + 0.5).min(state.sequence.duration);
+                let new_id = state.sequence.add_audio_clip(copy);
+                let next = Selection::AudioClip(new_id);
+                state.selection = next;
+                sel.set_only(next);
+                state.status_message = format!("Duplicated audio clip -> #{new_id}");
+                outcome.duplicated = true;
+                outcome.record_instant("Duplicate Audio Clip");
+            }
+        }
+        Selection::AudioTrack(_)
+        | Selection::WorldStage
+        | Selection::DirectorCamera
+        | Selection::TriggerZone => {}
     }
 }
 
@@ -1815,6 +1924,30 @@ fn delete_selection(
             state.status_message = format!("Queued despawn for entity #{id}");
             outcome.deleted = true;
         }
-        Selection::WorldStage | Selection::DirectorCamera | Selection::TriggerZone => {}
+        Selection::WorldBlock(pos) => {
+            state.pending_commands.push(StudioCommand::BulkVoxelApply {
+                label: format!("Delete Block ({}, {}, {})", pos.x, pos.y, pos.z),
+                edits: vec![(pos, "minecraft:air".to_string())],
+            });
+            state.selected_block_id = None;
+            state.selection = Selection::WorldStage;
+            sel.set_only(Selection::WorldStage);
+            state.status_message = format!("Deleted block at ({}, {}, {})", pos.x, pos.y, pos.z);
+            outcome.deleted = true;
+        }
+        Selection::AudioClip(id) => {
+            if let Some(pos) = state.sequence.audio_clips.iter().position(|c| c.id == id) {
+                let removed = state.sequence.audio_clips.remove(pos);
+                state.selection = Selection::WorldStage;
+                sel.set_only(Selection::WorldStage);
+                state.status_message = format!("Deleted audio clip '{}'", removed.name);
+                outcome.deleted = true;
+                outcome.record_instant("Delete Audio Clip");
+            }
+        }
+        Selection::AudioTrack(_)
+        | Selection::WorldStage
+        | Selection::DirectorCamera
+        | Selection::TriggerZone => {}
     }
 }

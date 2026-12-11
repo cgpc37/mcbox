@@ -2,12 +2,14 @@
 //!
 //! Submodules:
 //! - [`theme`] — cohesive dark charcoal theme (`#5BC236` accent, 8px grid, 6px corners)
-//! - [`workspace`] — Blender-style workspaces (`Build`, `Animate`, `Logic`, `Playtest`)
+//! - [`workspace`] — Blender-style workspaces (`Build`, `Animate`, `Logic`, `UI`, `Game`, `Playtest`)
 //! - [`toolbar`] — top bar with workspace tabs, Multi-Viewport layout switcher, Pause/Tick, `.mcpr` record & Play
 //! - [`viewport`] + [`viewport_overlays`] — multi-viewport panes, per-pane camera bar, tool rail, hotbar, axis gizmo & Studio custom overlays
 //! - [`dope_sheet`], [`pose_library`], [`camera_inspector`], [`graph_editor`] — animation workbench
 //! - [`outliner`], [`inspector`], [`block_palette`], [`scripting_panel`], [`placeholders`]
 
+pub mod ai_chat_panel;
+pub mod audio_browser;
 pub mod block_palette;
 pub mod camera_inspector;
 pub mod command_palette;
@@ -29,13 +31,14 @@ pub mod workspace;
 pub use crate::entity_library::{
     EntityLibraryCategory, EntityLibraryEntry, EntityLibraryState, EntitySpawnKind,
 };
+pub use audio_browser::{AudioBrowserTab, AudioBrowserUiState, AudioPickerTarget};
 pub use dope_sheet::{DopeKeyRef, DopeSheetState, DopeTrackId, KeyClipboard, TimelineMarker};
 pub use pose_library::{PoseLibrary, PosePreset};
 pub use theme::apply_theme;
 pub use viewport_overlays::{AxisView, axis_snap_yaw_pitch, draw_block_icon, snap_camera_to_axis};
 pub use workspace::Workspace;
 
-use crate::audio_waveform::AudioWaveform;
+use crate::audio_waveform::{AudioDecodeState, AudioWaveform, McSoundCatalogEntry};
 use crate::camera::{
     EditorCamera, ViewportOverlays, director_view_proj, minecraft_player_view_proj,
     ortho_view_proj,
@@ -62,13 +65,14 @@ use studio_cinematics::{
 };
 use studio_gameplay::{
     BEHAVIORS_EXTENSION_KEY, BehaviorAction, BehaviorRegistry, BehaviorsPanelState,
-    CameraOverrideMode, CollectibleItem, DoomFpsEngine, ENGINE_OVERRIDES_EXTENSION_KEY,
-    EngineOverrides, ExperienceUiConfig, FishingEngine, GameDataPanelState, GameEvent, GameRules,
-    HudOverrideMode, InteractKey, InteractionKind, NPC_WORLD_EXTENSION_KEY, NpcWorldState,
-    PhysicsConfig, PhysicsSimWorld, PlayGamemode, PlayerControllerMode, RULES_EXTENSION_KEY,
-    RpgProject, RpgSession, SIDESCROLLER_EXTENSION_KEY, SideScrollerConfig, SideScrollerEngine,
-    SpeechBubbleState, SurferEngine, TitleCardState, TriggerAction,
-    UI_CONFIG_EXTENSION_KEY, WorldInteraction,
+    CameraOverrideMode, CollectibleItem, DUNGEONS_EXTENSION_KEY, DoomFpsEngine, DungeonsConfig,
+    DungeonsEngine, DungeonsMinimapCorner, ENGINE_OVERRIDES_EXTENSION_KEY, EngineOverrides,
+    ExperienceUiConfig, FishingEngine, GameDataPanelState, GameEvent, GameRules, HudOverrideMode,
+    InteractKey, InteractionKind, NPC_WORLD_EXTENSION_KEY, NpcWorldState, PhysicsConfig,
+    PhysicsSimWorld, PlayGamemode, PlayerControllerMode, RULES_EXTENSION_KEY, RpgProject,
+    RpgSession, SIDESCROLLER_EXTENSION_KEY, SideScrollerConfig, SideScrollerEngine,
+    SpeechBubbleState, SurferEngine, TitleCardState, TriggerAction, UI_CONFIG_EXTENSION_KEY,
+    UI_DESIGNER_EXTENSION_KEY, UiMinimapCorner, UiStudioDocument, WorldInteraction,
 };
 use studio_logic::{
     Blackboard, DEMO_CAVE_STORY, DIALOGUE_TREE_EXTENSION_KEY, DialogueTree,
@@ -338,6 +342,7 @@ pub enum StudioTab {
     Inspector,
     Timeline,
     GraphEditor,
+    AudioBrowser,
     Scripting,
     SceneManager,
     NodeGraph,
@@ -350,8 +355,11 @@ pub enum StudioTab {
     StoryScript,
     DialogueTree,
     UiMenuEditor,
+    UiCanvas,
+    UiInspector,
     GameData,
     Regions,
+    AiChat,
 }
 
 impl StudioTab {
@@ -366,6 +374,7 @@ impl StudioTab {
             Self::Inspector => "Inspector",
             Self::Timeline => "Dope Sheet",
             Self::GraphEditor => "Graph Editor",
+            Self::AudioBrowser => "Audio & MC Sounds",
             Self::Scripting => "Rhai Scripts",
             Self::SceneManager => "World Projects",
             Self::NodeGraph => "Node Graph",
@@ -378,8 +387,11 @@ impl StudioTab {
             Self::StoryScript => "Story (Ink)",
             Self::DialogueTree => "Dialogue Tree",
             Self::UiMenuEditor => "UI & Menu",
+            Self::UiCanvas => "UI Canvas",
+            Self::UiInspector => "UI Inspector",
             Self::GameData => "Game Data",
             Self::Regions => "Regions & Portals",
+            Self::AiChat => "AI Chat",
         }
     }
 }
@@ -396,6 +408,12 @@ pub enum Selection {
     SceneLight(usize),
     ParticleEmitter(usize),
     Interaction(usize),
+    /// A live Minecraft voxel block selected directly in the 3D viewport (moveable with the 3D gizmo).
+    WorldBlock(IVec3),
+    /// A modular audio clip selected in the Timeline Dope Sheet or Outliner (by stable clip ID).
+    AudioClip(u64),
+    /// An audio track lane selected in the Timeline Dope Sheet or Outliner (by stable track ID).
+    AudioTrack(u64),
 }
 
 /// One-click flagship MC Rust Studio showcase experiences launchable from the top toolbar.
@@ -408,10 +426,12 @@ pub enum StudioShowcaseKind {
     DoomcraftFps,
     RiverfrontFishing,
     EmeraldValeRpg,
+    MinecraftDungeons,
+    CaveFallShort,
 }
 
 impl StudioShowcaseKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::AnimationSandbox,
         Self::NarrativeAdventure,
         Self::SideScroller2D,
@@ -419,6 +439,8 @@ impl StudioShowcaseKind {
         Self::DoomcraftFps,
         Self::RiverfrontFishing,
         Self::EmeraldValeRpg,
+        Self::MinecraftDungeons,
+        Self::CaveFallShort,
     ];
 
     pub fn label(self) -> &'static str {
@@ -430,6 +452,8 @@ impl StudioShowcaseKind {
             Self::DoomcraftFps => "DOOMCRAFT: Deep Dark (FPS)",
             Self::RiverfrontFishing => "Riverfront Fishing (Stardew Style + Forest River)",
             Self::EmeraldValeRpg => "RPG: Emerald Vale (100% Data-Driven Quests, FSM, Shop, Cutscene & Portals)",
+            Self::MinecraftDungeons => "Minecraft Dungeons — Creeper Woods (Isometric ARPG + Loot + Boss)",
+            Self::CaveFallShort => "The Sign in the Dark (3D Cinematic Animation)",
         }
     }
 
@@ -442,6 +466,8 @@ impl StudioShowcaseKind {
             Self::DoomcraftFps => "DOOMCRAFT: Deep Dark",
             Self::RiverfrontFishing => "Riverfront Fishing",
             Self::EmeraldValeRpg => "RPG: Emerald Vale",
+            Self::MinecraftDungeons => "Minecraft Dungeons",
+            Self::CaveFallShort => "The Sign in the Dark",
         }
     }
 
@@ -454,6 +480,22 @@ impl StudioShowcaseKind {
             Self::DoomcraftFps => "doom",
             Self::RiverfrontFishing => "fishing",
             Self::EmeraldValeRpg => "rpg",
+            Self::MinecraftDungeons => "dungeons",
+            Self::CaveFallShort => "cave_fall",
+        }
+    }
+
+    pub fn folder_name(self) -> &'static str {
+        match self {
+            Self::AnimationSandbox => "animation_sandbox",
+            Self::NarrativeAdventure => "narrative_adventure",
+            Self::SideScroller2D => "sidescroller_2d",
+            Self::MinecraftSurfer => "minecraft_surfer",
+            Self::DoomcraftFps => "doomcraft_fps",
+            Self::RiverfrontFishing => "riverfront_fishing",
+            Self::EmeraldValeRpg => "emerald_vale_rpg",
+            Self::MinecraftDungeons => "minecraft_dungeons",
+            Self::CaveFallShort => "cave_fall_short",
         }
     }
 }
@@ -863,6 +905,12 @@ pub enum StudioCommand {
         edits: Vec<(IVec3, String)>,
     },
     VoxelEyedrop(IVec3),
+    /// Moves a single live Minecraft block from `from` to `to` (preserves exact BlockState, undoable).
+    MoveBlock {
+        from: IVec3,
+        to: IVec3,
+        fallback_block_id: String,
+    },
     VoxelUndo,
     VoxelRedo,
     /// Captures a live Minecraft bounding box `[min..=max]` into `state.schematics`.
@@ -1019,6 +1067,38 @@ pub enum StudioCommand {
         sound: String,
         volume: f32,
     },
+    /// Plays any sound cue (legal `minecraft:*`, custom file path, `StudioSfx`, or override) with
+    /// pitch and optional 3D world position.
+    PlaySoundPitched {
+        sound: String,
+        volume: f32,
+        pitch: f32,
+        spatial_pos: Option<[f32; 3]>,
+    },
+    /// Auditions any modular [`studio_timeline::AudioSource`] in the Audio Browser or Inspector.
+    PreviewAudioSource {
+        source: studio_timeline::AudioSource,
+        volume: f32,
+        pitch: f32,
+    },
+    /// Stops any active Browser / Inspector audio audition preview.
+    StopAudioPreview,
+    /// Opens a native OS file picker to select a custom `.wav`/`.ogg`/`.mp3`/`.flac` for a clip.
+    BrowseAudioFileForClip {
+        clip_id: Option<u64>,
+        track_id: Option<u64>,
+        start_time: f64,
+    },
+    /// Opens a native OS file picker to override a logical SFX cue key with a custom audio file.
+    BrowseAudioFileForOverride {
+        cue_key: String,
+    },
+    /// Runs the strictly legal offline local Minecraft sound importer into Horizon's local cache.
+    ImportLocalMcSounds {
+        custom_minecraft_dir: Option<String>,
+    },
+    /// Refreshes the live Minecraft sound catalog from Horizon's `SoundRegistry`.
+    RefreshMcSoundCatalog,
     LoadExperience(PathBuf),
 }
 
@@ -1146,6 +1226,11 @@ pub struct StudioState {
     /// Exact world hit position updated every frame by `studio-engine` from `bridge.raycast_world`
     /// (populated even when voxel sculpting is disabled so right-click placement snaps to real blocks).
     pub last_raycast_world_pos: Option<Vec3>,
+    /// Live voxel block under the cursor in Editor Mode (always updated so bare clicks in Select mode
+    /// can select & move individual Minecraft blocks with the 3D gizmo).
+    pub hovered_world_block: Option<VoxelHit>,
+    /// Cached Minecraft BlockState string for the currently selected `Selection::WorldBlock`.
+    pub selected_block_id: Option<String>,
     /// World placement position for the open 3D Viewport right-click context menu.
     pub context_menu_world_pos: Option<Vec3>,
     /// Screen anchor for the open 3D Viewport right-click context menu.
@@ -1181,6 +1266,23 @@ pub struct StudioState {
     /// Active **Emerald Kingdom 2D** orthographic Mario-style Side-Scroller platformer flag + engine.
     pub sidescroller_active: bool,
     pub sidescroller_engine: SideScrollerEngine,
+    /// Active **Minecraft Dungeons — Creeper Woods** isometric ARPG showcase flag + engine.
+    pub dungeons_active: bool,
+    pub dungeons_engine: DungeonsEngine,
+    /// Unity Spark-inspired AI Chat & ACP external agent bridge state.
+    pub acp_chat: crate::acp_chat::AcpChatState,
+    /// Active **The Sign in the Dark** (`cave_fall`) 4-shot cinematic animation state.
+    pub cave_fall_active: bool,
+    pub cave_fall_origin: glam::IVec3,
+    pub cave_fall_break_time: f64,
+    /// Real GPU Entity Preview bridge state (populated by `studio-engine`'s `EntityPreviewPass`).
+    pub entity_preview_texture: Option<egui::TextureId>,
+    pub entity_preview_is_real_gpu: bool,
+    pub entity_preview_request: Option<(String, f32, f32)>,
+    pub entity_thumbnail_textures: BTreeMap<String, egui::TextureId>,
+    pub entity_thumbnail_requests: Vec<String>,
+    pub dungeons_hero_preview_texture: Option<egui::TextureId>,
+    pub dungeons_hero_preview_request: Option<(String, f32, f32)>,
     /// Configurable rigid-body block & articulated 6-limb ragdoll physics world.
     pub physics_world: PhysicsSimWorld,
     /// Visual Twine-style Dialogue Tree, editor state, live runtime, and typewriter animation clock.
@@ -1217,7 +1319,7 @@ pub struct StudioState {
     pub workspace: Workspace,
     /// Optional workspace override (used by CLI `--workspace` / automated screenshots).
     pub forced_workspace: Option<Workspace>,
-    pub workspace_docks: [DockState<StudioTab>; 5],
+    pub workspace_docks: [DockState<StudioTab>; 7],
     pub dock_state: DockState<StudioTab>,
     theme_applied: bool,
 
@@ -1313,6 +1415,15 @@ pub struct StudioState {
     pub graph_axis_filter: Option<usize>,
     pub audio_path_input: String,
     pub cached_waveforms: BTreeMap<String, AudioWaveform>,
+    /// Asynchronous decode state keyed by `AudioSource::cache_key()` (populated by `studio-engine`).
+    pub audio_decode_states: BTreeMap<String, AudioDecodeState>,
+    /// Live Minecraft sound events indexed at runtime from the user's legal prepared resources.
+    pub mc_sound_catalog: Vec<McSoundCatalogEntry>,
+    pub mc_sounds_prepared: bool,
+    pub mc_sound_prepare_busy: bool,
+    pub mc_sound_prepare_status: Option<String>,
+    pub mc_custom_dir_input: String,
+    pub audio_browser: AudioBrowserUiState,
 
     // Legacy linear narrative state (kept working as fallback)
     pub narrative_mode: bool,
@@ -1335,6 +1446,7 @@ pub struct StudioState {
     // Cinematics, Narrative Ink, Modular Studio Overlays & Standalone Config
     pub cinematics: CinematicsState,
     pub ui_config: ExperienceUiConfig,
+    pub ui_studio: UiStudioDocument,
     pub npc_world: NpcWorldState,
     pub story_script_source: String,
     pub story_script_status: String,
@@ -1411,7 +1523,7 @@ impl Default for StudioState {
             EditorCamera::default(),
         );
 
-        let mut state = Self {
+        let state = Self {
             sequence,
             viewports: vec![primary_viewport],
             active_viewport_id: PRIMARY_VIEWPORT_ID,
@@ -1419,6 +1531,8 @@ impl Default for StudioState {
             active_viewport_hovered: false,
             viewport_hover_ray: None,
             last_raycast_world_pos: None,
+            hovered_world_block: None,
+            selected_block_id: None,
             context_menu_world_pos: None,
             context_menu_screen_pos: None,
             first_person_camera: false,
@@ -1449,6 +1563,19 @@ impl Default for StudioState {
             fishing_engine: FishingEngine::new(IVec3::new(0, 64, 0), 4242),
             sidescroller_active: false,
             sidescroller_engine: SideScrollerEngine::new(IVec3::new(0, 64, 0)),
+            dungeons_active: false,
+            dungeons_engine: DungeonsEngine::new(IVec3::new(0, 64, 0)),
+            acp_chat: crate::acp_chat::AcpChatState::default(),
+            cave_fall_active: false,
+            cave_fall_origin: glam::IVec3::new(0, 64, 0),
+            cave_fall_break_time: 6.2,
+            entity_preview_texture: None,
+            entity_preview_is_real_gpu: false,
+            entity_preview_request: None,
+            entity_thumbnail_textures: BTreeMap::new(),
+            entity_thumbnail_requests: Vec::new(),
+            dungeons_hero_preview_texture: None,
+            dungeons_hero_preview_request: None,
             physics_world: PhysicsSimWorld::new(),
             dialogue_tree: DialogueTree::demo_twine_story(),
             dialogue_tree_editor: DialogueTreeEditorState::new(),
@@ -1559,6 +1686,13 @@ impl Default for StudioState {
             graph_axis_filter: None,
             audio_path_input: ".local/demo_beat.wav".to_string(),
             cached_waveforms: BTreeMap::new(),
+            audio_decode_states: BTreeMap::new(),
+            mc_sound_catalog: Vec::new(),
+            mc_sounds_prepared: false,
+            mc_sound_prepare_busy: false,
+            mc_sound_prepare_status: None,
+            mc_custom_dir_input: String::new(),
+            audio_browser: AudioBrowserUiState::default(),
             narrative_mode: false,
             active_dialogue_node: None,
             trigger_armed: true,
@@ -1575,6 +1709,7 @@ impl Default for StudioState {
             pending_commands: Vec::new(),
             cinematics: CinematicsState::default(),
             ui_config: ExperienceUiConfig::default(),
+            ui_studio: UiStudioDocument::default(),
             npc_world: NpcWorldState::default(),
             story_script_source: DEMO_CAVE_STORY.to_string(),
             story_script_status: String::new(),
@@ -1602,7 +1737,9 @@ impl Default for StudioState {
             last_flash_pos: None,
             flash_walk_phase: 0.0,
         };
-        state.sync_extensions_from_sequence();
+        // Keep `StudioState::default()` initialized with its clean default sandbox state
+        // (do NOT call `sync_extensions_from_sequence()` here, since `sync_extensions_from_sequence()`
+        // strictly isolates loaded/switched projects with empty defaults when keys are absent).
         state
     }
 }
@@ -1877,7 +2014,11 @@ impl StudioState {
                         ViewportCameraBinding::EditorPerspective;
                 }
             }
-            Workspace::Animate | Workspace::Logic | Workspace::Game => {
+            Workspace::Animate
+            | Workspace::Logic
+            | Workspace::Ui
+            | Workspace::Game
+            | Workspace::AiChat => {
                 self.voxel.enabled = false;
                 self.first_person_camera = false;
                 if self.runtime_mode == StudioRuntimeMode::Editor
@@ -2156,6 +2297,67 @@ impl StudioState {
                     .unwrap_or("Interaction");
                 format!("Sel: {name}")
             }
+            Selection::WorldBlock(pos) => {
+                let raw = self
+                    .selected_block_id
+                    .as_deref()
+                    .unwrap_or("minecraft:block");
+                let bare = raw.strip_prefix("minecraft:").unwrap_or(raw);
+                format!("Sel: Block {bare} ({}, {}, {})", pos.x, pos.y, pos.z)
+            }
+            Selection::AudioClip(id) => {
+                let name = self
+                    .sequence
+                    .audio_clip_by_id(id)
+                    .map(|c| c.name.as_str())
+                    .unwrap_or("Audio Clip");
+                format!("Sel: Audio '{name}'")
+            }
+            Selection::AudioTrack(id) => {
+                let name = self
+                    .sequence
+                    .audio_track_by_id(id)
+                    .map(|t| t.name.as_str())
+                    .unwrap_or("Audio Track");
+                format!("Sel: Track '{name}'")
+            }
+        }
+    }
+
+    /// Sets `selection` and `selection_set` to a single target cleanly.
+    pub fn set_single_selection(&mut self, sel: Selection) {
+        self.selection = sel;
+        self.selection_set.set_only(sel);
+    }
+
+    /// Resolves the decoded waveform envelope for `clip` from the async decoder cache (preferred)
+    /// or the legacy `cached_waveforms` map.
+    pub fn waveform_for_clip(&self, clip: &studio_timeline::AudioTrackClip) -> Option<&AudioWaveform> {
+        let key = clip.cache_key();
+        if let Some(AudioDecodeState::Ready(wf)) = self.audio_decode_states.get(&key) {
+            return Some(wf);
+        }
+        if !clip.path.is_empty()
+            && let Some(wf) = self.cached_waveforms.get(&clip.path)
+        {
+            return Some(wf);
+        }
+        None
+    }
+
+    /// Opens and focuses the Audio & MC Sound Browser panel (optionally targeting a specific
+    /// clip replacement or SFX override).
+    pub fn open_audio_browser_for(
+        &mut self,
+        tab: AudioBrowserTab,
+        picker: Option<AudioPickerTarget>,
+    ) {
+        self.audio_browser.active_tab = tab;
+        self.audio_browser.picker_target = picker;
+        if let Some(loc) = self.dock_state.find_tab(&StudioTab::AudioBrowser) {
+            let _ = self.dock_state.set_active_tab(loc);
+        } else {
+            self.dock_state.push_to_first_leaf(StudioTab::AudioBrowser);
         }
     }
 
@@ -2793,6 +2995,39 @@ impl StudioState {
                     self.status_message = format!("Duplicated model '{name}' (+1.5 X)");
                 }
             }
+            Selection::WorldBlock(pos) => {
+                let dst = pos + IVec3::Y;
+                let block_id = self
+                    .selected_block_id
+                    .clone()
+                    .filter(|b| !b.is_empty() && b != "minecraft:air")
+                    .unwrap_or_else(|| self.active_block_spec().id.clone());
+                self.pending_commands.push(StudioCommand::BulkVoxelApply {
+                    label: format!("Duplicate Block ({}, {}, {})", dst.x, dst.y, dst.z),
+                    edits: vec![(dst, block_id.clone())],
+                });
+                let next = Selection::WorldBlock(dst);
+                self.selection = next;
+                self.selection_set.set_only(next);
+                self.selected_block_id = Some(block_id);
+                self.status_message = format!("Duplicated block to ({}, {}, {})", dst.x, dst.y, dst.z);
+            }
+            Selection::AudioClip(id) => {
+                if let Some(orig) = self.sequence.audio_clip_by_id(id).cloned() {
+                    let dur = orig.effective_duration(
+                        self.waveform_for_clip(&orig).map(|w| w.duration_secs),
+                    );
+                    self.begin_doc_edit("Duplicate Audio Clip");
+                    let mut copy = orig;
+                    copy.id = 0;
+                    copy.name = format!("{} Copy", copy.name);
+                    copy.start_time = (copy.start_time + dur.min(0.5)).min(self.sequence.duration);
+                    let new_id = self.sequence.add_audio_clip(copy);
+                    self.set_single_selection(Selection::AudioClip(new_id));
+                    self.commit_doc_edit();
+                    self.status_message = format!("Duplicated audio clip -> #{new_id}");
+                }
+            }
             _ => {}
         }
     }
@@ -2863,6 +3098,39 @@ impl StudioState {
                 self.selection = Selection::WorldStage;
                 self.selection_set.set_only(Selection::WorldStage);
                 self.status_message = format!("Despawning live entity #{id}");
+            }
+            Selection::WorldBlock(pos) => {
+                self.pending_commands.push(StudioCommand::BulkVoxelApply {
+                    label: format!("Break Block ({}, {}, {})", pos.x, pos.y, pos.z),
+                    edits: vec![(pos, "minecraft:air".to_string())],
+                });
+                self.selected_block_id = None;
+                self.selection = Selection::WorldStage;
+                self.selection_set.set_only(Selection::WorldStage);
+                self.status_message = format!("Deleted block at ({}, {}, {})", pos.x, pos.y, pos.z);
+            }
+            Selection::AudioClip(id) => {
+                if let Some(pos) = self.sequence.audio_clips.iter().position(|c| c.id == id) {
+                    self.begin_doc_edit("Delete Audio Clip");
+                    let removed = self.sequence.audio_clips.remove(pos);
+                    self.selection = Selection::WorldStage;
+                    self.selection_set.set_only(Selection::WorldStage);
+                    self.commit_doc_edit();
+                    self.status_message = format!("Deleted audio clip '{}'", removed.name);
+                }
+            }
+            Selection::AudioTrack(id) => {
+                if self.sequence.audio_tracks.len() > 1
+                    && let Some(pos) = self.sequence.audio_tracks.iter().position(|t| t.id == id)
+                {
+                    self.begin_doc_edit("Delete Audio Track");
+                    let removed = self.sequence.audio_tracks.remove(pos);
+                    self.sequence.audio_clips.retain(|c| c.track_id != id);
+                    self.selection = Selection::WorldStage;
+                    self.selection_set.set_only(Selection::WorldStage);
+                    self.commit_doc_edit();
+                    self.status_message = format!("Deleted audio track '{}'", removed.name);
+                }
             }
             _ => {}
         }
@@ -3034,6 +3302,17 @@ impl StudioState {
                 .get(actor)
                 .map(|rig| (rig.ik_target_at(bone, t), 5.5))
                 .unwrap_or((self.world_spawn, 12.0)),
+            Selection::WorldBlock(pos) => (pos.as_vec3() + Vec3::splat(0.5), 5.5),
+            Selection::AudioClip(id) => {
+                let p = self
+                    .sequence
+                    .audio_clip_by_id(id)
+                    .and_then(|c| c.spatial_pos)
+                    .map(Vec3::from)
+                    .unwrap_or(self.world_spawn);
+                (p, 7.0)
+            }
+            Selection::AudioTrack(_) => (self.world_spawn, 12.0),
         };
 
         let cam = self.active_camera_mut();
@@ -3803,18 +4082,41 @@ impl StudioState {
             return;
         }
 
-        let mut next = self.sequence.current_time + dt_seconds * self.sequence.time_scale;
+        let prev_t = self.sequence.current_time;
+        let mut next = prev_t + dt_seconds * self.sequence.time_scale;
+        let mut wrapped = false;
         if next < start_t {
             next = start_t;
         } else if next > end_t {
             if self.sequence.looping {
                 next = start_t + ((next - start_t) % span);
+                wrapped = true;
             } else {
                 next = end_t;
                 self.sequence.playing = false;
             }
         }
         self.sequence.current_time = next;
+
+        // Fire SequencerEventKind::PlaySfx cues crossed during regular timeline playback
+        // (CutscenePlayer handles its own events when active).
+        if !self.cutscene.is_active() && (wrapped || (next - prev_t).abs() > 1e-9) {
+            let events: Vec<(String, f32)> = self
+                .sequencer
+                .events_crossed(prev_t, next, wrapped)
+                .into_iter()
+                .filter_map(|ev| match &ev.kind {
+                    studio_timeline::SequencerEventKind::PlaySfx { sound, volume } => {
+                        Some((sound.clone(), *volume))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for (sound, volume) in events {
+                self.pending_commands
+                    .push(StudioCommand::PlaySound { sound, volume });
+            }
+        }
     }
 
     /// Adds a named timeline marker at the current frame and persists it into `sequence.extensions["markers"]`.
@@ -3838,9 +4140,45 @@ impl StudioState {
         self.status_message = format!("Added marker '{name}' at frame {frame}");
     }
 
+    /// Mirrors `ui_studio` global HUD & minimap overrides onto the live Minecraft Dungeons engine.
+    pub fn sync_dungeons_from_ui_studio(&mut self) {
+        let corner = match self.ui_studio.minimap_corner {
+            UiMinimapCorner::BottomLeft => DungeonsMinimapCorner::BottomLeft,
+            UiMinimapCorner::TopRight => DungeonsMinimapCorner::TopRight,
+            UiMinimapCorner::TopLeft => DungeonsMinimapCorner::TopLeft,
+            UiMinimapCorner::BottomRight => DungeonsMinimapCorner::BottomRight,
+            UiMinimapCorner::Hidden => DungeonsMinimapCorner::Hidden,
+        };
+        self.dungeons_engine.minimap_corner = corner;
+        self.dungeons_engine.show_minimap = corner != DungeonsMinimapCorner::Hidden;
+        self.dungeons_engine.minimap_opacity = self.ui_studio.minimap_opacity.clamp(0.25, 1.0);
+        self.dungeons_engine.hud_scale = self.ui_studio.hud_scale.clamp(0.75, 1.35);
+    }
+
+    /// Mirrors live Minecraft Dungeons HUD minimap toggles back into `ui_studio` and `sequence.extensions`.
+    pub fn sync_ui_studio_from_dungeons(&mut self) {
+        let corner = if !self.dungeons_engine.show_minimap {
+            UiMinimapCorner::Hidden
+        } else {
+            match self.dungeons_engine.minimap_corner {
+                DungeonsMinimapCorner::BottomLeft => UiMinimapCorner::BottomLeft,
+                DungeonsMinimapCorner::TopRight => UiMinimapCorner::TopRight,
+                DungeonsMinimapCorner::TopLeft => UiMinimapCorner::TopLeft,
+                DungeonsMinimapCorner::BottomRight => UiMinimapCorner::BottomRight,
+                DungeonsMinimapCorner::Hidden => UiMinimapCorner::Hidden,
+            }
+        };
+        self.ui_studio.minimap_corner = corner;
+        self.ui_studio.sync_minimap_widget_from_overrides();
+        self.sequence.extensions.insert(
+            UI_DESIGNER_EXTENSION_KEY.to_string(),
+            self.ui_studio.to_extension_value(),
+        );
+    }
+
     /// Writes all studio extensions (`pose_library`, `markers`, `world_projects`, `logic_graph`,
-    /// `game_rules`, `behaviors`, `cinematics`, `ui_config`, `npc_world`, `story_script`,
-    /// `collectibles`, `rhai_script`, `studio_engine_overrides`) into `sequence.extensions`.
+    /// `game_rules`, `behaviors`, `cinematics`, `ui_config`, `ui_studio_layout`, `npc_world`,
+    /// `story_script`, `collectibles`, `rhai_script`, `studio_engine_overrides`) into `sequence.extensions`.
     pub fn sync_extensions_to_sequence(&mut self) {
         self.sequence.extensions.insert(
             "pose_library".to_string(),
@@ -3870,6 +4208,10 @@ impl StudioState {
         self.sequence.extensions.insert(
             UI_CONFIG_EXTENSION_KEY.to_string(),
             self.ui_config.to_value(),
+        );
+        self.sequence.extensions.insert(
+            UI_DESIGNER_EXTENSION_KEY.to_string(),
+            self.ui_studio.to_extension_value(),
         );
         self.sequence.extensions.insert(
             NPC_WORLD_EXTENSION_KEY.to_string(),
@@ -3911,6 +4253,11 @@ impl StudioState {
         }
         self.engine_overrides
             .save_to_extensions(&mut self.sequence.extensions);
+        if self.dungeons_active || self.sequence.extensions.contains_key(DUNGEONS_EXTENSION_KEY) {
+            self.dungeons_engine
+                .config
+                .save_to_extensions(&mut self.sequence.extensions);
+        }
         self.rpg_project
             .write_extensions(&mut self.sequence.extensions);
         self.scene_registry
@@ -3965,7 +4312,7 @@ impl StudioState {
         {
             self.logic_graph = graph;
         } else {
-            self.logic_graph = demo_graph();
+            self.logic_graph = NodeGraph::new();
         }
         self.logic_diagnostics = self.logic_graph.validate();
         self.logic_runtime.reload_graph(&self.logic_graph);
@@ -3989,7 +4336,7 @@ impl StudioState {
         {
             self.behaviors = beh;
         } else {
-            self.behaviors = BehaviorRegistry::default_behaviors();
+            self.behaviors = BehaviorRegistry::default();
         }
 
         if let Some(val) = self.sequence.extensions.get("cinematics") {
@@ -4009,6 +4356,13 @@ impl StudioState {
             self.ui_config = ExperienceUiConfig::default();
         }
 
+        if let Some(val) = self.sequence.extensions.get(UI_DESIGNER_EXTENSION_KEY) {
+            self.ui_studio = UiStudioDocument::from_extension_value(val);
+        } else {
+            self.ui_studio = UiStudioDocument::default();
+        }
+        self.sync_dungeons_from_ui_studio();
+
         if let Some(val) = self.sequence.extensions.get(NPC_WORLD_EXTENSION_KEY)
             && let Ok(npcs) = NpcWorldState::from_value(val)
         {
@@ -4022,7 +4376,7 @@ impl StudioState {
         {
             self.dialogue_tree = tree;
         } else {
-            self.dialogue_tree = DialogueTree::demo_twine_story();
+            self.dialogue_tree = DialogueTree::default();
         }
         self.dialogue_tree_editor.request_frame_all();
         self.dialogue_tree_runtime.stop();
@@ -4031,6 +4385,8 @@ impl StudioState {
             && let Ok(cfg) = serde_json::from_value::<PhysicsConfig>(val.clone())
         {
             self.physics_world.config = cfg;
+        } else {
+            self.physics_world.config = PhysicsConfig::default();
         }
 
         self.engine_overrides = EngineOverrides::load_from_extensions(&self.sequence.extensions);
@@ -4038,6 +4394,15 @@ impl StudioState {
             && let Ok(cfg) = serde_json::from_value::<SideScrollerConfig>(sc_val.clone())
         {
             self.sidescroller_engine.config = cfg;
+        } else {
+            self.sidescroller_engine.config = SideScrollerConfig::default();
+        }
+        if let Some(dg_val) = self.sequence.extensions.get(DUNGEONS_EXTENSION_KEY)
+            && let Ok(cfg) = DungeonsConfig::from_value(dg_val)
+        {
+            self.dungeons_engine.config = cfg;
+        } else {
+            self.dungeons_engine.config = DungeonsConfig::default();
         }
         if !self
             .sequence
@@ -4053,6 +4418,7 @@ impl StudioState {
                 PlayerControllerMode::OverTheShoulderFishing => {
                     CameraOverrideMode::OverTheShoulderFishing
                 }
+                PlayerControllerMode::IsometricArpg => CameraOverrideMode::IsometricArpg,
                 PlayerControllerMode::LockedCinematic => CameraOverrideMode::DirectorCinematic,
             };
         }
@@ -4065,7 +4431,7 @@ impl StudioState {
         {
             self.story_script_source = src.to_string();
         } else {
-            self.story_script_source = DEMO_CAVE_STORY.to_string();
+            self.story_script_source.clear();
         }
 
         if let Some(val) = self.sequence.extensions.get("collectibles")
@@ -4116,13 +4482,25 @@ impl StudioState {
         {
             self.scripts.source = rhai.to_string();
             let _ = self.scripts.compile();
+        } else {
+            self.scripts.source = format!(
+                "// {} — Rhai Script\nfn on_start() {{\n}}\n",
+                self.sequence.name
+            );
+            let _ = self.scripts.compile();
         }
 
         self.rpg_project = RpgProject::from_extensions(&self.sequence.extensions);
         self.scene_registry = SceneRegistry::from_extensions(&self.sequence.extensions);
-        if self.current_scene.is_empty() && !self.scene_registry.start_scene.is_empty() {
-            self.current_scene = self.scene_registry.start_scene.clone();
-        }
+        // Always reset transient session state on project switch so zero state leaks between worlds.
+        self.rpg_session = None;
+        self.rpg_inventory_open = false;
+        self.rpg_active_shop = None;
+        self.active_logic_dialogue = None;
+        self.active_dialogue_node = None;
+        self.speech_bubble = None;
+        self.title_card = None;
+        self.current_scene = self.scene_registry.start_scene.clone();
         self.sequencer = SequencerDoc::from_extensions(&self.sequence.extensions);
 
         let total = self.sequence.total_frames().max(1);
@@ -4357,6 +4735,22 @@ impl StudioState {
                     self.sequence.playing = true;
                     self.sequence.current_time = 0.0;
                     self.push_event_log(format!("[trigger/anim] Playing '{sequence_name}'"));
+                }
+                TriggerAction::PlaySound {
+                    sound,
+                    volume,
+                    pitch,
+                    spatial_pos,
+                } => {
+                    self.push_event_log(format!(
+                        "[trigger/sound] '{sound}' (vol {volume:.2}, pitch {pitch:.2})"
+                    ));
+                    self.pending_commands.push(StudioCommand::PlaySoundPitched {
+                        sound: sound.clone(),
+                        volume: *volume,
+                        pitch: *pitch,
+                        spatial_pos: *spatial_pos,
+                    });
                 }
             }
         }
@@ -4837,9 +5231,15 @@ impl StudioState {
                 } else if consume_exact(i, true, false, false, Key::Num3) {
                     switch_ws_global = Some(Workspace::Logic);
                 } else if consume_exact(i, true, false, false, Key::Num4) {
-                    switch_ws_global = Some(Workspace::Game);
+                    switch_ws_global = Some(Workspace::Ui);
                 } else if consume_exact(i, true, false, false, Key::Num5) {
+                    switch_ws_global = Some(Workspace::Game);
+                } else if consume_exact(i, true, false, false, Key::Num6) {
                     switch_ws_global = Some(Workspace::Playtest);
+                } else if consume_exact(i, true, false, false, Key::Num0)
+                    || consume_exact(i, true, false, false, Key::Num7)
+                {
+                    switch_ws_global = Some(Workspace::AiChat);
                 } else if modal_open && consume_exact(i, false, false, false, Key::Escape) {
                     close_modal = true;
                 }
@@ -5065,6 +5465,9 @@ impl StudioState {
                     Key::Num3,
                     Key::Num4,
                     Key::Num5,
+                    Key::Num6,
+                    Key::Num0,
+                    Key::Num7,
                     Key::A,
                     Key::C,
                     Key::V,
@@ -5501,6 +5904,52 @@ impl StudioState {
         self.handle_shortcuts(ui.ctx());
         self.tick_narrative();
 
+        // OS Drag-and-Drop audio files (.wav, .ogg, .mp3, .flac) straight onto the Timeline.
+        let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| {
+                    p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|ext| {
+                            matches!(
+                                ext.to_ascii_lowercase().as_str(),
+                                "wav" | "ogg" | "mp3" | "flac"
+                            )
+                        })
+                })
+                .collect()
+        });
+        if !dropped.is_empty() {
+            self.sequence.ensure_audio_tracks_and_ids();
+            let track_id = self.sequence.audio_tracks.first().map_or(1, |t| t.id);
+            let start_t = self.sequence.current_time.max(0.0);
+            self.begin_doc_edit("Drop Audio File(s) onto Timeline");
+            let mut last_id = None;
+            for (idx, path) in dropped.iter().enumerate() {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Audio Clip")
+                    .to_owned();
+                let clip = studio_timeline::AudioTrackClip::new_custom(
+                    0,
+                    track_id,
+                    name,
+                    path.display().to_string(),
+                    start_t + idx as f64 * 0.25,
+                );
+                last_id = Some(self.sequence.add_audio_clip(clip));
+            }
+            if let Some(id) = last_id {
+                self.set_single_selection(Selection::AudioClip(id));
+            }
+            self.commit_doc_edit();
+            self.status_message = format!("Dropped {} audio file(s) @ {start_t:.2}s", dropped.len());
+        }
+
         if self.standalone_mode {
             let primary_tex = viewport_textures.get(&PRIMARY_VIEWPORT_ID).copied();
             egui::CentralPanel::default()
@@ -5795,9 +6244,19 @@ impl TabViewer for StudioTabViewer<'_> {
             StudioTab::CinematicsFx => "Lighting & FX".into(),
             StudioTab::StoryScript => "Story (Ink)".into(),
             StudioTab::DialogueTree => "Dialogue Tree".into(),
-            StudioTab::UiMenuEditor => "UI & Menu".into(),
+            StudioTab::UiMenuEditor => {
+                if self.state.workspace == Workspace::Ui {
+                    "UI Hierarchy".into()
+                } else {
+                    "UI & Menu".into()
+                }
+            }
+            StudioTab::UiCanvas => "UI Canvas".into(),
+            StudioTab::UiInspector => "UI Inspector".into(),
             StudioTab::GameData => "Game Data".into(),
             StudioTab::Regions => "Regions & Portals".into(),
+            StudioTab::AiChat => "AI Chat".into(),
+            StudioTab::AudioBrowser => "Audio & MC Sounds".into(),
         }
     }
 
@@ -5827,13 +6286,20 @@ impl TabViewer for StudioTabViewer<'_> {
             | StudioTab::StoryScript
             | StudioTab::DialogueTree
             | StudioTab::UiMenuEditor
+            | StudioTab::UiCanvas
+            | StudioTab::UiInspector
             | StudioTab::GameData
-            | StudioTab::Regions => [false, false],
+            | StudioTab::Regions
+            | StudioTab::AiChat
+            | StudioTab::AudioBrowser => [false, false],
         }
     }
 
     fn tab_style_override(&self, tab: &Self::Tab, global_style: &TabStyle) -> Option<TabStyle> {
-        if matches!(tab, StudioTab::Viewport(_) | StudioTab::NodeGraph) {
+        if matches!(
+            tab,
+            StudioTab::Viewport(_) | StudioTab::NodeGraph | StudioTab::AiChat
+        ) {
             let mut s = global_style.clone();
             s.tab_body.inner_margin = Margin::ZERO;
             Some(s)
@@ -5905,8 +6371,12 @@ impl TabViewer for StudioTabViewer<'_> {
             StudioTab::StoryScript => placeholders::draw_story_script(self.state, ui),
             StudioTab::DialogueTree => placeholders::draw_dialogue_tree(self.state, ui),
             StudioTab::UiMenuEditor => placeholders::draw_ui_menu_editor(self.state, ui),
+            StudioTab::UiCanvas => placeholders::draw_ui_canvas(self.state, ui),
+            StudioTab::UiInspector => placeholders::draw_ui_inspector(self.state, ui),
             StudioTab::GameData => placeholders::draw_game_data(self.state, ui),
             StudioTab::Regions => placeholders::draw_regions(self.state, ui),
+            StudioTab::AiChat => placeholders::draw_ai_chat(ui, self.state),
+            StudioTab::AudioBrowser => audio_browser::draw_audio_browser(self.state, ui),
         }
     }
 }
@@ -6751,25 +7221,54 @@ mod tests {
                 Workspace::Build,
                 Workspace::Animate,
                 Workspace::Logic,
+                Workspace::Ui,
                 Workspace::Game,
                 Workspace::Playtest,
+                Workspace::AiChat,
             ]
         );
         for (expected_idx, ws) in Workspace::ALL.into_iter().enumerate() {
             assert_eq!(ws.index(), expected_idx);
-            assert_eq!(ws.shortcut_hint(), format!("Ctrl+{}", expected_idx + 1));
+            if ws == Workspace::AiChat {
+                assert_eq!(ws.shortcut_hint(), "Ctrl+0");
+            } else {
+                assert_eq!(ws.shortcut_hint(), format!("Ctrl+{}", expected_idx + 1));
+            }
         }
-        assert_eq!(Workspace::Game.shortcut_hint(), "Ctrl+4");
-        assert_eq!(Workspace::Playtest.shortcut_hint(), "Ctrl+5");
+        assert_eq!(Workspace::Ui.shortcut_hint(), "Ctrl+4");
+        assert_eq!(Workspace::Game.shortcut_hint(), "Ctrl+5");
+        assert_eq!(Workspace::Playtest.shortcut_hint(), "Ctrl+6");
+        assert_eq!(Workspace::AiChat.shortcut_hint(), "Ctrl+0");
+        assert_eq!(Workspace::from_cli("ui"), Some(Workspace::Ui));
+        assert_eq!(Workspace::from_cli("uidesigner"), Some(Workspace::Ui));
+        assert_eq!(Workspace::from_cli("hud"), Some(Workspace::Ui));
+        assert_eq!(Workspace::from_cli("chat"), Some(Workspace::AiChat));
+        assert_eq!(Workspace::from_cli("ai"), Some(Workspace::AiChat));
+        assert_eq!(Workspace::from_cli("acp"), Some(Workspace::AiChat));
+        assert_eq!(Workspace::from_cli("spark"), Some(Workspace::AiChat));
 
         let docks = workspace::default_workspace_docks();
         assert!(docks[Workspace::Build.index()].find_tab(&StudioTab::BlockPalette).is_some());
         assert!(docks[Workspace::Build.index()].find_tab(&StudioTab::SceneManager).is_some());
+        assert!(docks[Workspace::Ui.index()].find_tab(&StudioTab::UiMenuEditor).is_some());
+        assert!(docks[Workspace::Ui.index()].find_tab(&StudioTab::UiCanvas).is_some());
+        assert!(docks[Workspace::Ui.index()].find_tab(&StudioTab::UiInspector).is_some());
+        assert!(
+            docks[Workspace::Ui.index()]
+                .find_tab(&StudioTab::Viewport(PRIMARY_VIEWPORT_ID))
+                .is_some()
+        );
         assert!(docks[Workspace::Game.index()].find_tab(&StudioTab::GameData).is_some());
         assert!(docks[Workspace::Playtest.index()].find_tab(&StudioTab::LiveVariables).is_some());
+        assert!(docks[Workspace::AiChat.index()].find_tab(&StudioTab::AiChat).is_some());
+        assert!(
+            docks[Workspace::AiChat.index()]
+                .find_tab(&StudioTab::Viewport(PRIMARY_VIEWPORT_ID))
+                .is_some()
+        );
 
-        // Verify handle_shortcuts routes Ctrl+4 -> Game, Ctrl+5 -> Playtest, Ctrl+K/O/S, modal Esc,
-        // and ignores global editor shortcuts in Play Mode.
+        // Verify handle_shortcuts routes Ctrl+4 -> Ui, Ctrl+5 -> Game, Ctrl+6 -> Playtest,
+        // Ctrl+0 -> AiChat, Ctrl+K/O/S, modal Esc, and ignores global editor shortcuts in Play Mode.
         let ctx = egui::Context::default();
         let mut state = StudioState::default();
         let run_key = |state: &mut StudioState, modifiers: egui::Modifiers, key: Key| {
@@ -6793,10 +7292,16 @@ mod tests {
             out.textures_delta.clear();
         };
 
+        run_key(&mut state, egui::Modifiers::CTRL, Key::Num0);
+        assert_eq!(state.workspace, Workspace::AiChat);
+
         run_key(&mut state, egui::Modifiers::CTRL, Key::Num4);
-        assert_eq!(state.workspace, Workspace::Game);
+        assert_eq!(state.workspace, Workspace::Ui);
 
         run_key(&mut state, egui::Modifiers::CTRL, Key::Num5);
+        assert_eq!(state.workspace, Workspace::Game);
+
+        run_key(&mut state, egui::Modifiers::CTRL, Key::Num6);
         assert_eq!(state.workspace, Workspace::Playtest);
 
         run_key(&mut state, egui::Modifiers::CTRL, Key::K);
@@ -7184,5 +7689,72 @@ mod tests {
             state.logic_graph.nodes.len() > before_nodes,
             "open_or_wire_interaction_in_logic_graph should wire new nodes when absent"
         );
+    }
+
+    #[test]
+    fn project_isolation_sync_extensions_never_leaks_previous_project_state() {
+        let mut state = StudioState::default();
+        // Seed populated project A state (demo graph, Twine story, behaviors, Ink, Rhai, physics, transient UI)
+        assert!(!state.logic_graph.nodes.is_empty());
+        assert!(!state.dialogue_tree.passages.is_empty());
+        assert!(!state.behaviors.behaviors.is_empty());
+        assert!(!state.story_script_source.is_empty());
+        state.scripts.source = "// Eldergrove secret script\nfn on_start() {}".to_string();
+        state.ui_studio = UiStudioDocument::dungeons_preset();
+        state.ui_studio.minimap_corner = UiMinimapCorner::TopRight;
+        state.ui_studio.minimap_opacity = 0.55;
+        state.ui_studio.hud_scale = 1.2;
+        state.sync_dungeons_from_ui_studio();
+        assert_eq!(
+            state.dungeons_engine.minimap_corner,
+            DungeonsMinimapCorner::TopRight
+        );
+        assert!((state.dungeons_engine.minimap_opacity - 0.55).abs() < 1e-4);
+        assert!((state.dungeons_engine.hud_scale - 1.2).abs() < 1e-4);
+        state.physics_world.config.gravity = -42.0;
+        state.rpg_inventory_open = true;
+        state.rpg_active_shop = Some("eldergrove_shop".into());
+        state.active_dialogue_node = Some(2);
+        state.speech_bubble = Some(SpeechBubbleState::new(
+            "Elder",
+            "Welcome",
+            Vec3::ZERO,
+            3.0,
+        ));
+        state.title_card = Some(TitleCardState::show("Old", "Project", 2.0));
+        state.current_scene = "crypt_interior".to_string();
+
+        // Switch to a clean new project B with NO extension keys
+        let mut fresh = Sequence::demo();
+        fresh.name = "Blank Sky Island".to_string();
+        fresh.extensions.clear();
+        state.sequence = fresh;
+        state.sync_extensions_from_sequence();
+
+        assert!(state.logic_graph.nodes.is_empty(), "logic_graph must not leak demo_graph()");
+        assert!(state.dialogue_tree.passages.is_empty(), "dialogue_tree must not leak demo_twine_story()");
+        assert!(state.behaviors.behaviors.is_empty(), "behaviors must not leak default_behaviors()");
+        assert!(state.story_script_source.is_empty(), "story_script_source must not leak DEMO_CAVE_STORY");
+        assert!(
+            state.scripts.source.contains("Blank Sky Island")
+                && !state.scripts.source.contains("Eldergrove"),
+            "rhai script must reset cleanly: {}",
+            state.scripts.source
+        );
+        assert_eq!(state.physics_world.config, PhysicsConfig::default());
+        assert_eq!(state.ui_studio, UiStudioDocument::default());
+        assert_eq!(
+            state.dungeons_engine.minimap_corner,
+            DungeonsMinimapCorner::BottomLeft
+        );
+        assert!(state.dungeons_engine.show_minimap);
+        assert!(state.rpg_session.is_none());
+        assert!(!state.rpg_inventory_open);
+        assert!(state.rpg_active_shop.is_none());
+        assert!(state.active_logic_dialogue.is_none());
+        assert!(state.active_dialogue_node.is_none());
+        assert!(state.speech_bubble.is_none());
+        assert!(state.title_card.is_none());
+        assert_eq!(state.current_scene, state.scene_registry.start_scene);
     }
 }

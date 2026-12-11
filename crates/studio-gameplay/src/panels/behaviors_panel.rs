@@ -325,6 +325,15 @@ pub fn behaviors_panel(
                             quick_edited = true;
                             ui.close();
                         }
+                        if ui.button("Play Sound (MC / Custom / Override)").clicked() {
+                            def.actions.push(BehaviorAction::PlaySound {
+                                sound: "minecraft:entity.experience_orb.pickup".to_string(),
+                                volume: 1.0,
+                                pitch: 1.0,
+                            });
+                            quick_edited = true;
+                            ui.close();
+                        }
                         if ui.button("Run MC Command").clicked() {
                             def.actions.push(BehaviorAction::RunMcCommand {
                                 command: "/time set day".to_string(),

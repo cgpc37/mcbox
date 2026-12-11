@@ -95,11 +95,12 @@ pub enum CameraOverrideMode {
     LaneRunner3D,
     FirstPersonDoom,
     OverTheShoulderFishing,
+    IsometricArpg,
     DirectorCinematic,
 }
 
 impl CameraOverrideMode {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::VanillaPlayer,
         Self::ThirdPersonLocked,
         Self::TopDownRpg,
@@ -107,6 +108,7 @@ impl CameraOverrideMode {
         Self::LaneRunner3D,
         Self::FirstPersonDoom,
         Self::OverTheShoulderFishing,
+        Self::IsometricArpg,
         Self::DirectorCinematic,
     ];
 
@@ -119,6 +121,7 @@ impl CameraOverrideMode {
             Self::LaneRunner3D => "Lane Runner 3D",
             Self::FirstPersonDoom => "Classic DOOM FPS",
             Self::OverTheShoulderFishing => "Over-Shoulder Fishing",
+            Self::IsometricArpg => "Isometric ARPG (Dungeons)",
             Self::DirectorCinematic => "Director Cinematic",
         }
     }
@@ -135,6 +138,9 @@ impl CameraOverrideMode {
             }
             Self::OverTheShoulderFishing => {
                 "Cozy third-person over-the-shoulder fishing camera overlooking the river."
+            }
+            Self::IsometricArpg => {
+                "Minecraft Dungeons 3/4 isometric ARPG camera with configurable yaw, pitch, distance, FOV, and lookahead."
             }
             Self::DirectorCinematic => "Studio timeline-keyframed Director camera.",
         }
@@ -323,6 +329,26 @@ fn default_sidescroller_lookahead() -> f32 {
     2.2
 }
 
+fn default_iso_yaw_deg() -> f32 {
+    -135.0
+}
+
+fn default_iso_pitch_deg() -> f32 {
+    40.0
+}
+
+fn default_iso_distance() -> f32 {
+    15.5
+}
+
+fn default_iso_fov_deg() -> f32 {
+    36.0
+}
+
+fn default_iso_lookahead() -> f32 {
+    1.6
+}
+
 /// Complete Horizon-native Studio override configuration.
 ///
 /// Defaults cleanly to pure 1:1 Minecraft 26.3 behavior (`EngineOverrides::vanilla_1to1`).
@@ -371,6 +397,21 @@ pub struct EngineOverrides {
     /// Horizontal camera lookahead in facing direction for `SideScroller2D` (`0.0..=6.0`).
     #[serde(default = "default_sidescroller_lookahead")]
     pub sidescroller_lookahead: f32,
+    /// Horizontal azimuth yaw in degrees for `IsometricArpg` (default `-135.0`).
+    #[serde(default = "default_iso_yaw_deg")]
+    pub iso_yaw_deg: f32,
+    /// Downward pitch angle in degrees for `IsometricArpg` (default `40.0`).
+    #[serde(default = "default_iso_pitch_deg")]
+    pub iso_pitch_deg: f32,
+    /// Camera standoff distance in blocks for `IsometricArpg` (default `15.5`).
+    #[serde(default = "default_iso_distance")]
+    pub iso_distance: f32,
+    /// Vertical field of view in degrees for `IsometricArpg` (default `36.0`).
+    #[serde(default = "default_iso_fov_deg")]
+    pub iso_fov_deg: f32,
+    /// Cursor/movement lookahead distance in blocks for `IsometricArpg` (default `1.6`).
+    #[serde(default = "default_iso_lookahead")]
+    pub iso_lookahead: f32,
     pub cinematics_fx: bool,
     pub logic_and_scripts: bool,
 }
@@ -395,6 +436,11 @@ impl Default for EngineOverrides {
             sidescroller_ortho_half_height: default_sidescroller_ortho_half_height(),
             sidescroller_camera_distance: default_sidescroller_camera_distance(),
             sidescroller_lookahead: default_sidescroller_lookahead(),
+            iso_yaw_deg: default_iso_yaw_deg(),
+            iso_pitch_deg: default_iso_pitch_deg(),
+            iso_distance: default_iso_distance(),
+            iso_fov_deg: default_iso_fov_deg(),
+            iso_lookahead: default_iso_lookahead(),
             cinematics_fx: false,
             logic_and_scripts: false,
         }
@@ -846,6 +892,70 @@ pub fn engine_overrides_panel(ui: &mut Ui, overrides: &mut EngineOverrides) -> b
 
     ui.add_space(4.0);
 
+    // Isometric ARPG Camera (Dungeons) — auto-open when IsometricArpg is selected
+    let is_iso_arpg = overrides.camera_mode == CameraOverrideMode::IsometricArpg;
+    let iso_badge = if is_iso_arpg {
+        Some(("ARPG", PillTone::Info))
+    } else {
+        None
+    };
+    collapsible_section(
+        ui,
+        "overrides_isometric_arpg_cam",
+        "Isometric ARPG Camera (Dungeons)",
+        iso_badge,
+        is_iso_arpg,
+        |ui| {
+            changed |= property_slider(
+                ui,
+                "Iso Yaw",
+                &mut overrides.iso_yaw_deg,
+                -180.0..=180.0,
+                "°",
+                Some("Isometric horizontal camera angle in degrees (default -135°)"),
+            )
+            .changed();
+            changed |= property_slider(
+                ui,
+                "Iso Pitch",
+                &mut overrides.iso_pitch_deg,
+                20.0..=68.0,
+                "°",
+                Some("Isometric downward tilt angle in degrees (default 40°)"),
+            )
+            .changed();
+            changed |= property_slider(
+                ui,
+                "Iso Distance",
+                &mut overrides.iso_distance,
+                8.0..=30.0,
+                " blk",
+                Some("Camera distance from the hero in world blocks (default 15.5)"),
+            )
+            .changed();
+            changed |= property_slider(
+                ui,
+                "Iso FOV",
+                &mut overrides.iso_fov_deg,
+                24.0..=60.0,
+                "°",
+                Some("Telephoto isometric vertical field of view (default 36°)"),
+            )
+            .changed();
+            changed |= property_slider(
+                ui,
+                "Lookahead",
+                &mut overrides.iso_lookahead,
+                0.0..=4.5,
+                " blk",
+                Some("Cursor/movement camera lead in world blocks (default 1.6)"),
+            )
+            .changed();
+        },
+    );
+
+    ui.add_space(4.0);
+
     // Vanilla HUD Layers (all 15 Horizon gui_layer_pre hooks)
     let hidden_count = overrides.hidden_vanilla_layers.len();
     let layers_badge = if hidden_count == 0 {
@@ -1042,6 +1152,15 @@ mod narrow_dock_tests {
         assert!(
             ov_right <= DOCK_W + TOLERANCE,
             "engine_overrides_panel overflowed 280px dock: right={ov_right}"
+        );
+
+        ov.camera_mode = CameraOverrideMode::IsometricArpg;
+        let iso_right = run_in_narrow_dock(DOCK_W, |ui| {
+            let _ = engine_overrides_panel(ui, &mut ov);
+        });
+        assert!(
+            iso_right <= DOCK_W + TOLERANCE,
+            "engine_overrides_panel(IsometricArpg) overflowed 280px dock: right={iso_right}"
         );
 
         // 2. Side-Scroller config panel

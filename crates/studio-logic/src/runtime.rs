@@ -184,6 +184,7 @@ pub enum LogicEffect {
     PlaySound {
         sound: String,
         volume: f32,
+        pitch: f32,
     },
     RunMcCommand {
         command: String,
@@ -1216,10 +1217,20 @@ impl GraphRuntime {
                 self.follow_exec_from(node_id, 0, has_item, effects, steps);
             }
 
-            NodeKind::PlaySound { sound, volume } => {
+            NodeKind::PlaySound {
+                sound,
+                volume,
+                pitch,
+            } => {
+                let resolved_sound = self
+                    .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
+                    .map(|v| v.as_text())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(sound);
                 effects.push(LogicEffect::PlaySound {
-                    sound,
+                    sound: resolved_sound,
                     volume: volume.clamp(0.0, 2.0),
+                    pitch: pitch.clamp(0.25, 2.5),
                 });
                 self.follow_exec_from(node_id, 0, has_item, effects, steps);
             }

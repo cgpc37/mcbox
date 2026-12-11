@@ -6,11 +6,15 @@
 
 #![forbid(unsafe_code)]
 
+mod acp_bridge;
+mod audio_decoder;
 mod audio_engine;
 mod block_catalog_bridge;
+mod entity_preview_pass;
 mod ffmpeg_export;
 mod hooks;
 mod host;
+mod mc_sound_prepare;
 mod overlay_geometry;
 mod postfx_pass;
 mod standalone_export;
@@ -35,6 +39,9 @@ fn main() {
 
     // Ensure double-clicking `target/fast/studio-engine.exe` in Explorer finds `.local/prepared-26.3`
     ensure_project_root_cwd();
+
+    // Fast-path headless ACP/MCP CLI modes (never opens a GPU window or loads Mojang assets)
+    maybe_run_headless_acp_cli();
 
     let (studio_cfg, horizon_args, resources_dir) = match parse_cli_arguments() {
         Ok(parsed) => parsed,
@@ -131,6 +138,105 @@ fn is_project_root(dir: &Path) -> bool {
     dir.join(".local").join("prepared-26.3").is_dir() || dir.join("Cargo.toml").is_file()
 }
 
+/// Fast-path headless CLI dispatcher for `--mcp-bridge` (standard MCP stdio bridge) and
+/// `--acp-call <METHOD> [JSON_PARAMS]` (one-shot JSON-RPC call against a live Studio window).
+fn maybe_run_headless_acp_cli() {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if !raw
+        .iter()
+        .any(|a| a == "--mcp-bridge" || a == "--acp-call" || a == "--import-mc-sounds")
+    {
+        return;
+    }
+
+    let mut mcp_bridge = false;
+    let mut acp_call: Option<(String, String)> = None;
+    let mut explicit_port: Option<u16> = None;
+
+    let mut i = 0usize;
+    while i < raw.len() {
+        match raw[i].as_str() {
+            "--import-mc-sounds" => {
+                let resources = PathBuf::from(".local").join("prepared-26.3");
+                let custom = raw
+                    .get(i + 1)
+                    .filter(|s| !s.starts_with("--"))
+                    .map(PathBuf::from);
+                match mc_sound_prepare::import_local_mc_sounds(
+                    &resources,
+                    custom.as_deref(),
+                    |_copied, _skipped, _total, _detail| {},
+                ) {
+                    Ok((_, summary)) => {
+                        println!("[MC Rust Studio] {summary}");
+                        std::process::exit(0);
+                    }
+                    Err(err) => {
+                        eprintln!("[MC Rust Studio] ERROR: {err}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            "--mcp-bridge" => {
+                mcp_bridge = true;
+            }
+            "--acp-port" => {
+                let Some(val) = raw.get(i + 1) else {
+                    eprintln!("[MC Rust Studio] ERROR: Missing value for --acp-port");
+                    std::process::exit(1);
+                };
+                match val.parse::<u16>() {
+                    Ok(p) => explicit_port = Some(p),
+                    Err(_) => {
+                        eprintln!("[MC Rust Studio] ERROR: Invalid --acp-port value `{val}`");
+                        std::process::exit(1);
+                    }
+                }
+                i += 1;
+            }
+            "--acp-call" => {
+                let Some(method) = raw.get(i + 1) else {
+                    eprintln!("[MC Rust Studio] ERROR: Missing <METHOD> for --acp-call");
+                    std::process::exit(1);
+                };
+                let params_json = if let Some(next_arg) = raw.get(i + 2)
+                    && !next_arg.starts_with("--")
+                {
+                    i += 2;
+                    next_arg.clone()
+                } else {
+                    i += 1;
+                    "{}".to_owned()
+                };
+                acp_call = Some((method.clone(), params_json));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    if mcp_bridge {
+        if let Err(err) = acp_bridge::run_mcp_stdio_bridge(explicit_port) {
+            eprintln!("[MC Rust Studio] MCP bridge error: {err}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
+
+    if let Some((method, params_json)) = acp_call {
+        match acp_bridge::run_acp_cli_call(explicit_port, &method, &params_json) {
+            Ok(json_out) => {
+                println!("{json_out}");
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("[MC Rust Studio] ACP RPC error: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
 fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf), String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let mut cfg = StudioLaunchConfig::default();
@@ -216,9 +322,15 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
                     }
                     "sidescroller" | "mario" | "platformer" | "2d" | "emerald_kingdom"
                     | "sidescroller_2d" => StudioShowcaseKind::SideScroller2D,
+                    "dungeons" | "minecraft_dungeons" | "arpg" | "diablo" | "creeper_woods" => {
+                        StudioShowcaseKind::MinecraftDungeons
+                    }
+                    "cave_fall" | "sign_in_the_dark" | "cave" | "short" => {
+                        StudioShowcaseKind::CaveFallShort
+                    }
                     other => {
                         return Err(format!(
-                            "Unknown --showcase `{other}` (expected sandbox|narrative|sidescroller|surfer|doom|fishing|rpg)"
+                            "Unknown --showcase `{other}` (expected sandbox|narrative|sidescroller|surfer|doom|fishing|rpg|dungeons|cave_fall)"
                         ));
                     }
                 });
@@ -292,6 +404,25 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
                     .parse::<u32>()
                     .map_err(|_| format!("Invalid --sidescroller-autoplay value `{val}`"))?;
             }
+            "--dungeons-autoplay" => {
+                let val = next_val(&mut i, "--dungeons-autoplay")?;
+                cfg.dungeons_autoplay_frames = val
+                    .parse::<u32>()
+                    .map_err(|_| format!("Invalid --dungeons-autoplay value `{val}`"))?;
+            }
+            "--dungeons-inventory" => {
+                cfg.dungeons_open_inventory_on_settle = true;
+            }
+            "--dungeons-hero-select" => {
+                cfg.dungeons_open_hero_select_on_settle = true;
+            }
+            "--dungeons-hero" => {
+                let val = next_val(&mut i, "--dungeons-hero")?;
+                cfg.dungeons_hero_skin = Some(val);
+            }
+            "--dungeons-chest-demo" => {
+                cfg.dungeons_chest_demo = true;
+            }
             "--postfx" => {
                 let val = next_val(&mut i, "--postfx")?;
                 let preset = PostFxPreset::from_name(&val).ok_or_else(|| {
@@ -304,20 +435,40 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
             "--shader-pack" => {
                 cfg.shader_pack = Some(PathBuf::from(next_val(&mut i, "--shader-pack")?));
             }
+            "--acp-port" => {
+                let val = next_val(&mut i, "--acp-port")?;
+                cfg.acp_port = val
+                    .parse::<u16>()
+                    .map_err(|_| format!("Invalid --acp-port value `{val}`"))?;
+            }
+            "--seek-time" => {
+                let val = next_val(&mut i, "--seek-time")?;
+                let t = val
+                    .parse::<f64>()
+                    .map_err(|_| format!("Invalid --seek-time value `{val}`"))?;
+                if !t.is_finite() || t < 0.0 {
+                    return Err(format!(
+                        "Invalid --seek-time value `{val}` (expected finite seconds >= 0)"
+                    ));
+                }
+                cfg.seek_time_s = Some(t);
+            }
             "--workspace" => {
                 let val = next_val(&mut i, "--workspace")?;
-                cfg.workspace = Some(match val.trim().to_ascii_lowercase().as_str() {
-                    "build" | "world" => Workspace::Build,
-                    "animate" | "animation" | "timeline" => Workspace::Animate,
-                    "logic" | "nodes" | "story" => Workspace::Logic,
-                    "play" | "playtest" => Workspace::Playtest,
-                    "game" | "rpg" | "gamedata" => Workspace::Game,
-                    other => {
-                        return Err(format!(
-                            "Unknown workspace `{other}` (expected build|animate|logic|game|playtest)"
-                        ));
+                let ws = Workspace::from_cli(&val).or_else(|| {
+                    match val.trim().to_ascii_lowercase().as_str() {
+                        "world" => Some(Workspace::Build),
+                        "animation" | "timeline" => Some(Workspace::Animate),
+                        "nodes" | "story" => Some(Workspace::Logic),
+                        "chat" | "ai" | "aichat" | "acp" | "spark" => Some(Workspace::AiChat),
+                        _ => None,
                     }
                 });
+                cfg.workspace = Some(ws.ok_or_else(|| {
+                    format!(
+                        "Unknown workspace `{val}` (expected build|animate|logic|ui|game|playtest|chat)"
+                    )
+                })?);
             }
             "--layout" => {
                 let val = next_val(&mut i, "--layout")?;
@@ -407,11 +558,19 @@ fn print_help() {
            --template <KIND>          overworld | flat | void | floating | skyisland\n\
            --seed <SEED>              Numeric or text world seed\n\
            --shader-pack <PATH>       Load an Iris/OptiFine shader pack (.zip or folder)\n\
-           --workspace <NAME>         build | animate | logic | game | playtest\n\
+           --workspace <NAME>         build | animate | logic | ui | game | playtest | chat\n\
            --layout <PRESET>          single | dual | top | quad\n\
            --play                     Boot directly into live Minecraft Play Mode (F5)\n\
            --standalone               Launch fullscreen Standalone Game Window (zero Studio Editor UI)\n\
            --play-project <WORLD_DIR> Run a standalone exported World Project in Play Mode\n\
+           --showcase <NAME>          sandbox | narrative | sidescroller | surfer | doom | fishing | rpg | dungeons | cave_fall\n\
+           --seek-time <SECONDS>      Seek timeline to exact timestamp & bind Director camera on settle\n\
+           --acp-port <PORT>          Localhost port for the live ACP/MCP Control Server (default: 47321)\n\
+           --mcp-bridge               Run headless stdio MCP bridge forwarding to live Studio window\n\
+           --acp-call <METHOD> [JSON] Execute one-shot JSON-RPC tool call against live Studio window\n\
+           --dungeons-autoplay <N>    Run deterministic Minecraft Dungeons combat autoplay for N frames\n\
+           --dungeons-inventory       Open the Minecraft Dungeons Gear Inventory (with 3D Hero preview) on settle\n\
+           --dungeons-hero-select     Open the Minecraft Dungeons Hero Select screen (with 3D Hero preview) on settle\n\
            --cinematics-fx            Enable Cinema 4D dynamic lights & 35mm PostFX preset\n\
            --open-command-palette     Open the Ctrl+K Command Palette once the world settles\n\
            --open-world-hub           Open the 3-tab Project & Showcase Hub once the world settles\n\

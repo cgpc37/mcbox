@@ -141,6 +141,22 @@ impl EditorCamera {
         );
         proj * view
     }
+
+    /// Synchronizes orbit `target`, `yaw`, `pitch`, `distance`, and `fov_degrees` from an
+    /// explicit `(eye, target)` camera pose (for seamless Director -> Free Editor Camera detach).
+    pub fn sync_from_look_at(&mut self, eye: Vec3, target: Vec3, fov_degrees: f32) {
+        let offset = eye - target;
+        let dist = offset.length();
+        if dist > 1e-3 && dist.is_finite() {
+            self.target = target;
+            self.distance = dist.clamp(0.8, 260.0);
+            self.pitch = (offset.y / dist).clamp(-0.996, 0.996).asin().clamp(-1.46, 1.46);
+            self.yaw = offset.x.atan2(offset.z);
+        }
+        if fov_degrees.is_finite() {
+            self.fov_degrees = fov_degrees.clamp(20.0, 110.0);
+        }
+    }
 }
 
 /// Computes the right-handed perspective view-projection matrix for a Timeline `CameraPose`.

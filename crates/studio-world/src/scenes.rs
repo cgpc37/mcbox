@@ -18,11 +18,13 @@ pub enum ShowcasePreset {
     DoomcraftFps,
     RiverfrontFishing,
     EmeraldValeRpg,
+    MinecraftDungeons,
+    CaveFallShort,
 }
 
 impl ShowcasePreset {
     /// All showcase presets in UI card display order.
-    pub const ALL: [ShowcasePreset; 7] = [
+    pub const ALL: [ShowcasePreset; 9] = [
         ShowcasePreset::AnimationSandbox,
         ShowcasePreset::NarrativeAdventure,
         ShowcasePreset::SideScroller2D,
@@ -30,6 +32,8 @@ impl ShowcasePreset {
         ShowcasePreset::DoomcraftFps,
         ShowcasePreset::RiverfrontFishing,
         ShowcasePreset::EmeraldValeRpg,
+        ShowcasePreset::MinecraftDungeons,
+        ShowcasePreset::CaveFallShort,
     ];
 
     /// Stable machine-readable identifier for CLI flags, scripts, and save metadata.
@@ -42,6 +46,8 @@ impl ShowcasePreset {
             ShowcasePreset::DoomcraftFps => "doomcraft_fps",
             ShowcasePreset::RiverfrontFishing => "riverfront_fishing",
             ShowcasePreset::EmeraldValeRpg => "emerald_vale_rpg",
+            ShowcasePreset::MinecraftDungeons => "minecraft_dungeons",
+            ShowcasePreset::CaveFallShort => "cave_fall_short",
         }
     }
 
@@ -55,6 +61,8 @@ impl ShowcasePreset {
             ShowcasePreset::DoomcraftFps => "DOOMCRAFT: Deep Dark",
             ShowcasePreset::RiverfrontFishing => "Riverfront Fishing",
             ShowcasePreset::EmeraldValeRpg => "Emerald Vale RPG",
+            ShowcasePreset::MinecraftDungeons => "Minecraft Dungeons — Creeper Woods",
+            ShowcasePreset::CaveFallShort => "The Sign in the Dark (Animation)",
         }
     }
 
@@ -82,6 +90,12 @@ impl ShowcasePreset {
             ShowcasePreset::EmeraldValeRpg => {
                 "Data-Driven Quests • Villager/Trader NPCs • Shop, Loot & Crypt"
             }
+            ShowcasePreset::MinecraftDungeons => {
+                "Isometric ARPG • 3-Hit Combo, Dodge Roll, Artifacts, Loot & Redstone Golem Boss"
+            }
+            ShowcasePreset::CaveFallShort => {
+                "4-shot cinematic Steve animation: sad-face sign zoom, breaking trap floor & slow-motion dark cave spotlight fall."
+            }
         }
     }
 
@@ -95,6 +109,8 @@ impl ShowcasePreset {
             ShowcasePreset::DoomcraftFps => "FPS",
             ShowcasePreset::RiverfrontFishing => "Cozy",
             ShowcasePreset::EmeraldValeRpg => "RPG",
+            ShowcasePreset::MinecraftDungeons => "ARPG",
+            ShowcasePreset::CaveFallShort => "Cinema",
         }
     }
 
@@ -108,6 +124,8 @@ impl ShowcasePreset {
             ShowcasePreset::DoomcraftFps => "showcase_doomcraft_fps",
             ShowcasePreset::RiverfrontFishing => "showcase_riverfront_fishing",
             ShowcasePreset::EmeraldValeRpg => "emerald_vale_rpg",
+            ShowcasePreset::MinecraftDungeons => "minecraft_dungeons",
+            ShowcasePreset::CaveFallShort => "cave_fall_short",
         }
     }
 }

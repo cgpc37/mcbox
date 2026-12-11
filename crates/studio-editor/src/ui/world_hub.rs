@@ -1,6 +1,6 @@
 //! 3-Tab Welcome, Project & Showcase Hub modal (`Ctrl+O`).
 //!
-//! - Tab 0 (`Showcases`): 2-column grid of all 7 flagship showcases with Genre pill,
+//! - Tab 0 (`Showcases`): 2-column grid of all 9 flagship showcases with Genre pill,
 //!   `Open in Editor` (Secondary) and `Play Standalone` (Primary) buttons, plus collapsed
 //!   legacy `.mcstudio.json` templates.
 //! - Tab 1 (`My Worlds`): Deduplicated list of Horizon worlds with `Active` / `Studio` / `Vanilla`
@@ -31,7 +31,21 @@ struct ShowcaseCardMeta {
     description: &'static str,
 }
 
-const FLAGSHIP_SHOWCASES: [ShowcaseCardMeta; 7] = [
+const FLAGSHIP_SHOWCASES: [ShowcaseCardMeta; 9] = [
+    ShowcaseCardMeta {
+        kind: StudioShowcaseKind::CaveFallShort,
+        title: "The Sign in the Dark",
+        genre: "3D Cinema Short",
+        tone: PillTone::Info,
+        description: "4-shot Steve animation: sad-face sign zoom, breaking floor & slow-mo dark cave spotlight fall.",
+    },
+    ShowcaseCardMeta {
+        kind: StudioShowcaseKind::MinecraftDungeons,
+        title: "Minecraft Dungeons",
+        genre: "Isometric ARPG",
+        tone: PillTone::Warn,
+        description: "Diablo-style isometric combat, 3 artifacts, loot rarities, Camp NPCs & Redstone Golem boss.",
+    },
     ShowcaseCardMeta {
         kind: StudioShowcaseKind::EmeraldValeRpg,
         title: "Emerald Vale RPG",
@@ -311,7 +325,7 @@ fn draw_hub_tab_bar(active_tab: &mut u8, world_count: usize, ui: &mut egui::Ui) 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (tab_idx, label) in [
-                    (0u8, "Showcases (7)".to_string()),
+                    (0u8, format!("Showcases ({})", FLAGSHIP_SHOWCASES.len())),
                     (1u8, worlds_label),
                     (2u8, "New World / Import".to_string()),
                 ] {
@@ -347,7 +361,7 @@ fn draw_hub_tab_bar(active_tab: &mut u8, world_count: usize, ui: &mut egui::Ui) 
         });
 }
 
-/// Tab 0: 2-column grid of all 7 flagship showcases + collapsed legacy templates section.
+/// Tab 0: 2-column grid of all 9 flagship showcases + collapsed legacy templates section.
 /// Returns `true` when an action should close the hub.
 fn draw_showcases_tab(state: &mut StudioState, ui: &mut egui::Ui) -> bool {
     let mut should_close = false;
@@ -981,6 +995,21 @@ mod tests {
         assert!(!dedup[0].is_showcase_folder);
         assert_eq!(dedup[1].project.folder_name, "emerald_vale_rpg");
         assert!(dedup[1].is_showcase_folder);
+
+        // Verify all 9 flagship showcases including The Sign in the Dark & Minecraft Dungeons are present
+        assert_eq!(FLAGSHIP_SHOWCASES.len(), 9);
+        let cave_card = FLAGSHIP_SHOWCASES
+            .iter()
+            .find(|c| c.kind == StudioShowcaseKind::CaveFallShort)
+            .expect("The Sign in the Dark flagship showcase card must exist");
+        assert_eq!(cave_card.title, "The Sign in the Dark");
+        assert_eq!(cave_card.genre, "3D Cinema Short");
+        let dungeons_card = FLAGSHIP_SHOWCASES
+            .iter()
+            .find(|c| c.kind == StudioShowcaseKind::MinecraftDungeons)
+            .expect("Minecraft Dungeons flagship showcase card must exist");
+        assert_eq!(dungeons_card.title, "Minecraft Dungeons");
+        assert_eq!(dungeons_card.genre, "Isometric ARPG");
     }
 
     #[test]

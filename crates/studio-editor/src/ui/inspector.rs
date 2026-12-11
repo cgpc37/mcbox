@@ -431,9 +431,840 @@ pub fn draw_inspector_v2(state: &mut StudioState, ui: &mut egui::Ui) -> Inspecto
             Selection::Interaction(idx) => {
                 draw_interaction_inspector(state, ui, idx, &mut outcome);
             }
+            Selection::WorldBlock(pos) => {
+                draw_world_block_inspector(state, ui, pos, &mut outcome);
+            }
+            Selection::AudioClip(clip_id) => {
+                draw_audio_clip_inspector(state, ui, clip_id, &mut outcome);
+            }
+            Selection::AudioTrack(track_id) => {
+                draw_audio_track_inspector(state, ui, track_id, &mut outcome);
+            }
         });
 
     outcome
+}
+
+fn draw_audio_clip_inspector(
+    state: &mut StudioState,
+    ui: &mut egui::Ui,
+    clip_id: u64,
+    outcome: &mut InspectorOutcome,
+) {
+    state.sequence.ensure_audio_tracks_and_ids();
+    let Some(clip_snapshot) = state.sequence.audio_clip_by_id(clip_id).cloned() else {
+        ui.label(
+            RichText::new("Audio clip no longer exists.")
+                .size(11.0)
+                .color(theme::TEXT_MUTED),
+        );
+        return;
+    };
+
+    let decoded_dur = state
+        .waveform_for_clip(&clip_snapshot)
+        .map(|w| w.duration_secs);
+    let decode_state = state
+        .audio_decode_states
+        .get(&clip_snapshot.cache_key())
+        .cloned();
+    let tracks_snapshot: Vec<(u64, String)> = state
+        .sequence
+        .audio_tracks
+        .iter()
+        .map(|t| (t.id, format!("{} [{}]", t.name, t.bus.short_tag())))
+        .collect();
+    let actor_names: Vec<String> = state.sequence.actors.iter().map(|a| a.name.clone()).collect();
+    let seq_dur = state.sequence.duration.max(0.1);
+    let playhead = state.sequence.current_time;
+
+    let mut clip = clip_snapshot;
+    let mut dirty = false;
+    let mut delete_me = false;
+    let mut split_at_playhead = false;
+    let mut duplicate_me = false;
+
+    // Header
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Audio Clip")
+                .size(13.0)
+                .strong()
+                .color(theme::TEXT_PRIMARY),
+        );
+        let src = clip.effective_source();
+        let badge_col = match &src {
+            studio_timeline::AudioSource::CustomFile { .. } => theme::CYAN,
+            studio_timeline::AudioSource::MinecraftEvent { .. } => theme::ACCENT_GREEN_BRIGHT,
+            studio_timeline::AudioSource::StudioSfx { .. } => theme::AMBER,
+        };
+        ui.label(
+            RichText::new(format!("[{}]", src.source_badge()))
+                .size(10.0)
+                .strong()
+                .color(badge_col),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("Stop").clicked() {
+                state.pending_commands.push(StudioCommand::StopAudioPreview);
+            }
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new("▶ Play")
+                            .size(11.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(theme::ACCENT_BLUE)
+                    .corner_radius(3.0),
+                )
+                .clicked()
+            {
+                state.pending_commands.push(StudioCommand::PreviewAudioSource {
+                    source: clip.effective_source(),
+                    volume: clip.volume,
+                    pitch: clip.pitch,
+                });
+            }
+        });
+    });
+
+    ui.add_space(4.0);
+    egui::Grid::new("audio_clip_header_grid")
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label(RichText::new("Name").size(11.0).color(theme::TEXT_SECONDARY));
+            if ui
+                .add(egui::TextEdit::singleline(&mut clip.name).desired_width(180.0))
+                .changed()
+            {
+                dirty = true;
+            }
+            ui.end_row();
+
+            ui.label(RichText::new("Track").size(11.0).color(theme::TEXT_SECONDARY));
+            let cur_track_label = tracks_snapshot
+                .iter()
+                .find(|(id, _)| *id == clip.track_id)
+                .map(|(_, l)| l.as_str())
+                .unwrap_or("SFX");
+            egui::ComboBox::from_id_salt(("audio_clip_track_cb", clip_id))
+                .selected_text(cur_track_label)
+                .show_ui(ui, |ui| {
+                    for (tid, tlabel) in &tracks_snapshot {
+                        if ui.selectable_value(&mut clip.track_id, *tid, tlabel).changed() {
+                            dirty = true;
+                        }
+                    }
+                });
+            ui.end_row();
+        });
+
+    ui.add_space(6.0);
+    // Modular Source Section (Replace with Custom File, Legal MC Sound, or Procedural Synth)
+    theme::collapsible_section(ui, "audio_clip_source_sec", "Audio Source (Modular)", None, true, |ui| {
+        let cur_src = clip.effective_source();
+        let mut mode_idx: usize = match &cur_src {
+            studio_timeline::AudioSource::CustomFile { .. } => 0,
+            studio_timeline::AudioSource::MinecraftEvent { .. } => 1,
+            studio_timeline::AudioSource::StudioSfx { .. } => 2,
+        };
+        ui.horizontal(|ui| {
+            for (idx, lbl) in [(0, "Custom File"), (1, "MC Sound (Legal)"), (2, "Synth")] {
+                let active = mode_idx == idx;
+                if ui
+                    .selectable_label(active, RichText::new(lbl).size(10.5))
+                    .clicked()
+                    && !active
+                {
+                    mode_idx = idx;
+                    let next_src = match idx {
+                        0 => studio_timeline::AudioSource::CustomFile {
+                            path: clip.path.clone(),
+                        },
+                        1 => studio_timeline::AudioSource::MinecraftEvent {
+                            event_id: "minecraft:block.deepslate.break".to_owned(),
+                            variant_seed: 1,
+                        },
+                        _ => studio_timeline::AudioSource::StudioSfx {
+                            key: clip
+                                .fallback_sfx
+                                .clone()
+                                .unwrap_or_else(|| "doom_shotgun".to_owned()),
+                        },
+                    };
+                    clip.set_source(next_src);
+                    clip.duration = None;
+                    dirty = true;
+                }
+            }
+        });
+        ui.add_space(4.0);
+
+        match clip.effective_source() {
+            studio_timeline::AudioSource::CustomFile { mut path } => {
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut path)
+                                .desired_width((ui.available_width() - 86.0).max(90.0))
+                                .hint_text("path/to/audio.wav (.ogg / .mp3 / .flac)"),
+                        )
+                        .changed()
+                    {
+                        clip.set_source(studio_timeline::AudioSource::CustomFile { path });
+                        clip.duration = None;
+                        dirty = true;
+                    }
+                    if ui.small_button("Browse...").clicked() {
+                        state
+                            .pending_commands
+                            .push(StudioCommand::BrowseAudioFileForClip {
+                                clip_id: Some(clip_id),
+                                track_id: Some(clip.track_id),
+                                start_time: clip.start_time,
+                            });
+                    }
+                });
+            }
+            studio_timeline::AudioSource::MinecraftEvent {
+                mut event_id,
+                mut variant_seed,
+            } => {
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut event_id)
+                                .desired_width((ui.available_width() - 92.0).max(90.0))
+                                .hint_text("minecraft:block.deepslate.break"),
+                        )
+                        .changed()
+                    {
+                        clip.set_source(studio_timeline::AudioSource::MinecraftEvent {
+                            event_id,
+                            variant_seed,
+                        });
+                        clip.duration = None;
+                        dirty = true;
+                    }
+                    if ui.small_button("MC Browser").clicked() {
+                        state.open_audio_browser_for(
+                            super::AudioBrowserTab::MinecraftSounds,
+                            Some(super::AudioPickerTarget::ReplaceClip(clip_id)),
+                        );
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Variant Seed").size(10.5).color(theme::TEXT_SECONDARY));
+                    let mut seed_i64 = variant_seed as i64;
+                    if ui
+                        .add(egui::DragValue::new(&mut seed_i64).range(0..=9999))
+                        .changed()
+                    {
+                        variant_seed = seed_i64.max(0) as u64;
+                        clip.set_source(studio_timeline::AudioSource::MinecraftEvent {
+                            event_id: match clip.effective_source() {
+                                studio_timeline::AudioSource::MinecraftEvent { event_id, .. } => {
+                                    event_id
+                                }
+                                _ => String::new(),
+                            },
+                            variant_seed,
+                        });
+                        dirty = true;
+                    }
+                    if ui.small_button("Random").clicked() {
+                        let next_seed = variant_seed.wrapping_add(1).max(1);
+                        clip.set_source(studio_timeline::AudioSource::MinecraftEvent {
+                            event_id: match clip.effective_source() {
+                                studio_timeline::AudioSource::MinecraftEvent { event_id, .. } => {
+                                    event_id
+                                }
+                                _ => String::new(),
+                            },
+                            variant_seed: next_seed,
+                        });
+                        dirty = true;
+                    }
+                });
+                if !state.mc_sounds_prepared {
+                    ui.label(
+                        RichText::new(
+                            "Local MC sounds not imported yet — using fallback synth until you click 'Import Local Minecraft Sounds' in Audio & MC Sounds.",
+                        )
+                        .size(10.0)
+                        .color(theme::AMBER),
+                    );
+                }
+            }
+            studio_timeline::AudioSource::StudioSfx { mut key } => {
+                let current_label = crate::audio_waveform::STUDIO_SFX_KEYS
+                    .iter()
+                    .find(|(k, _)| *k == key.as_str())
+                    .map(|(_, l)| *l)
+                    .unwrap_or(key.as_str());
+                egui::ComboBox::from_id_salt(("audio_clip_sfx_cb", clip_id))
+                    .selected_text(current_label)
+                    .show_ui(ui, |ui| {
+                        for &(k, l) in crate::audio_waveform::STUDIO_SFX_KEYS {
+                            if ui.selectable_label(key == k, l).clicked() {
+                                key = k.to_owned();
+                                clip.set_source(studio_timeline::AudioSource::StudioSfx {
+                                    key: key.clone(),
+                                });
+                                clip.duration = None;
+                                dirty = true;
+                            }
+                        }
+                    });
+            }
+        }
+
+        // Decode / waveform status pill
+        ui.add_space(3.0);
+        match decode_state {
+            Some(crate::audio_waveform::AudioDecodeState::Ready(wf)) => {
+                ui.label(
+                    RichText::new(format!(
+                        "Decoded: {:.2}s · {} Hz · {}ch",
+                        wf.duration_secs, wf.sample_rate, wf.channels
+                    ))
+                    .size(10.0)
+                    .color(theme::ACCENT_GREEN_BRIGHT),
+                );
+            }
+            Some(crate::audio_waveform::AudioDecodeState::Loading) => {
+                ui.label(
+                    RichText::new("Decoding audio asynchronously...")
+                        .size(10.0)
+                        .color(theme::ACCENT_BLUE),
+                );
+            }
+            Some(crate::audio_waveform::AudioDecodeState::Failed(err)) => {
+                ui.label(
+                    RichText::new(format!("Decode note: {err}"))
+                        .size(10.0)
+                        .color(theme::AMBER),
+                );
+            }
+            None => {}
+        }
+    });
+
+    ui.add_space(6.0);
+    // Timing, Trim, Gain, Pitch & Fades
+    theme::collapsible_section(ui, "audio_clip_timing_sec", "Timing, Gain & Fades", None, true, |ui| {
+        egui::Grid::new("audio_clip_timing_grid")
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                ui.label(RichText::new("Start Time (s)").size(11.0).color(theme::TEXT_SECONDARY));
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut clip.start_time)
+                            .speed(0.02)
+                            .range(0.0..=seq_dur)
+                            .fixed_decimals(3),
+                    )
+                    .changed()
+                {
+                    dirty = true;
+                }
+                ui.end_row();
+
+                ui.label(RichText::new("Trim In / Out (s)").size(11.0).color(theme::TEXT_SECONDARY));
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut clip.trim_in)
+                                .speed(0.02)
+                                .range(0.0..=600.0)
+                                .prefix("In ")
+                                .fixed_decimals(2),
+                        )
+                        .changed()
+                    {
+                        dirty = true;
+                    }
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut clip.trim_out)
+                                .speed(0.02)
+                                .range(0.0..=600.0)
+                                .prefix("Out ")
+                                .fixed_decimals(2),
+                        )
+                        .changed()
+                    {
+                        dirty = true;
+                    }
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Volume").size(11.0).color(theme::TEXT_SECONDARY));
+                if ui
+                    .add(egui::Slider::new(&mut clip.volume, 0.0..=2.0).fixed_decimals(2))
+                    .changed()
+                {
+                    dirty = true;
+                }
+                ui.end_row();
+
+                ui.label(RichText::new("Pitch / Rate").size(11.0).color(theme::TEXT_SECONDARY));
+                if ui
+                    .add(egui::Slider::new(&mut clip.pitch, 0.25..=2.5).fixed_decimals(2))
+                    .changed()
+                {
+                    dirty = true;
+                }
+                ui.end_row();
+
+                ui.label(RichText::new("Stereo Pan").size(11.0).color(theme::TEXT_SECONDARY));
+                if ui
+                    .add(egui::Slider::new(&mut clip.pan, -1.0..=1.0).fixed_decimals(2))
+                    .changed()
+                {
+                    dirty = true;
+                }
+                ui.end_row();
+
+                ui.label(RichText::new("Fade In / Out (s)").size(11.0).color(theme::TEXT_SECONDARY));
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut clip.fade_in_s)
+                                .speed(0.02)
+                                .range(0.0..=30.0)
+                                .prefix("In ")
+                                .fixed_decimals(2),
+                        )
+                        .changed()
+                    {
+                        dirty = true;
+                    }
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut clip.fade_out_s)
+                                .speed(0.02)
+                                .range(0.0..=30.0)
+                                .prefix("Out ")
+                                .fixed_decimals(2),
+                        )
+                        .changed()
+                    {
+                        dirty = true;
+                    }
+                });
+                ui.end_row();
+            });
+
+        ui.horizontal_wrapped(|ui| {
+            if ui.checkbox(&mut clip.looping, "Loop").changed() {
+                dirty = true;
+            }
+            if ui.checkbox(&mut clip.follow_time_scale, "Follow Slow-Mo").changed() {
+                dirty = true;
+            }
+            if ui.checkbox(&mut clip.muted, "Muted").changed() {
+                dirty = true;
+            }
+        });
+        if clip.looping {
+            let mut loop_len = clip.duration.unwrap_or_else(|| clip.effective_duration(decoded_dur));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Loop Length (s)").size(10.5).color(theme::TEXT_SECONDARY));
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut loop_len)
+                            .speed(0.05)
+                            .range(0.1..=seq_dur.max(60.0))
+                            .fixed_decimals(2),
+                    )
+                    .changed()
+                {
+                    clip.duration = Some(loop_len);
+                    dirty = true;
+                }
+            });
+        }
+    });
+
+    ui.add_space(6.0);
+    // Optional 3D Spatial Audio
+    theme::collapsible_section(ui, "audio_clip_spatial_sec", "3D Spatial Audio", None, clip.spatial_pos.is_some() || clip.attach_actor.is_some(), |ui| {
+        let mut is_spatial = clip.spatial_pos.is_some() || clip.attach_actor.is_some();
+        if ui
+            .checkbox(&mut is_spatial, "Enable 3D Positional Audio (pan + distance rolloff)")
+            .changed()
+        {
+            if is_spatial {
+                let p = state.world_spawn;
+                clip.spatial_pos = Some([p.x, p.y, p.z]);
+            } else {
+                clip.spatial_pos = None;
+                clip.attach_actor = None;
+            }
+            dirty = true;
+        }
+        if is_spatial {
+            if let Some(pos) = &mut clip.spatial_pos {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("World Pos").size(10.5).color(theme::TEXT_SECONDARY));
+                    for (idx, pfx) in [(0, "X "), (1, "Y "), (2, "Z ")] {
+                        if ui
+                            .add(egui::DragValue::new(&mut pos[idx]).speed(0.1).prefix(pfx).fixed_decimals(2))
+                            .changed()
+                        {
+                            dirty = true;
+                        }
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Attach Actor").size(10.5).color(theme::TEXT_SECONDARY));
+                let cur_actor = clip.attach_actor.as_deref().unwrap_or("None (Static Pos)");
+                egui::ComboBox::from_id_salt(("audio_clip_actor_cb", clip_id))
+                    .selected_text(cur_actor)
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(clip.attach_actor.is_none(), "None (Static Pos)").clicked() {
+                            clip.attach_actor = None;
+                            dirty = true;
+                        }
+                        for name in &actor_names {
+                            let sel = clip.attach_actor.as_deref() == Some(name.as_str());
+                            if ui.selectable_label(sel, name).clicked() {
+                                clip.attach_actor = Some(name.clone());
+                                dirty = true;
+                            }
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Max Distance (m)").size(10.5).color(theme::TEXT_SECONDARY));
+                if ui
+                    .add(egui::Slider::new(&mut clip.attenuation_radius, 2.0..=96.0).fixed_decimals(1))
+                    .changed()
+                {
+                    dirty = true;
+                }
+            });
+        }
+    });
+
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .small_button("Split @ Playhead")
+            .on_hover_text("Split this audio clip into two clips at the current playhead time")
+            .clicked()
+        {
+            split_at_playhead = true;
+        }
+        if ui.small_button("Duplicate").clicked() {
+            duplicate_me = true;
+        }
+        if ui
+            .add(
+                egui::Button::new(RichText::new("Delete Clip").size(10.5).color(Color32::WHITE))
+                    .fill(Color32::from_rgb(156, 52, 52))
+                    .corner_radius(3.0),
+            )
+            .clicked()
+        {
+            delete_me = true;
+        }
+    });
+
+    if delete_me {
+        outcome.begin_edit = Some("Delete Audio Clip".to_owned());
+        state.sequence.audio_clips.retain(|c| c.id != clip_id);
+        state.set_single_selection(Selection::WorldStage);
+        outcome.commit_edit = true;
+        state.status_message = "Deleted audio clip".to_owned();
+    } else if split_at_playhead {
+        outcome.begin_edit = Some("Split Audio Clip".to_owned());
+        if let Some(right_id) = state
+            .sequence
+            .split_audio_clip_at(clip_id, playhead, decoded_dur)
+        {
+            state.set_single_selection(Selection::AudioClip(right_id));
+            state.status_message = format!("Split audio clip @ {playhead:.2}s");
+        } else {
+            state.status_message = "Move playhead inside the clip to split it".to_owned();
+        }
+        outcome.commit_edit = true;
+    } else if duplicate_me {
+        state.duplicate_selected();
+    } else if dirty {
+        outcome.begin_edit = Some("Edit Audio Clip".to_owned());
+        if let Some(target) = state.sequence.audio_clip_by_id_mut(clip_id) {
+            *target = clip;
+        }
+        outcome.commit_edit = true;
+    }
+}
+
+fn draw_audio_track_inspector(
+    state: &mut StudioState,
+    ui: &mut egui::Ui,
+    track_id: u64,
+    outcome: &mut InspectorOutcome,
+) {
+    state.sequence.ensure_audio_tracks_and_ids();
+    let Some(mut track) = state.sequence.audio_track_by_id(track_id).cloned() else {
+        ui.label(RichText::new("Audio track not found.").color(theme::TEXT_MUTED));
+        return;
+    };
+    let can_delete = state.sequence.audio_tracks.len() > 1;
+    let mut dirty = false;
+    let mut delete_me = false;
+
+    ui.label(
+        RichText::new(format!("Audio Track — {}", track.name))
+            .size(13.0)
+            .strong()
+            .color(theme::TEXT_PRIMARY),
+    );
+    ui.add_space(4.0);
+    egui::Grid::new("audio_track_insp_grid")
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label(RichText::new("Name").size(11.0).color(theme::TEXT_SECONDARY));
+            if ui.add(egui::TextEdit::singleline(&mut track.name).desired_width(160.0)).changed() {
+                dirty = true;
+            }
+            ui.end_row();
+
+            ui.label(RichText::new("Bus").size(11.0).color(theme::TEXT_SECONDARY));
+            egui::ComboBox::from_id_salt(("audio_track_bus_cb", track_id))
+                .selected_text(track.bus.label())
+                .show_ui(ui, |ui| {
+                    for bus in studio_timeline::AudioBus::ALL {
+                        if ui.selectable_value(&mut track.bus, bus, bus.label()).changed() {
+                            dirty = true;
+                        }
+                    }
+                });
+            ui.end_row();
+
+            ui.label(RichText::new("Volume").size(11.0).color(theme::TEXT_SECONDARY));
+            if ui.add(egui::Slider::new(&mut track.volume, 0.0..=2.0).fixed_decimals(2)).changed() {
+                dirty = true;
+            }
+            ui.end_row();
+
+            ui.label(RichText::new("Pan").size(11.0).color(theme::TEXT_SECONDARY));
+            if ui.add(egui::Slider::new(&mut track.pan, -1.0..=1.0).fixed_decimals(2)).changed() {
+                dirty = true;
+            }
+            ui.end_row();
+        });
+
+    ui.horizontal(|ui| {
+        if ui.checkbox(&mut track.muted, "Mute").changed() {
+            dirty = true;
+        }
+        if ui.checkbox(&mut track.solo, "Solo").changed() {
+            dirty = true;
+        }
+        if ui.checkbox(&mut track.locked, "Lock").changed() {
+            dirty = true;
+        }
+    });
+
+    if can_delete {
+        ui.add_space(6.0);
+        if ui.small_button("Delete Track & Clips").clicked() {
+            delete_me = true;
+        }
+    }
+
+    if delete_me {
+        outcome.begin_edit = Some("Delete Audio Track".to_owned());
+        state.sequence.audio_tracks.retain(|t| t.id != track_id);
+        state.sequence.audio_clips.retain(|c| c.track_id != track_id);
+        state.set_single_selection(Selection::WorldStage);
+        outcome.commit_edit = true;
+    } else if dirty {
+        outcome.begin_edit = Some("Edit Audio Track".to_owned());
+        if let Some(t) = state.sequence.audio_track_by_id_mut(track_id) {
+            *t = track;
+        }
+        outcome.commit_edit = true;
+    }
+}
+
+fn draw_world_block_inspector(
+    state: &mut StudioState,
+    ui: &mut egui::Ui,
+    pos: glam::IVec3,
+    _outcome: &mut InspectorOutcome,
+) {
+    let raw_id = state
+        .selected_block_id
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "minecraft:stone".to_string());
+    let pretty_name = raw_id
+        .strip_prefix("minecraft:")
+        .unwrap_or(&raw_id)
+        .split('[')
+        .next()
+        .unwrap_or(&raw_id);
+
+    if draw_object_header(
+        ui,
+        "BLOCK",
+        theme::PillTone::Info,
+        &format!("{pretty_name} ({}, {}, {})", pos.x, pos.y, pos.z),
+        Some("Clear selection"),
+    ) {
+        state.selection = Selection::WorldStage;
+        state.selection_set.set_only(Selection::WorldStage);
+        state.selected_block_id = None;
+        return;
+    }
+
+    theme::collapsible_section(
+        ui,
+        "inspector_block_transform",
+        "Block Position (Move in 3D)",
+        None,
+        true,
+        |ui| {
+            ui.label(
+                RichText::new("Drag the X / Y / Z arrows in the 3D viewport or edit coordinates below to move this block.")
+                    .size(10.5)
+                    .color(theme::TEXT_MUTED),
+            );
+            ui.add_space(4.0);
+            let mut next = pos;
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("X").strong().color(theme::AXIS_X));
+                changed |= ui
+                    .add(egui::DragValue::new(&mut next.x).speed(0.25))
+                    .changed();
+                ui.label(RichText::new("Y").strong().color(theme::AXIS_Y));
+                changed |= ui
+                    .add(egui::DragValue::new(&mut next.y).speed(0.25))
+                    .changed();
+                ui.label(RichText::new("Z").strong().color(theme::AXIS_Z));
+                changed |= ui
+                    .add(egui::DragValue::new(&mut next.z).speed(0.25))
+                    .changed();
+            });
+            if changed && next != pos {
+                state.pending_commands.push(StudioCommand::MoveBlock {
+                    from: pos,
+                    to: next,
+                    fallback_block_id: raw_id.clone(),
+                });
+                let next_sel = Selection::WorldBlock(next);
+                state.selection = next_sel;
+                state.selection_set.set_only(next_sel);
+                state.status_message = format!(
+                    "Moved block ({}, {}, {}) -> ({}, {}, {})",
+                    pos.x, pos.y, pos.z, next.x, next.y, next.z
+                );
+            }
+        },
+    );
+
+    theme::collapsible_section(
+        ui,
+        "inspector_block_material",
+        "Block Type & Quick Actions",
+        None,
+        true,
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("BlockState:")
+                        .size(11.0)
+                        .color(theme::TEXT_SECONDARY),
+                );
+                ui.label(
+                    RichText::new(&raw_id)
+                        .monospace()
+                        .size(11.0)
+                        .color(theme::TEXT_PRIMARY),
+                );
+            });
+            ui.add_space(6.0);
+
+            let active_hotbar_id = state.active_block_spec().id.clone();
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button("Replace with Hotbar Block")
+                    .on_hover_text(format!("Set this cell to {active_hotbar_id}"))
+                    .clicked()
+                {
+                    state.pending_commands.push(StudioCommand::BulkVoxelApply {
+                        label: format!("Replace Block ({}, {}, {})", pos.x, pos.y, pos.z),
+                        edits: vec![(pos, active_hotbar_id.clone())],
+                    });
+                    state.selected_block_id = Some(active_hotbar_id);
+                }
+                if ui.button("Eyedrop to Hotbar").clicked() {
+                    state.pending_commands.push(StudioCommand::VoxelEyedrop(pos));
+                }
+            });
+
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Duplicate (+Y)").clicked() {
+                    state.duplicate_selected();
+                }
+                if ui
+                    .button(RichText::new("Break (Air)").color(theme::DANGER_RED))
+                    .clicked()
+                {
+                    state.delete_selected();
+                }
+            });
+
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Quick Replace:")
+                    .size(10.5)
+                    .color(theme::TEXT_MUTED),
+            );
+            ui.horizontal_wrapped(|ui| {
+                for &(label, block_id) in &[
+                    ("Stone Bricks", "minecraft:stone_bricks"),
+                    ("Oak Planks", "minecraft:oak_planks"),
+                    ("Grass", "minecraft:grass_block"),
+                    ("Deepslate", "minecraft:deepslate_bricks"),
+                    ("Glass", "minecraft:glass"),
+                    ("Glowstone", "minecraft:glowstone"),
+                ] {
+                    if ui.small_button(label).clicked() {
+                        state.pending_commands.push(StudioCommand::BulkVoxelApply {
+                            label: format!("Set {label}"),
+                            edits: vec![(pos, block_id.to_string())],
+                        });
+                        state.selected_block_id = Some(block_id.to_string());
+                    }
+                }
+            });
+
+            ui.add_space(6.0);
+            if ui
+                .button("Open Block Sculpt Tools (Place / Break / Extrude)")
+                .clicked()
+            {
+                state.voxel.enabled = true;
+                state.voxel.tool = crate::voxel_edit::VoxelEditTool::Place;
+                state.status_message =
+                    "Block Sculpt Tools active — click to Place/Break/Extrude, press V for Select"
+                        .to_string();
+            }
+        },
+    );
 }
 
 fn draw_world_stage_inspector(
@@ -2339,6 +3170,7 @@ fn trigger_action_card_title(act: &TriggerAction) -> &'static str {
             }
         }
         TriggerAction::PlayAnimation { .. } => "Play Animation",
+        TriggerAction::PlaySound { .. } => "Play Sound",
         TriggerAction::PasteSchematic { .. } => "Paste Schematic",
         TriggerAction::StartDialogueTree { .. } => "Start Dialogue Tree",
         TriggerAction::ShowOverlayText { .. } => "Show Banner / Speech",
@@ -2481,6 +3313,8 @@ fn draw_interaction_inspector(
     let mut delete_requested = false;
     let mut test_now_requested = false;
     let mut open_node_graph_requested = false;
+    let mut audition_sound_cmd: Option<StudioCommand> = None;
+    let mut open_mc_picker_for_action: Option<usize> = None;
 
     {
         let inter = &mut state.npc_world.interactions[idx];
@@ -3183,11 +4017,11 @@ fn draw_interaction_inspector(
                             ui.menu_button("Play Sound / Particles", |ui| {
                                 ui.set_min_width(210.0);
                                 if ui.button("Play Sound Effect").clicked() {
-                                    inter.actions.push(TriggerAction::RunMcCommand {
-                                        command: format!(
-                                            "/playsound {} master @p",
-                                            SOUND_PRESETS[0].1
-                                        ),
+                                    inter.actions.push(TriggerAction::PlaySound {
+                                        sound: SOUND_PRESETS[0].1.to_string(),
+                                        volume: 1.0,
+                                        pitch: 1.0,
+                                        spatial_pos: None,
                                     });
                                     changed = true;
                                     outcome.record_instant("Add Play Sound Action");
@@ -3292,6 +4126,94 @@ fn draw_interaction_inspector(
                         ui.add_space(3.0);
 
                         match act {
+                            TriggerAction::PlaySound {
+                                sound,
+                                volume,
+                                pitch,
+                                spatial_pos,
+                            } => {
+                                theme::property_row(
+                                    ui,
+                                    "Sound",
+                                    Some("Legal minecraft:* event, custom audio file path, or SFX override key"),
+                                    |ui, control_w| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            let r = ui.add(
+                                                egui::TextEdit::singleline(sound)
+                                                    .desired_width((control_w - 118.0).max(76.0))
+                                                    .hint_text("minecraft:block.deepslate.break"),
+                                            );
+                                            if r.changed() {
+                                                changed = true;
+                                            }
+                                            if ui
+                                                .small_button("▶")
+                                                .on_hover_text("Audition sound")
+                                                .clicked()
+                                            {
+                                                audition_sound_cmd = Some(
+                                                    StudioCommand::PlaySoundPitched {
+                                                        sound: sound.clone(),
+                                                        volume: *volume,
+                                                        pitch: *pitch,
+                                                        spatial_pos: *spatial_pos,
+                                                    },
+                                                );
+                                            }
+                                            if ui
+                                                .small_button("MC Browser")
+                                                .on_hover_text("Pick from your legal local Minecraft sound library")
+                                                .clicked()
+                                            {
+                                                open_mc_picker_for_action = Some(a_idx);
+                                            }
+                                        });
+                                    },
+                                );
+                                theme::property_row(
+                                    ui,
+                                    "Vol / Pitch",
+                                    Some("Playback gain and pitch multiplier"),
+                                    |ui, _| {
+                                        ui.horizontal(|ui| {
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(volume)
+                                                        .speed(0.02)
+                                                        .range(0.0..=2.0)
+                                                        .prefix("Vol ")
+                                                        .fixed_decimals(2),
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                            }
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(pitch)
+                                                        .speed(0.02)
+                                                        .range(0.25..=2.5)
+                                                        .prefix("Pitch ")
+                                                        .fixed_decimals(2),
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                            }
+                                            let mut is_3d = spatial_pos.is_some();
+                                            if ui.checkbox(&mut is_3d, "3D").changed() {
+                                                *spatial_pos = if is_3d {
+                                                    Some(inter.position.to_array())
+                                                } else {
+                                                    None
+                                                };
+                                                changed = true;
+                                            }
+                                        });
+                                    },
+                                );
+                            }
                             TriggerAction::PlayAnimation { sequence_name } => {
                                 let selected_display = if sequence_name.trim().is_empty() {
                                     "Select Animation...".to_string()
@@ -3950,6 +4872,18 @@ fn draw_interaction_inspector(
         }
         if open_node_graph_requested {
             state.open_or_wire_interaction_in_logic_graph(idx);
+        }
+        if let Some(cmd) = audition_sound_cmd {
+            state.pending_commands.push(cmd);
+        }
+        if let Some(a_idx) = open_mc_picker_for_action {
+            state.open_audio_browser_for(
+                super::AudioBrowserTab::MinecraftSounds,
+                Some(super::AudioPickerTarget::SetInteractionActionSound {
+                    interaction_idx: idx,
+                    action_idx: a_idx,
+                }),
+            );
         }
     }
 }

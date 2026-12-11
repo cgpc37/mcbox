@@ -900,18 +900,373 @@ pub struct VoxelBlockPatch {
     pub block_id: String,
 }
 
-/// An external WAV audio clip attached to the Timeline (with waveform scrubbing & FFmpeg muxing).
+/// Logical audio mixer bus for grouping timeline tracks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioBus {
+    #[default]
+    Sfx,
+    Dialogue,
+    Music,
+    Ambience,
+}
+
+impl AudioBus {
+    pub const ALL: [Self; 4] = [Self::Sfx, Self::Dialogue, Self::Music, Self::Ambience];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Sfx => "SFX",
+            Self::Dialogue => "Dialogue",
+            Self::Music => "Music",
+            Self::Ambience => "Ambience",
+        }
+    }
+
+    pub const fn short_tag(self) -> &'static str {
+        match self {
+            Self::Sfx => "SFX",
+            Self::Dialogue => "VO",
+            Self::Music => "MUS",
+            Self::Ambience => "AMB",
+        }
+    }
+
+    pub const fn accent_rgb(self) -> [u8; 3] {
+        match self {
+            Self::Sfx => [72, 168, 224],
+            Self::Dialogue => [224, 174, 72],
+            Self::Music => [166, 118, 232],
+            Self::Ambience => [86, 186, 134],
+        }
+    }
+}
+
+/// Polymorphic, modular audio source referenced by timeline clips and SFX override bindings.
+///
+/// Legal compliance guarantee: `MinecraftEvent` stores ONLY a logical Mojang event ID
+/// (e.g. `"minecraft:block.deepslate.break"`), never audio bytes or copied `.ogg` files.
+/// At runtime the host resolves it locally from the user's legally prepared Minecraft resources.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AudioSource {
+    /// Creator-owned audio file on disk (`.wav`, `.ogg`, `.mp3`, `.flac`).
+    CustomFile { path: String },
+    /// Legal Minecraft sound event resolved at runtime from the user's local Minecraft build.
+    MinecraftEvent {
+        event_id: String,
+        #[serde(default)]
+        variant_seed: u64,
+    },
+    /// Built-in procedural placeholder synthesizer cue (key from `StudioSfx`).
+    StudioSfx { key: String },
+}
+
+impl AudioSource {
+    /// Stable cache key shared across PCM decoding and waveform peak lookup.
+    pub fn cache_key(&self) -> String {
+        match self {
+            Self::CustomFile { path } => format!("file:{path}"),
+            Self::MinecraftEvent {
+                event_id,
+                variant_seed,
+            } => format!("mc:{}#{}", Self::normalize_mc_id(event_id), variant_seed),
+            Self::StudioSfx { key } => format!("sfx:{}", key.trim().to_ascii_lowercase()),
+        }
+    }
+
+    pub fn normalize_mc_id(event_id: &str) -> String {
+        let trimmed = event_id.trim();
+        if trimmed.is_empty() {
+            String::new()
+        } else if trimmed.contains(':') {
+            trimmed.to_owned()
+        } else {
+            format!("minecraft:{trimmed}")
+        }
+    }
+
+    pub fn display_label(&self) -> String {
+        match self {
+            Self::CustomFile { path } => std::path::Path::new(path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(path)
+                .to_owned(),
+            Self::MinecraftEvent { event_id, .. } => event_id
+                .trim()
+                .strip_prefix("minecraft:")
+                .unwrap_or(event_id.trim())
+                .to_owned(),
+            Self::StudioSfx { key } => format!("Synth: {key}"),
+        }
+    }
+
+    pub const fn source_badge(&self) -> &'static str {
+        match self {
+            Self::CustomFile { .. } => "FILE",
+            Self::MinecraftEvent { .. } => "MC",
+            Self::StudioSfx { .. } => "SYNTH",
+        }
+    }
+
+    pub const fn is_minecraft(&self) -> bool {
+        matches!(self, Self::MinecraftEvent { .. })
+    }
+
+    pub const fn is_custom_file(&self) -> bool {
+        matches!(self, Self::CustomFile { .. })
+    }
+
+    pub const fn is_studio_sfx(&self) -> bool {
+        matches!(self, Self::StudioSfx { .. })
+    }
+}
+
+/// An independent audio lane in the Timeline Dope Sheet (SFX, Dialogue, Music, Ambience, etc.).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AudioTrackClip {
+pub struct AudioTrack {
+    pub id: u64,
     pub name: String,
-    pub path: String,
-    pub start_time: f64,
+    #[serde(default)]
+    pub bus: AudioBus,
     #[serde(default = "default_audio_volume")]
     pub volume: f32,
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub solo: bool,
+    #[serde(default)]
+    pub locked: bool,
+}
+
+impl AudioTrack {
+    pub fn new(id: u64, name: impl Into<String>, bus: AudioBus) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            bus,
+            volume: 1.0,
+            pan: 0.0,
+            muted: false,
+            solo: false,
+            locked: false,
+        }
+    }
+
+    pub fn default_tracks() -> Vec<Self> {
+        vec![
+            Self::new(1, "SFX", AudioBus::Sfx),
+            Self::new(2, "Dialogue", AudioBus::Dialogue),
+            Self::new(3, "Music", AudioBus::Music),
+            Self::new(4, "Ambience", AudioBus::Ambience),
+        ]
+    }
+}
+
+/// A modular audio clip attached to a Timeline [`AudioTrack`] (supporting custom files,
+/// legal runtime Minecraft sound events, and replaceable procedural fallbacks).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioTrackClip {
+    #[serde(default)]
+    pub id: u64,
+    #[serde(default = "default_audio_track_id")]
+    pub track_id: u64,
+    pub name: String,
+    /// Legacy file path mirror for backward compatibility with older `.mcstudio.json` files.
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub source: Option<AudioSource>,
+    pub start_time: f64,
+    #[serde(default)]
+    pub duration: Option<f64>,
+    #[serde(default)]
+    pub trim_in: f64,
+    #[serde(default)]
+    pub trim_out: f64,
+    #[serde(default = "default_audio_volume")]
+    pub volume: f32,
+    #[serde(default = "default_audio_pitch")]
+    pub pitch: f32,
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default)]
+    pub fade_in_s: f32,
+    #[serde(default)]
+    pub fade_out_s: f32,
+    #[serde(default)]
+    pub looping: bool,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default = "default_true")]
+    pub follow_time_scale: bool,
+    #[serde(default)]
+    pub spatial_pos: Option<[f32; 3]>,
+    #[serde(default)]
+    pub attach_actor: Option<String>,
+    #[serde(default = "default_attenuation_radius")]
+    pub attenuation_radius: f32,
+    /// Optional procedural `StudioSfx` fallback key used when a `MinecraftEvent` clip plays
+    /// before the user has imported sounds from their local legal Minecraft installation.
+    #[serde(default)]
+    pub fallback_sfx: Option<String>,
+}
+
+impl Default for AudioTrackClip {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            track_id: default_audio_track_id(),
+            name: String::new(),
+            path: String::new(),
+            source: None,
+            start_time: 0.0,
+            duration: None,
+            trim_in: 0.0,
+            trim_out: 0.0,
+            volume: 1.0,
+            pitch: 1.0,
+            pan: 0.0,
+            fade_in_s: 0.0,
+            fade_out_s: 0.0,
+            looping: false,
+            muted: false,
+            follow_time_scale: true,
+            spatial_pos: None,
+            attach_actor: None,
+            attenuation_radius: default_attenuation_radius(),
+            fallback_sfx: None,
+        }
+    }
+}
+
+impl AudioTrackClip {
+    pub fn new_custom(
+        id: u64,
+        track_id: u64,
+        name: impl Into<String>,
+        path: impl Into<String>,
+        start_time: f64,
+    ) -> Self {
+        let path = path.into();
+        Self {
+            id,
+            track_id,
+            name: name.into(),
+            path: path.clone(),
+            source: Some(AudioSource::CustomFile { path }),
+            start_time: start_time.max(0.0),
+            ..Self::default()
+        }
+    }
+
+    pub fn new_minecraft(
+        id: u64,
+        track_id: u64,
+        name: impl Into<String>,
+        event_id: impl Into<String>,
+        variant_seed: u64,
+        start_time: f64,
+        fallback_sfx: Option<&str>,
+    ) -> Self {
+        let event_id = AudioSource::normalize_mc_id(&event_id.into());
+        Self {
+            id,
+            track_id,
+            name: name.into(),
+            path: String::new(),
+            source: Some(AudioSource::MinecraftEvent {
+                event_id,
+                variant_seed,
+            }),
+            start_time: start_time.max(0.0),
+            fallback_sfx: fallback_sfx.map(str::to_owned),
+            ..Self::default()
+        }
+    }
+
+    pub fn new_studio_sfx(
+        id: u64,
+        track_id: u64,
+        name: impl Into<String>,
+        key: impl Into<String>,
+        start_time: f64,
+    ) -> Self {
+        let key = key.into();
+        Self {
+            id,
+            track_id,
+            name: name.into(),
+            path: String::new(),
+            source: Some(AudioSource::StudioSfx { key }),
+            start_time: start_time.max(0.0),
+            ..Self::default()
+        }
+    }
+
+    /// Returns the effective modular source, upgrading legacy `path`-only clips seamlessly.
+    pub fn effective_source(&self) -> AudioSource {
+        if let Some(src) = &self.source {
+            src.clone()
+        } else {
+            AudioSource::CustomFile {
+                path: self.path.clone(),
+            }
+        }
+    }
+
+    /// Replaces this clip's source and keeps the legacy `path` mirror synchronized.
+    pub fn set_source(&mut self, source: AudioSource) {
+        self.path = match &source {
+            AudioSource::CustomFile { path } => path.clone(),
+            _ => String::new(),
+        };
+        self.source = Some(source);
+    }
+
+    pub fn cache_key(&self) -> String {
+        self.effective_source().cache_key()
+    }
+
+    /// Visible timeline duration in seconds after applying `trim_in`, `trim_out`, and `pitch`.
+    pub fn effective_duration(&self, decoded_duration_s: Option<f64>) -> f64 {
+        let raw_source = decoded_duration_s
+            .or(self.duration)
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .unwrap_or(1.0);
+        if self.looping
+            && let Some(explicit) = self.duration.filter(|d| d.is_finite() && *d > 0.05)
+        {
+            return explicit;
+        }
+        let pitch = f64::from(self.pitch.clamp(0.25, 4.0));
+        let trimmed = (raw_source - self.trim_in.max(0.0) - self.trim_out.max(0.0)).max(0.05);
+        (trimmed / pitch).max(0.05)
+    }
+
+    pub fn end_time(&self, decoded_duration_s: Option<f64>) -> f64 {
+        self.start_time + self.effective_duration(decoded_duration_s)
+    }
+}
+
+fn default_audio_track_id() -> u64 {
+    1
 }
 
 fn default_audio_volume() -> f32 {
     1.0
+}
+
+fn default_audio_pitch() -> f32 {
+    1.0
+}
+
+fn default_attenuation_radius() -> f32 {
+    16.0
 }
 
 fn default_sequence_duration() -> f64 {
@@ -934,6 +1289,10 @@ pub struct NamedSequence {
     pub camera: CameraTrack,
     #[serde(default)]
     pub actors: Vec<RigTrack>,
+    #[serde(default)]
+    pub audio_tracks: Vec<AudioTrack>,
+    #[serde(default)]
+    pub audio_clips: Vec<AudioTrackClip>,
 }
 
 /// Evaluated meshes and bone hierarchy for one actor rig during read-only clip evaluation.
@@ -969,9 +1328,16 @@ pub struct Sequence {
     /// Lightweight delta of live Minecraft 26.3 block edits made in the Voxel Block Editor.
     #[serde(default)]
     pub world_edits: Vec<VoxelBlockPatch>,
-    /// Synchronized audio clips (WAV) shown as waveforms in the Timeline & muxed into MP4 exports.
+    /// Multi-track audio lanes (SFX, Dialogue, Music, Ambience) shown in the Dope Sheet.
+    #[serde(default)]
+    pub audio_tracks: Vec<AudioTrack>,
+    /// Synchronized audio clips (custom files, legal MC sound events, or synth fallbacks).
     #[serde(default)]
     pub audio_clips: Vec<AudioTrackClip>,
+    /// Project-level SFX override registry mapping logical cue keys (e.g. `"cave_fall.floor_break"`,
+    /// `"typewriter_tick"`, `"doom.shotgun"`) to custom files or legal Minecraft sound events.
+    #[serde(default)]
+    pub audio_overrides: std::collections::BTreeMap<String, AudioSource>,
     /// Named alternate cutscene sequences stored in the same project for multi-sequence playback.
     #[serde(default)]
     pub extra_sequences: Vec<NamedSequence>,
@@ -1130,13 +1496,148 @@ impl Sequence {
             trigger: NarrativeTrigger::demo(),
             world_edits: Vec::new(),
             extensions: std::collections::BTreeMap::new(),
+            audio_tracks: AudioTrack::default_tracks(),
             audio_clips: Vec::new(),
+            audio_overrides: std::collections::BTreeMap::new(),
             extra_sequences: Vec::new(),
         }
     }
 
-    /// Snapshots the currently active camera, actors, duration, and fps into `extra_sequences`
-    /// under `name` (replacing an existing clip if one already has the same name).
+    /// Ensures the sequence has default audio tracks (`SFX`, `Dialogue`, `Music`, `Ambience`)
+    /// and that every clip has a unique non-zero `id` and valid `track_id`.
+    pub fn ensure_audio_tracks_and_ids(&mut self) {
+        if self.audio_tracks.is_empty() {
+            self.audio_tracks = AudioTrack::default_tracks();
+        }
+        let default_track = self.audio_tracks.first().map_or(1, |t| t.id);
+        let mut next_id = self
+            .audio_clips
+            .iter()
+            .map(|c| c.id)
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        let mut seen = std::collections::HashSet::new();
+        for clip in &mut self.audio_clips {
+            if clip.id == 0 || !seen.insert(clip.id) {
+                while !seen.insert(next_id) {
+                    next_id += 1;
+                }
+                clip.id = next_id;
+                next_id += 1;
+            }
+            if !self.audio_tracks.iter().any(|t| t.id == clip.track_id) {
+                clip.track_id = default_track;
+            }
+            if clip.source.is_none() && !clip.path.trim().is_empty() {
+                clip.source = Some(AudioSource::CustomFile {
+                    path: clip.path.clone(),
+                });
+            }
+        }
+    }
+
+    pub fn next_audio_clip_id(&self) -> u64 {
+        self.audio_clips.iter().map(|c| c.id).max().unwrap_or(0) + 1
+    }
+
+    pub fn next_audio_track_id(&self) -> u64 {
+        self.audio_tracks.iter().map(|t| t.id).max().unwrap_or(0) + 1
+    }
+
+    pub fn add_audio_track(&mut self, name: impl Into<String>, bus: AudioBus) -> u64 {
+        self.ensure_audio_tracks_and_ids();
+        let id = self.next_audio_track_id();
+        self.audio_tracks.push(AudioTrack::new(id, name, bus));
+        id
+    }
+
+    pub fn add_audio_clip(&mut self, mut clip: AudioTrackClip) -> u64 {
+        self.ensure_audio_tracks_and_ids();
+        if clip.id == 0 || self.audio_clips.iter().any(|c| c.id == clip.id) {
+            clip.id = self.next_audio_clip_id();
+        }
+        if !self.audio_tracks.iter().any(|t| t.id == clip.track_id) {
+            clip.track_id = self.audio_tracks.first().map_or(1, |t| t.id);
+        }
+        let id = clip.id;
+        self.audio_clips.push(clip);
+        id
+    }
+
+    pub fn audio_clip_by_id(&self, id: u64) -> Option<&AudioTrackClip> {
+        self.audio_clips.iter().find(|c| c.id == id)
+    }
+
+    pub fn audio_clip_by_id_mut(&mut self, id: u64) -> Option<&mut AudioTrackClip> {
+        self.audio_clips.iter_mut().find(|c| c.id == id)
+    }
+
+    pub fn audio_track_by_id(&self, id: u64) -> Option<&AudioTrack> {
+        self.audio_tracks.iter().find(|t| t.id == id)
+    }
+
+    pub fn audio_track_by_id_mut(&mut self, id: u64) -> Option<&mut AudioTrack> {
+        self.audio_tracks.iter_mut().find(|t| t.id == id)
+    }
+
+    /// Returns whether `track_id` should be heard after applying per-track Mute and Solo flags.
+    pub fn is_audio_track_audible(&self, track_id: u64) -> bool {
+        let any_solo = self.audio_tracks.iter().any(|t| t.solo);
+        match self.audio_track_by_id(track_id) {
+            Some(track) => {
+                if track.muted {
+                    false
+                } else if any_solo {
+                    track.solo
+                } else {
+                    true
+                }
+            }
+            None => !any_solo,
+        }
+    }
+
+    /// Splits an existing audio clip non-destructively at `time_s`, returning the new right-hand clip ID.
+    pub fn split_audio_clip_at(
+        &mut self,
+        clip_id: u64,
+        time_s: f64,
+        decoded_duration_s: Option<f64>,
+    ) -> Option<u64> {
+        let idx = self.audio_clips.iter().position(|c| c.id == clip_id)?;
+        let clip = self.audio_clips[idx].clone();
+        let dur = clip.effective_duration(decoded_duration_s);
+        let split_offset = time_s - clip.start_time;
+        if split_offset <= 0.05 || split_offset >= dur - 0.05 {
+            return None;
+        }
+        let pitch = f64::from(clip.pitch.clamp(0.25, 4.0));
+        let source_total = decoded_duration_s
+            .or(clip.duration)
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .unwrap_or(dur * pitch + clip.trim_in + clip.trim_out);
+        let split_src_time = clip.trim_in + split_offset * pitch;
+
+        // Left half trims the tail to the split point.
+        let left = &mut self.audio_clips[idx];
+        left.trim_out = (source_total - split_src_time).max(0.0);
+        left.fade_out_s = left.fade_out_s.min((split_offset * 0.5) as f32);
+
+        // Right half starts at `time_s` with `trim_in` advanced to the split point.
+        let new_id = self.next_audio_clip_id();
+        let mut right = clip;
+        right.id = new_id;
+        right.name = format!("{} (2)", right.name);
+        right.start_time = time_s;
+        right.trim_in = split_src_time;
+        right.fade_in_s = right.fade_in_s.min(((dur - split_offset) * 0.5) as f32);
+        self.audio_clips.push(right);
+        Some(new_id)
+    }
+
+    /// Snapshots the currently active camera, actors, duration, fps, and audio tracks/clips
+    /// into `extra_sequences` under `name` (replacing an existing clip if one matches).
     pub fn save_current_as_named(&mut self, name: impl Into<String>) {
         let name = name.into();
         let snapshot = NamedSequence {
@@ -1145,6 +1646,8 @@ impl Sequence {
             fps: self.fps,
             camera: self.camera.clone(),
             actors: self.actors.clone(),
+            audio_tracks: self.audio_tracks.clone(),
+            audio_clips: self.audio_clips.clone(),
         };
         if let Some(existing) = self.extra_sequences.iter_mut().find(|s| s.name == name) {
             *existing = snapshot;
@@ -1180,6 +1683,9 @@ impl Sequence {
             self.fps = target.fps.max(1.0);
             self.camera = target.camera;
             self.actors = target.actors;
+            self.audio_tracks = target.audio_tracks;
+            self.audio_clips = target.audio_clips;
+            self.ensure_audio_tracks_and_ids();
             self.current_time = 0.0;
             self.playing = true;
             return true;
@@ -1449,6 +1955,8 @@ mod tests {
             fps: 30.0,
             camera: boss_cam,
             actors: vec![boss_actor],
+            audio_tracks: Vec::new(),
+            audio_clips: Vec::new(),
         });
 
         let names = seq.sequence_names();
@@ -1904,5 +2412,60 @@ mod tests {
         player.stop();
         assert_eq!(player.state(), CutsceneState::Idle);
         assert!(!player.is_active());
+    }
+
+    #[test]
+    fn audio_clip_legacy_json_roundtrip_and_modular_sources() {
+        let legacy_json = r#"{"name":"IntroBeat","path":".local/demo_beat.wav","start_time":1.25,"volume":0.8}"#;
+        let clip: AudioTrackClip = serde_json::from_str(legacy_json).expect("legacy audio clip");
+        assert_eq!(clip.name, "IntroBeat");
+        assert_eq!(clip.track_id, 1);
+        assert!((clip.pitch - 1.0).abs() < 1e-6);
+        assert!(clip.follow_time_scale);
+        assert_eq!(
+            clip.effective_source(),
+            AudioSource::CustomFile {
+                path: ".local/demo_beat.wav".to_string()
+            }
+        );
+
+        let mut seq = Sequence::demo();
+        let mc_id = seq.add_audio_clip(AudioTrackClip::new_minecraft(
+            0,
+            1,
+            "Floor Shatter",
+            "block.deepslate.break",
+            42,
+            6.2,
+            Some("cave_floor_break"),
+        ));
+        assert!(mc_id > 0);
+        let mc_clip = seq.audio_clip_by_id(mc_id).expect("mc clip");
+        assert_eq!(
+            mc_clip.effective_source(),
+            AudioSource::MinecraftEvent {
+                event_id: "minecraft:block.deepslate.break".to_string(),
+                variant_seed: 42
+            }
+        );
+
+        // Verify split at playhead creates two valid adjacent clips.
+        let mut long_clip = AudioTrackClip::new_custom(0, 3, "Music", "music.ogg", 0.0);
+        long_clip.duration = Some(4.0);
+        let long_id = seq.add_audio_clip(long_clip);
+        let right_id = seq
+            .split_audio_clip_at(long_id, 1.5, Some(4.0))
+            .expect("split clip");
+        let left = seq.audio_clip_by_id(long_id).unwrap();
+        let right = seq.audio_clip_by_id(right_id).unwrap();
+        assert!((left.effective_duration(Some(4.0)) - 1.5).abs() < 1e-5);
+        assert!((right.start_time - 1.5).abs() < 1e-5);
+        assert!((right.effective_duration(Some(4.0)) - 2.5).abs() < 1e-5);
+
+        // Verify mute/solo audibility logic.
+        assert!(seq.is_audio_track_audible(1));
+        seq.audio_track_by_id_mut(3).unwrap().solo = true;
+        assert!(!seq.is_audio_track_audible(1));
+        assert!(seq.is_audio_track_audible(3));
     }
 }

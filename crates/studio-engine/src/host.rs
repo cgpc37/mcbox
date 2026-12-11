@@ -5,68 +5,98 @@
 //! with zero CPU frame copies, live 3D animated actors, dynamic colored lights, right-click
 //! scene insertion, live narrative triggers/dialogues, and the infinite **Minecraft Surfer** runner.
 
-use crate::audio_engine::{MusicMode, StudioAudioEngine, StudioSfx};
+use crate::acp_bridge::{
+    AcpAgentClient, AcpInboundEvent, ControlRpcRequest, DEFAULT_ACP_BRIDGE_PORT,
+    STUDIO_ACP_DISCOVERY_REL, StudioControlServer, mcp_tool_name_to_rpc_method,
+    plan_local_director_prompt,
+};
+use crate::audio_decoder::{AudioAssetCache, decode_audio_bytes};
+use crate::audio_engine::{
+    AUDIO_TAG_ONESHOT, AUDIO_TAG_PREVIEW, AUDIO_TAG_TIMELINE_BASE, DecodedClip, DecodedPlaySpec,
+    MusicMode, StudioAudioEngine, StudioSfx, render_sfx_stereo,
+};
 use crate::block_catalog_bridge::{bake_block_icons, build_block_catalog};
+use crate::entity_preview_pass::{EntityPreviewMesh, EntityPreviewPass};
 use crate::ffmpeg_export::{
-    ExportJob, ExportStatus, VideoExportConfig, encode_mp4_for_job,
+    DEFAULT_MIXDOWN_WAV, ExportJob, ExportStatus, MIXDOWN_SAMPLE_RATE, OfflineAudioClip,
+    VideoExportConfig, encode_mp4_for_job, render_offline_mixdown_wav,
 };
 use crate::hooks::{StudioEventQueue, StudioHooks, drain_events};
+use crate::mc_sound_prepare::McSoundImporter;
 use crate::overlay_geometry::{
-    pack_rgba8, push_agent_health_bar, push_camera_frustum, push_camera_path, push_dashed_line,
-    push_doom_pickup, push_doom_projectile, push_dynamic_light_bulb, push_entity_box_uv,
-    push_fishing_rod_and_line, push_line, push_named_camera_gizmos, push_onion_skin_ghost,
-    push_particle_emitter_quads, push_physics_block, push_portal_gizmo, push_ragdoll_body,
-    push_rpg_agent_and_health_bar, push_scene_light_gizmos, push_seated_fishing_angler,
-    push_skeleton_gizmos, push_spawn_point_gizmo, push_spawner_gizmo, push_spinning_golden_coin,
-    push_stylized_timeline_actor, push_trigger_box_gizmo, push_trigger_zone_gizmo,
-    push_volumetric_spot_cone, push_voxel_fish, push_wire_box, push_wooden_fishing_boat,
-    push_world_grid,
+    build_skinned_actor_vertices, pack_rgba8, push_agent_health_bar, push_camera_frustum,
+    push_camera_path, push_cave_fall_set_and_vfx, push_dashed_line, push_doom_pickup,
+    push_doom_projectile, push_dungeons_articulated_hero, push_dungeons_chest,
+    push_dungeons_click_marker, push_dungeons_enchanted_aura, push_dungeons_ground_ring,
+    push_dungeons_impact_spark, push_dungeons_lightning_bolt, push_dungeons_loot_drop,
+    push_dungeons_projectile, push_dungeons_slash_arc, push_dynamic_light_bulb,
+    push_entity_box_uv, push_fishing_rod_and_line, push_line, push_named_camera_gizmos,
+    push_onion_skin_ghost, push_particle_emitter_quads, push_physics_block, push_portal_gizmo,
+    push_posed_cubes, push_ragdoll_body, push_rpg_agent_and_health_bar, push_scene_light_gizmos,
+    push_seated_fishing_angler, push_skeleton_gizmos, push_spawn_point_gizmo, push_spawner_gizmo,
+    push_spinning_golden_coin, push_textured_timeline_actor, push_trigger_box_gizmo,
+    push_trigger_zone_gizmo, push_volumetric_spot_cone, push_voxel_fish, push_wire_box,
+    push_wooden_fishing_boat, push_world_grid,
 };
 use crate::postfx_pass::{PostFxGpuParams, PostFxPool};
 use crate::standalone_export::{export_standalone_bundle, export_world_standalone_bundle};
 use crate::world_project::{load_world_studio_project, save_world_studio_project};
-use glam::{DVec3, IVec3, Vec3};
+use glam::{DVec3, IVec3, Mat4, Vec2, Vec3};
 use horizon_client::studio_host::{
     StudioCameraOverride, StudioFrameInject, StudioGameBridge, StudioHost, StudioWorldProjectInfo,
     StudioWorldProjectRequest, StudioWorldTemplate,
 };
 use horizon_client_render::dynamic_light;
 use horizon_client_render::render_views::WorldView;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use studio_cinematics::{
-    AspectRatioGuide, LightKind, PostFxPreset, PostFxStack, PostFxTransition, TimeOfDayTransition,
+    AspectRatioGuide, LightKind, ParticleKind, PostFxPreset, PostFxStack, PostFxTransition,
+    TimeOfDayTransition,
 };
-use studio_editor::gizmo::GizmoMode;
+use studio_editor::acp_chat::{AcpAgentPreset, AcpConnectionStatus, AcpUiAction, ChatTaskItem};
+use studio_editor::audio_waveform::{AudioDecodeState, McSoundCatalogEntry};
+use studio_editor::gizmo::{GizmoMode, screen_to_world_ray};
 use studio_editor::play_session::PLAY_SUMMON_TAG;
 use studio_editor::runtime_bridge;
 use studio_editor::showcase_experiences::{
-    build_animation_sandbox_experience, build_doomcraft_fps_experience, build_emerald_vale_blocks,
-    build_emerald_vale_rpg_experience, build_narrative_adventure_experience,
-    build_riverfront_fishing_experience, build_sidescroller_2d_experience,
-    build_subway_surfer_experience,
+    CAVE_FALL_BREAK_TIME_S, build_animation_sandbox_experience, build_cave_fall_animation_experience,
+    build_cave_fall_world_blocks, build_doomcraft_fps_experience, build_emerald_vale_blocks,
+    build_emerald_vale_rpg_experience, build_minecraft_dungeons_experience,
+    build_narrative_adventure_experience, build_riverfront_fishing_experience,
+    build_sidescroller_2d_experience, build_subway_surfer_experience,
 };
 use studio_editor::ui::{
-    LiveEntityEntry, PRIMARY_VIEWPORT_ID, Selection, StudioCommand, StudioRuntimeMode,
-    StudioShowcaseKind, StudioState, StudioTab, ViewportCameraBinding, ViewportId,
-    ViewportLayoutPreset, ViewportSlot, Workspace, apply_theme,
+    BuiltinPropKind, LiveEntityEntry, PRIMARY_VIEWPORT_ID, Selection, StudioCommand,
+    StudioRuntimeMode, StudioShowcaseKind, StudioState, StudioTab, ViewportCameraBinding,
+    ViewportId, ViewportLayoutPreset, ViewportSlot, Workspace, apply_theme,
+    build_builtin_prop_model, rig_palette_for_skin,
 };
 use studio_editor::voxel_edit::{
     ExtrudeMode, VoxelDelta, VoxelEditTool, VoxelHit, VoxelTransaction, compute_coplanar_region,
     compute_extrude_cells, compute_wall_line_cells, expand_with_mirror,
 };
 use studio_gameplay::{
-    CameraOverrideMode, DoomEnemyKind, DoomFpsEngine, DoomInput, DoomPhase, DoomProjectileKind,
-    DoomWeaponKind, FishSpecies, FishingEngine, FishingInput, FishingPhase, GameDataSubTab,
-    HudOverrideMode, InteractKey, InteractionKind, LaneRunnerConfig, PlayGamemode,
-    PlayerControllerMode, RpgCommand, SideScrollerEngine, SideScrollerInput, SideScrollerPhase,
-    SurferEngine, SurferInput, SurferObstacleKind, SurferPhase, WorldInteraction,
-    build_fishing_river_blocks, build_sidescroller_world_blocks, compute_mode_camera_override,
+    ArtifactKind, CameraOverrideMode, DUNGEONS_GLADE_CAMPFIRE_OFFSET, DoomEnemyKind,
+    DoomFpsEngine, DoomInput, DoomPhase, DoomProjectileKind, DoomWeaponKind,
+    DungeonsClickMarkerKind, DungeonsEngine, DungeonsInput, DungeonsLootKind, DungeonsPhase,
+    DungeonsTelegraphKind, DungeonsUiAction, FishSpecies,
+    FishingEngine, FishingInput, FishingPhase,
+    GameDataSubTab, HudOverrideMode, InteractKey, InteractionKind, ItemRarity,
+    LaneRunnerConfig, ModeCameraOverride, PlayGamemode, PlayerControllerMode, RpgCommand,
+    SideScrollerEngine, SideScrollerInput, SideScrollerPhase, SurferEngine, SurferInput,
+    SurferObstacleKind, SurferPhase, WorldInteraction, build_dungeons_world_blocks,
+    build_fishing_river_blocks, build_sidescroller_world_blocks, compute_isometric_arpg_camera,
+    compute_mode_camera_override,
 };
 use studio_hmod::{StudioModProject, export_dev_mod_dir, export_hmod_archive};
 use studio_logic::{LogicEffect, LogicEvent, NodeKind};
 use studio_rigging::skin::SkinAtlas;
-use studio_timeline::Sequence;
+use studio_timeline::{
+    AudioBus, AudioSource, AudioTrackClip, BoneId, CameraPose, Interpolation, RigTrack, Sequence,
+    SequencerEventKind,
+};
 use studio_world::{Schematic, WorldProject, WorldTemplate, sanitize_folder_name};
 use winit::event::{DeviceEvent, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -74,6 +104,74 @@ use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 /// Synthetic `WorldView` ID used if the primary viewport (`id = 0`) is switched to an
 /// orthographic binding (`OrthoTop` / `OrthoFront` / `OrthoRight`).
 const ORTHO_PRIMARY_VIEW_ID: u64 = 9_999;
+
+/// Target destination for an asynchronous native OS audio file picker dialog.
+#[derive(Clone, Debug)]
+enum AudioFilePickTarget {
+    Clip {
+        clip_id: Option<u64>,
+        track_id: Option<u64>,
+        start_time: f64,
+    },
+    Override {
+        cue_key: String,
+    },
+}
+
+/// Spawns a non-blocking native OS file picker for `.wav`, `.ogg`, `.mp3`, and `.flac` files
+/// without introducing any `unsafe` code or stalling the 120 FPS render thread.
+fn spawn_native_audio_file_picker(
+    target: AudioFilePickTarget,
+) -> std::sync::mpsc::Receiver<(AudioFilePickTarget, Option<PathBuf>)> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("studio-audio-file-picker".into())
+        .spawn(move || {
+            let picked = pick_audio_file_blocking();
+            let _ = tx.send((target, picked));
+        });
+    rx
+}
+
+#[cfg(target_os = "windows")]
+fn pick_audio_file_blocking() -> Option<PathBuf> {
+    let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = 'Select Audio File — MC Rust Studio'
+$dlg.Filter = 'Audio Files (*.wav;*.ogg;*.mp3;*.flac)|*.wav;*.ogg;*.mp3;*.flac|All Files (*.*)|*.*'
+$dlg.Multiselect = $false
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    [Console]::Out.Write($dlg.FileName)
+}
+"#;
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-Command", script])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path_str = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if path_str.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path_str))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pick_audio_file_blocking() -> Option<PathBuf> {
+    None
+}
+
+/// Computes equal-power stereo `(gain_l, gain_r)` from linear `gain` and pan in `-1.0..=1.0`.
+fn stereo_gains(gain: f32, pan: f32) -> (f32, f32) {
+    let g = gain.clamp(0.0, 2.5);
+    let p = pan.clamp(-1.0, 1.0);
+    let angle = (p + 1.0) * std::f32::consts::FRAC_PI_4;
+    (g * angle.cos() * std::f32::consts::SQRT_2 * 0.70710677, g * angle.sin() * std::f32::consts::SQRT_2 * 0.70710677)
+}
 
 /// Studio-level CLI launch options parsed before handing Horizon flags to `entry::prepare_with_args`.
 #[derive(Clone, Debug)]
@@ -109,10 +207,17 @@ pub struct StudioLaunchConfig {
     pub outliner_filter: Option<String>,
     pub rpg_autoplay: Option<String>,
     pub sidescroller_autoplay_frames: u32,
+    pub dungeons_autoplay_frames: u32,
+    pub dungeons_open_inventory_on_settle: bool,
+    pub dungeons_open_hero_select_on_settle: bool,
+    pub dungeons_hero_skin: Option<String>,
+    pub dungeons_chest_demo: bool,
     pub postfx_preset: Option<PostFxPreset>,
     pub smoke_mode: bool,
     pub ui_screenshot: Option<PathBuf>,
     pub screenshot_settle_frames: u32,
+    pub acp_port: u16,
+    pub seek_time_s: Option<f64>,
 }
 
 impl Default for StudioLaunchConfig {
@@ -149,10 +254,17 @@ impl Default for StudioLaunchConfig {
             outliner_filter: None,
             rpg_autoplay: None,
             sidescroller_autoplay_frames: 0,
+            dungeons_autoplay_frames: 0,
+            dungeons_open_inventory_on_settle: false,
+            dungeons_open_hero_select_on_settle: false,
+            dungeons_hero_skin: None,
+            dungeons_chest_demo: false,
             postfx_preset: None,
             smoke_mode: false,
             ui_screenshot: None,
             screenshot_settle_frames: 90,
+            acp_port: DEFAULT_ACP_BRIDGE_PORT,
+            seek_time_s: None,
         }
     }
 }
@@ -183,6 +295,10 @@ impl StudioLaunchConfig {
             && self.outliner_filter.is_none()
             && self.rpg_autoplay.is_none()
             && self.sidescroller_autoplay_frames == 0
+            && self.dungeons_autoplay_frames == 0
+            && !self.dungeons_open_inventory_on_settle
+            && !self.dungeons_open_hero_select_on_settle
+            && !self.dungeons_chest_demo
             && !self.surfer_capture_intro
             && self.surfer_autoplay_frames == 0
             && !self.surfer_trigger_bust
@@ -191,6 +307,7 @@ impl StudioLaunchConfig {
             && !self.fishing_capture_intro
             && !self.fishing_capture_reel
             && !self.fishing_capture_catch
+            && self.seek_time_s.is_none()
     }
 }
 
@@ -207,6 +324,30 @@ struct DoomHeldKeys {
     fire_mouse: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct DungeonsHeldKeys {
+    w: bool,
+    s: bool,
+    a: bool,
+    d: bool,
+    shift: bool,
+    lmb: bool,
+    melee_key: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct DungeonsPendingInput {
+    click_move_target: Option<Vec3>,
+    melee_pressed: bool,
+    ranged_pressed: bool,
+    roll_pressed: bool,
+    potion_pressed: bool,
+    artifact_pressed: [bool; 3],
+    interact_pressed: bool,
+    toggle_inventory_pressed: bool,
+    zoom_delta: f32,
+}
+
 struct GpuUiRuntime {
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
@@ -214,9 +355,12 @@ struct GpuUiRuntime {
     egui_state: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
     postfx_pool: PostFxPool,
+    entity_preview: Option<EntityPreviewPass>,
     viewport_textures: BTreeMap<ViewportId, egui::TextureId>,
     /// Keep the baked block icon atlas alive inside egui's texture manager.
     _block_icon_handle: Option<egui::TextureHandle>,
+    /// Keep captured AI Chat viewport thumbnail textures alive inside egui's texture manager.
+    chat_snapshot_handles: Vec<egui::TextureHandle>,
 }
 
 /// Main MC Rust Studio V4/V5 host embedding real `horizon-client` Minecraft 26.3 in-process.
@@ -226,6 +370,7 @@ pub struct McRustStudioHost {
     state: StudioState,
     gpu: Option<GpuUiRuntime>,
     skin_atlas: SkinAtlas,
+    entity_preview_mesh_cache: BTreeMap<String, Option<EntityPreviewMesh>>,
 
     // Input & Play Mode state
     modifiers: ModifiersState,
@@ -282,6 +427,20 @@ pub struct McRustStudioHost {
     sidescroller_input: SideScrollerInput,
     sidescroller_enemy_entities: BTreeMap<u32, u32>,
     sidescroller_autoplay_elapsed: u32,
+
+    // Live Minecraft Dungeons — Creeper Woods isometric ARPG runtime & Horizon entity tracking
+    dungeons_keys: DungeonsHeldKeys,
+    dungeons_pending_input: DungeonsPendingInput,
+    dungeons_tracked_entities: BTreeSet<u32>,
+    dungeons_autoplay_elapsed: u32,
+    dungeons_last_elapsed_s: f32,
+    dungeons_last_creeper_fusing: bool,
+    dungeons_inventory_opened_auto: bool,
+    dungeons_drag_marker_cooldown: f32,
+    dungeons_hero_select_opened_auto: bool,
+    dungeons_hero_scroll_cooldown: f32,
+    dungeons_chest_demo_staged: bool,
+
     physics_demo_elapsed: u32,
 
     // Real-time non-blocking PostFX & Day/Night transitions + pending live WGSL shader update
@@ -289,8 +448,15 @@ pub struct McRustStudioHost {
     time_transition: Option<TimeOfDayTransition>,
     pending_custom_wgsl: Option<Option<String>>,
 
-    // Real-time stereo procedural audio synthesizer (`cpal 0.16`)
+    // Real-time stereo procedural & decoded audio engine (`cpal 0.16` + `symphonia 0.5`)
     audio: StudioAudioEngine,
+    audio_cache: AudioAssetCache,
+    mc_sound_importer: McSoundImporter,
+    active_timeline_audio_clips: BTreeSet<u64>,
+    last_audio_timeline_time: f64,
+    was_audio_timeline_playing: bool,
+    pending_audio_preview: Option<(AudioSource, Option<String>, f32, f32)>,
+    audio_file_picker_rx: Option<std::sync::mpsc::Receiver<(AudioFilePickTarget, Option<PathBuf>)>>,
     current_music_mode: MusicMode,
 
     // Automated screenshot / smoke / offline FFmpeg export state
@@ -300,6 +466,14 @@ pub struct McRustStudioHost {
     welcome_hub_triggered: bool,
     export_job: Option<ExportJob>,
     export_status: ExportStatus,
+
+    // V14 Live ACP Client & Localhost 15-Tool RPC/MCP Server + Cave Fall Short runtime
+    control_server: Option<StudioControlServer>,
+    acp_client: Option<AcpAgentClient>,
+    cave_fall_floor_broken: bool,
+    cave_fall_night_mode: bool,
+    seek_time_applied: bool,
+    pending_chat_snapshot_path: Option<(PathBuf, String)>,
 }
 
 impl McRustStudioHost {
@@ -311,12 +485,31 @@ impl McRustStudioHost {
         state.standalone_mode = config.standalone_mode;
         audio.set_volume(state.audio_volume);
         audio.set_muted(state.audio_muted);
+        let control_server = match StudioControlServer::start(
+            config.acp_port,
+            Some(PathBuf::from(STUDIO_ACP_DISCOVERY_REL)),
+        ) {
+            Ok(server) => {
+                let port = server.port();
+                state.acp_chat.bridge_port = port;
+                state.acp_chat.bridge_listening = true;
+                state.acp_chat.last_activity_pill = format!("ACP Bridge :{port} | Ready");
+                Some(server)
+            }
+            Err(err) => {
+                eprintln!("[studio-engine] ACP Control Server warning: {err}");
+                state.acp_chat.bridge_listening = false;
+                state.acp_chat.last_activity_pill = "ACP Bridge offline".to_owned();
+                None
+            }
+        };
         Self {
             config,
             events,
             state,
             gpu: None,
             skin_atlas: SkinAtlas::new(),
+            entity_preview_mesh_cache: BTreeMap::new(),
             modifiers: ModifiersState::empty(),
             play_cursor_captured: false,
             cursor_pos_px: [0.0, 0.0],
@@ -356,11 +549,29 @@ impl McRustStudioHost {
             sidescroller_input: SideScrollerInput::default(),
             sidescroller_enemy_entities: BTreeMap::new(),
             sidescroller_autoplay_elapsed: 0,
+            dungeons_keys: DungeonsHeldKeys::default(),
+            dungeons_pending_input: DungeonsPendingInput::default(),
+            dungeons_tracked_entities: BTreeSet::new(),
+            dungeons_autoplay_elapsed: 0,
+            dungeons_last_elapsed_s: 0.0,
+            dungeons_last_creeper_fusing: false,
+            dungeons_inventory_opened_auto: false,
+            dungeons_drag_marker_cooldown: 0.0,
+            dungeons_hero_select_opened_auto: false,
+            dungeons_hero_scroll_cooldown: 0.0,
+            dungeons_chest_demo_staged: false,
             physics_demo_elapsed: 0,
             postfx_transition: None,
             time_transition: None,
             pending_custom_wgsl: None,
             audio,
+            audio_cache: AudioAssetCache::new(),
+            mc_sound_importer: McSoundImporter::default(),
+            active_timeline_audio_clips: BTreeSet::new(),
+            last_audio_timeline_time: 0.0,
+            was_audio_timeline_playing: false,
+            pending_audio_preview: None,
+            audio_file_picker_rx: None,
             current_music_mode: MusicMode::Off,
             pending_ui_screenshot,
             screenshot_taken: false,
@@ -368,6 +579,12 @@ impl McRustStudioHost {
             welcome_hub_triggered: false,
             export_job: None,
             export_status: ExportStatus::Idle,
+            control_server,
+            acp_client: None,
+            cave_fall_floor_broken: false,
+            cave_fall_night_mode: false,
+            seek_time_applied: false,
+            pending_chat_snapshot_path: None,
         }
     }
 
@@ -379,6 +596,13 @@ impl McRustStudioHost {
         self.rpg_static_npc_yaw.clear();
         self.narrative_npc_entities.clear();
         self.sidescroller_enemy_entities.clear();
+        self.dungeons_tracked_entities.clear();
+        for enemy in &mut self.state.dungeons_engine.enemies {
+            enemy.horizon_entity_id = None;
+        }
+        for npc in &mut self.state.dungeons_engine.npcs {
+            npc.horizon_entity_id = None;
+        }
         self.pie_spawned_entity_ids.clear();
     }
 
@@ -401,6 +625,7 @@ impl McRustStudioHost {
             || self.state.doom_active
             || self.state.fishing_active
             || self.state.sidescroller_active
+            || self.state.dungeons_active
         {
             bridge.set_gamemode("adventure");
         }
@@ -507,6 +732,7 @@ impl McRustStudioHost {
         self.rpg_static_npc_yaw.clear();
         self.narrative_npc_entities.clear();
         self.sidescroller_enemy_entities.clear();
+        self.dungeons_tracked_entities.clear();
         self.pie_spawned_entity_ids.clear();
         self.state.active_showcase = Some(kind);
         self.state.play_gamemode_override = None;
@@ -514,6 +740,14 @@ impl McRustStudioHost {
         self.surfer_autoplay_elapsed = 0;
         self.doom_autoplay_elapsed = 0;
         self.doom_keys = DoomHeldKeys::default();
+        self.dungeons_keys = DungeonsHeldKeys::default();
+        self.dungeons_pending_input = DungeonsPendingInput::default();
+        self.dungeons_autoplay_elapsed = 0;
+        self.dungeons_last_elapsed_s = 0.0;
+        self.dungeons_last_creeper_fusing = false;
+        self.dungeons_inventory_opened_auto = false;
+        self.dungeons_drag_marker_cooldown = 0.0;
+        self.dungeons_hero_select_opened_auto = false;
         self.pending_block_edits.clear();
         self.auto_demo_triggered = false;
         self.audio.play(StudioSfx::UiClick);
@@ -567,6 +801,18 @@ impl McRustStudioHost {
                 build_emerald_vale_rpg_experience(),
                 surface_y64_superflat_template(202608),
             ),
+            StudioShowcaseKind::MinecraftDungeons => (
+                "minecraft_dungeons",
+                "Minecraft Dungeons — Creeper Woods",
+                build_minecraft_dungeons_experience(),
+                surface_y64_superflat_template(202611),
+            ),
+            StudioShowcaseKind::CaveFallShort => (
+                "cave_fall_short",
+                "The Sign in the Dark",
+                build_cave_fall_animation_experience(),
+                surface_y64_superflat_template(202614),
+            ),
         };
 
         self.state.sequence = sequence;
@@ -576,6 +822,11 @@ impl McRustStudioHost {
         self.state.doom_active = kind == StudioShowcaseKind::DoomcraftFps;
         self.state.fishing_active = kind == StudioShowcaseKind::RiverfrontFishing;
         self.state.sidescroller_active = kind == StudioShowcaseKind::SideScroller2D;
+        self.state.dungeons_active = kind == StudioShowcaseKind::MinecraftDungeons;
+        self.state.cave_fall_active = kind == StudioShowcaseKind::CaveFallShort;
+        self.cave_fall_floor_broken = false;
+        self.cave_fall_night_mode = false;
+        self.seek_time_applied = false;
         self.fishing_demo_elapsed = 0;
         self.sidescroller_autoplay_elapsed = 0;
         self.pending_showcase = Some(kind);
@@ -998,6 +1249,173 @@ impl McRustStudioHost {
                     "Emerald Vale RPG loaded (100% Data-Driven V8: Quests, Stats, Items, Shop, FSM, Sequencer & Portals)!"
                         .to_owned();
             }
+            StudioShowcaseKind::MinecraftDungeons => {
+                self.state.surfer_active = false;
+                self.state.doom_active = false;
+                self.state.fishing_active = false;
+                self.state.sidescroller_active = false;
+                self.state.dungeons_active = true;
+                self.pending_block_edits.clear();
+                self.dungeons_keys = DungeonsHeldKeys::default();
+                self.dungeons_pending_input = DungeonsPendingInput::default();
+                self.dungeons_autoplay_elapsed = 0;
+                self.dungeons_last_elapsed_s = 0.0;
+                self.dungeons_last_creeper_fusing = false;
+                self.dungeons_inventory_opened_auto = false;
+                self.dungeons_drag_marker_cooldown = 0.0;
+                self.dungeons_hero_select_opened_auto = false;
+                self.dungeons_hero_scroll_cooldown = 0.0;
+                self.dungeons_chest_demo_staged = false;
+
+                let origin = IVec3::new(0, 64, 0);
+                let mut dg_cfg = self.state.dungeons_engine.config.clone();
+                if let Some(ref skin) = self.config.dungeons_hero_skin {
+                    dg_cfg.hero_skin = skin.to_ascii_lowercase();
+                }
+                self.state.dungeons_engine = DungeonsEngine::with_config(origin, dg_cfg);
+
+                // Stamp complete 4-zone Creeper Woods -> Ember Citadel world fast!
+                let world_blocks = build_dungeons_world_blocks(origin);
+                if !world_blocks.is_empty() {
+                    let _ = bridge.bulk_edit_blocks_fast(&world_blocks);
+                }
+
+                let _ = bridge.run_command_async("gamerule send_command_feedback false");
+                let _ = bridge.run_command_async("gamerule spawn_mobs false");
+                let _ = bridge.run_command_async("gamerule spawn_monsters false");
+                self.despawn_all_non_player_entities(bridge);
+                bridge.set_time_of_day(13400); // Atmospheric Creeper Woods moonlit dusk (mobs never burn in sunlight!)
+                self.state.time_of_day = 13400.0 / 24_000.0;
+                bridge.set_editor_paused(false);
+
+                let spawn = self.state.dungeons_engine.hero_glade_pos();
+                bridge.set_player_pose(
+                    spawn.as_dvec3(),
+                    28.0,
+                    0.0,
+                    Some(DVec3::ZERO),
+                );
+                self.sync_dungeons_horizon_entities(bridge);
+
+                self.state.world_spawn = spawn;
+                self.state.engine_overrides.hud_mode = HudOverrideMode::CustomOnly;
+                self.state.engine_overrides.camera_mode = CameraOverrideMode::IsometricArpg;
+                self.state.engine_overrides.cinematics_fx = true;
+                self.state.show_main_menu = false;
+
+                for vp in &mut self.state.viewports {
+                    vp.editor_camera.target = Vec3::new(0.5, 65.2, 10.5);
+                    vp.editor_camera.distance = 20.0;
+                    vp.editor_camera.yaw = 0.78;
+                    vp.editor_camera.pitch = 0.68;
+                }
+
+                let explicit_editor_workspace = self.config.workspace.is_some()
+                    && !self.config.start_in_play_mode
+                    && !self.config.standalone_mode
+                    && self.config.dungeons_autoplay_frames == 0
+                    && !self.config.dungeons_open_inventory_on_settle
+                    && !self.config.dungeons_open_hero_select_on_settle
+                    && !self.config.dungeons_chest_demo;
+                if !explicit_editor_workspace {
+                    if self.config.workspace.is_none() && !self.state.standalone_mode {
+                        self.state.set_workspace(Workspace::Playtest);
+                    }
+                    if self.config.start_in_play_mode
+                        || self.config.standalone_mode
+                        || self.config.dungeons_autoplay_frames > 0
+                        || self.config.dungeons_open_inventory_on_settle
+                        || self.config.dungeons_open_hero_select_on_settle
+                        || self.config.dungeons_chest_demo
+                        || self.config.showcase != Some(StudioShowcaseKind::MinecraftDungeons)
+                    {
+                        self.state.enter_play_mode();
+                        self.apply_effective_play_gamemode(bridge);
+                    }
+                }
+                if self.state.standalone_mode
+                    && let Some(win) = bridge.window()
+                {
+                    win.set_title("Minecraft Dungeons — Creeper Woods | MC Rust Studio");
+                }
+                self.play_cursor_captured = false;
+                bridge.set_cursor_captured(false);
+                self.state.status_message =
+                    "Minecraft Dungeons — Creeper Woods ready! LMB Move/Melee • RMB Bow • Space Roll • 1/2/3 Artifacts • E Potion • F Interact • I Inventory"
+                        .to_owned();
+            }
+            StudioShowcaseKind::CaveFallShort => {
+                let orig = IVec3::new(0, 64, 0);
+                self.state.surfer_active = false;
+                self.state.doom_active = false;
+                self.state.fishing_active = false;
+                self.state.sidescroller_active = false;
+                self.state.dungeons_active = false;
+                self.state.cave_fall_active = true;
+                self.state.cave_fall_origin = orig;
+                self.state.cave_fall_break_time = CAVE_FALL_BREAK_TIME_S;
+                self.cave_fall_floor_broken = false;
+                self.cave_fall_night_mode = false;
+                self.pending_block_edits.clear();
+
+                let blocks = build_cave_fall_world_blocks(orig);
+                if !blocks.is_empty() {
+                    let _ = bridge.bulk_edit_blocks_fast(&blocks);
+                }
+
+                let _ = bridge.run_command_async("gamerule send_command_feedback false");
+                let _ = bridge.run_command_async("gamerule spawn_mobs false");
+                let _ = bridge.run_command_async("gamerule spawn_monsters false");
+                self.despawn_all_non_player_entities(bridge);
+                // Crisp daylight above ground so the sealed cavern below stays pitch dark except for the spotlight shaft
+                bridge.set_time_of_day(4500);
+                bridge.set_player_pose(DVec3::new(16.5, 64.0, 16.5), 135.0, 6.0, None);
+                self.state.world_spawn = orig.as_vec3();
+                self.state.voxel.enabled = false;
+                self.state.selection = Selection::WorldStage;
+                self.state.selection_set.set_only(Selection::WorldStage);
+                self.state.overlays.show_trigger_zone = false;
+                self.state.engine_overrides.cinematics_fx = true;
+                self.state.cinematics.postfx.enabled = true;
+
+                for vp in &mut self.state.viewports {
+                    vp.editor_camera.target = Vec3::new(0.5, 65.4, 1.5);
+                    vp.editor_camera.distance = 12.5;
+                    vp.editor_camera.yaw = 0.55;
+                    vp.editor_camera.pitch = 0.24;
+                }
+                {
+                    let primary = self.state.primary_viewport_mut();
+                    primary.camera_binding = ViewportCameraBinding::DirectorTimeline;
+                    primary.show_gizmos = false;
+                }
+
+                if let Some(seek_t) = self.config.seek_time_s {
+                    self.state.sequence.current_time =
+                        seek_t.clamp(0.0, self.state.sequence.duration);
+                    self.state.sequence.playing = false;
+                    self.seek_time_applied = true;
+                } else {
+                    self.state.sequence.current_time = 0.0;
+                    self.state.sequence.playing = true;
+                }
+
+                if self.config.workspace.is_none() && !self.state.standalone_mode {
+                    self.state.set_workspace(Workspace::Animate);
+                }
+                if self.state.standalone_mode {
+                    self.state.enter_play_mode();
+                    self.apply_effective_play_gamemode(bridge);
+                    if let Some(win) = bridge.window() {
+                        win.set_title("The Sign in the Dark | MC Rust Studio");
+                    }
+                }
+                self.play_cursor_captured = false;
+                bridge.set_cursor_captured(false);
+                self.state.status_message =
+                    "The Sign in the Dark (Cave Fall Short) ready — Space to play/pause or scrub the timeline!"
+                        .to_owned();
+            }
         }
 
         // Persist the Studio sidecar inside saves/<world>/studio/ immediately!
@@ -1229,6 +1647,10 @@ impl McRustStudioHost {
                 self.state.doom_active = folder_name == Some("doomcraft_fps");
                 self.state.fishing_active = folder_name == Some("riverfront_fishing");
                 self.state.sidescroller_active = folder_name == Some("sidescroller_2d");
+                self.state.dungeons_active = folder_name == Some("minecraft_dungeons");
+                self.state.cave_fall_active = folder_name == Some("cave_fall_short");
+                self.cave_fall_floor_broken = false;
+                self.cave_fall_night_mode = false;
 
                 if let Some(name) = bridge.active_world_name() {
                     self.state.active_experience_name = name;
@@ -1435,10 +1857,28 @@ impl McRustStudioHost {
         let _ = bridge.bulk_edit_blocks_fast(&batch);
     }
 
-    /// Synchronizes procedural background music with the active Studio showcase & phase.
+    /// Synchronizes procedural background music with the active Studio showcase, `SceneRules.music`, & phase.
     fn sync_audio_music_mode(&mut self) {
+        let scene_music = self
+            .state
+            .scene_registry
+            .scene(&self.state.current_scene)
+            .and_then(|s| s.rules.music.as_deref())
+            .map(str::to_ascii_lowercase);
         let desired = if self.state.runtime_mode != StudioRuntimeMode::PlayInHorizon {
             MusicMode::Off
+        } else if let Some(ref m) = scene_music {
+            if m.contains("off") || m.contains("none") || m.contains("silent") {
+                MusicMode::Off
+            } else if m.contains("fish") || m.contains("river") || m.contains("cozy") {
+                MusicMode::RiverFishing
+            } else if m.contains("doom") || m.contains("metal") || m.contains("boss") {
+                MusicMode::DoomMetal
+            } else if m.contains("surfer") || m.contains("arcade") || m.contains("2d") {
+                MusicMode::SurferArcade
+            } else {
+                MusicMode::NarrativeAmbient
+            }
         } else if self.state.fishing_active {
             MusicMode::RiverFishing
         } else if self.state.sidescroller_active {
@@ -1460,6 +1900,27 @@ impl McRustStudioHost {
                 DoomPhase::Playing => MusicMode::DoomMetal,
                 DoomPhase::TitleMenu | DoomPhase::Victory | DoomPhase::Dead => MusicMode::Off,
             }
+        } else if self.state.dungeons_active {
+            match self.state.dungeons_engine.phase {
+                DungeonsPhase::Playing => {
+                    if self.state.dungeons_engine.boss_engaged
+                        && !self.state.dungeons_engine.boss_defeated
+                    {
+                        MusicMode::DoomMetal
+                    } else {
+                        MusicMode::NarrativeAmbient
+                    }
+                }
+                DungeonsPhase::InventoryOpen
+                | DungeonsPhase::CampShop { .. }
+                | DungeonsPhase::ControlsModal => MusicMode::NarrativeAmbient,
+                DungeonsPhase::TitleMenu
+                | DungeonsPhase::HeroSelect
+                | DungeonsPhase::Victory
+                | DungeonsPhase::Defeat => {
+                    MusicMode::Off
+                }
+            }
         } else {
             MusicMode::NarrativeAmbient
         };
@@ -1467,6 +1928,685 @@ impl McRustStudioHost {
         if desired != self.current_music_mode {
             self.current_music_mode = desired;
             self.audio.set_music(desired);
+        }
+    }
+
+    /// Populates `StudioState.mc_sound_catalog` from Horizon's live local `SoundRegistry`.
+    fn refresh_mc_sound_catalog(&mut self, bridge: &StudioGameBridge<'_, '_>) {
+        self.state.mc_sounds_prepared = bridge.has_prepared_sounds();
+        self.state.mc_sound_catalog = bridge
+            .list_sound_events()
+            .into_iter()
+            .map(|e| McSoundCatalogEntry {
+                id: e.id,
+                category: e.category,
+                subtitle: e.subtitle,
+                variants: e.variants,
+                stream: e.stream,
+                attenuation_distance: e.attenuation_distance,
+            })
+            .collect();
+    }
+
+    /// Resolves a creator custom audio path relative to either the active world project directory
+    /// (supporting portable Standalone bundles with `studio/audio/<file>`) or the current workspace.
+    fn resolve_custom_audio_path(raw: &str, bridge: &StudioGameBridge<'_, '_>) -> PathBuf {
+        let p = PathBuf::from(raw.trim());
+        if p.is_absolute() || p.is_file() {
+            return p;
+        }
+        if let Some(world_dir) = bridge.active_world_dir() {
+            let candidate = world_dir.join(&p);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        p
+    }
+
+    /// Ensures `source` is cached (or queued asynchronously) in `self.audio_cache` and returns its
+    /// decoded PCM if ready. When a `MinecraftEvent` is requested before the user imports local
+    /// legal Minecraft sounds, transparently falls back to `fallback_sfx` if supplied.
+    fn ensure_source_cached(
+        &mut self,
+        source: &AudioSource,
+        fallback_sfx: Option<&str>,
+        bridge: &StudioGameBridge<'_, '_>,
+    ) -> Option<Arc<DecodedClip>> {
+        let key = source.cache_key();
+        match source {
+            AudioSource::CustomFile { path } => {
+                let trimmed = path.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                let resolved = Self::resolve_custom_audio_path(trimmed, bridge);
+                self.audio_cache.ensure_file(&key, &resolved);
+                self.audio_cache.get_ready(&key)
+            }
+            AudioSource::MinecraftEvent {
+                event_id,
+                variant_seed,
+            } => {
+                if let Some(clip) = self.audio_cache.get_ready(&key) {
+                    return Some(clip);
+                }
+                if self.audio_cache.ui_state_for(&key).is_none() {
+                    if let Some((bytes, rel)) =
+                        bridge.resolve_mc_sound_ogg_bytes(event_id, *variant_seed)
+                    {
+                        self.audio_cache.ensure_memory_ogg(&key, bytes, rel);
+                    } else {
+                        let msg = if self.state.mc_sounds_prepared {
+                            format!("Event `{event_id}` not found in local prepared sounds")
+                        } else {
+                            "Local MC sounds not imported yet".to_owned()
+                        };
+                        self.audio_cache.mark_failed_if_absent(&key, msg);
+                    }
+                }
+                if let Some(clip) = self.audio_cache.get_ready(&key) {
+                    return Some(clip);
+                }
+                if let Some(fb) = fallback_sfx {
+                    let fb_key = format!("sfx:{}", fb.trim().to_ascii_lowercase());
+                    let sr = self.audio.sample_rate();
+                    return self.audio_cache.ensure_studio_sfx(&fb_key, fb, sr);
+                }
+                None
+            }
+            AudioSource::StudioSfx { key: sfx_key } => {
+                let sr = self.audio.sample_rate();
+                self.audio_cache.ensure_studio_sfx(&key, sfx_key, sr)
+            }
+        }
+    }
+
+    /// Plays any modular [`AudioSource`] immediately (or queues it to play as soon as async decode completes).
+    fn play_audio_source_now(
+        &mut self,
+        source: &AudioSource,
+        fallback_sfx: Option<&str>,
+        volume: f32,
+        pitch: f32,
+        tag: u64,
+        bridge: &StudioGameBridge<'_, '_>,
+    ) {
+        if let Some(clip) = self.ensure_source_cached(source, fallback_sfx, bridge) {
+            let (gain_l, gain_r) = stereo_gains(volume, 0.0);
+            let dur = clip.duration_s;
+            self.audio.play_decoded(DecodedPlaySpec {
+                clip,
+                tag,
+                start_offset_s: 0.0,
+                trim_in_s: 0.0,
+                trim_end_s: dur,
+                fade_in_s: 0.0,
+                fade_out_s: 0.0,
+                gain_l,
+                gain_r,
+                pitch,
+                looping: false,
+            });
+            if tag == AUDIO_TAG_PREVIEW {
+                self.pending_audio_preview = None;
+            }
+        } else if tag == AUDIO_TAG_PREVIEW {
+            self.pending_audio_preview = Some((
+                source.clone(),
+                fallback_sfx.map(str::to_owned),
+                volume,
+                pitch,
+            ));
+        }
+    }
+
+    /// Unified modular sound cue router replacing the legacy lossy substring matcher.
+    ///
+    /// Priority:
+    /// 1. Project `sequence.audio_overrides` (`CustomFile` / `MinecraftEvent` / `StudioSfx`)
+    /// 2. Direct creator custom audio file path (if `sound` points to a `.wav`/`.ogg`/`.mp3`/`.flac` on disk)
+    /// 3. Direct local legal Minecraft sound event (when `sound` looks like `minecraft:*` / `a.b.c`
+    ///    and Horizon's `SoundRegistry` has prepared sounds — zero server lag & zero double-play!)
+    /// 4. Full 37-variant `StudioSfx::by_key` procedural fallback
+    fn play_logical_sound_cue(
+        &mut self,
+        sound: &str,
+        volume: f32,
+        bridge: &mut StudioGameBridge<'_, '_>,
+    ) {
+        self.play_logical_sound_cue_pitched(sound, volume, 1.0, None, bridge);
+    }
+
+    fn play_logical_sound_cue_pitched(
+        &mut self,
+        sound: &str,
+        volume: f32,
+        pitch: f32,
+        spatial_pos: Option<[f32; 3]>,
+        bridge: &mut StudioGameBridge<'_, '_>,
+    ) {
+        let gain = volume.clamp(0.05, 2.0);
+        let pitch = pitch.clamp(0.25, 2.5);
+        let trimmed = sound.trim();
+        let lower = trimmed.to_ascii_lowercase();
+
+        // 1. Check project override map (exact key or normalized lowercase key)
+        if let Some(ov) = self
+            .state
+            .sequence
+            .audio_overrides
+            .get(trimmed)
+            .or_else(|| self.state.sequence.audio_overrides.get(&lower))
+            .cloned()
+        {
+            self.play_audio_source_now(&ov, Some(trimmed), gain, pitch, AUDIO_TAG_ONESHOT, bridge);
+            return;
+        }
+
+        // 2. Direct custom file path (.wav / .ogg / .mp3 / .flac)
+        if lower.ends_with(".wav")
+            || lower.ends_with(".ogg")
+            || lower.ends_with(".mp3")
+            || lower.ends_with(".flac")
+        {
+            let src = AudioSource::CustomFile {
+                path: trimmed.to_owned(),
+            };
+            self.play_audio_source_now(&src, None, gain, pitch, AUDIO_TAG_ONESHOT, bridge);
+            return;
+        }
+
+        // 3. Legal Minecraft sound event directly via Horizon's native Rust audio engine
+        if (trimmed.contains(':') || trimmed.contains('.')) && self.state.mc_sounds_prepared {
+            let normalized = AudioSource::normalize_mc_id(trimmed);
+            if self.state.mc_sound_catalog.iter().any(|e| e.id == normalized) {
+                let pos64 = spatial_pos.map(|p| [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
+                bridge.play_mc_sound(&normalized, pos64, gain, pitch);
+                return;
+            }
+        }
+
+        // 4. Full 37-variant StudioSfx lookup (with friendly aliases)
+        let sfx = StudioSfx::by_key(trimmed).unwrap_or(StudioSfx::UiClick);
+        if (pitch - 1.0).abs() > 0.01 {
+            let src = AudioSource::StudioSfx {
+                key: sfx.key().to_owned(),
+            };
+            self.play_audio_source_now(&src, None, gain, pitch, AUDIO_TAG_ONESHOT, bridge);
+        } else {
+            self.audio.play_with_gain(sfx, gain);
+        }
+    }
+
+    /// Synchronously decodes an [`AudioSource`] (used only during offline MP4 mixdown export so
+    /// every timeline clip & cue renders deterministically even if never played yet).
+    fn decode_source_sync_for_export(
+        &mut self,
+        source: &AudioSource,
+        fallback_sfx: Option<&str>,
+        bridge: &StudioGameBridge<'_, '_>,
+    ) -> Option<Arc<DecodedClip>> {
+        let key = source.cache_key();
+        if let Some(ready) = self.audio_cache.get_ready(&key) {
+            return Some(ready);
+        }
+        match source {
+            AudioSource::CustomFile { path } => {
+                let resolved = Self::resolve_custom_audio_path(path, bridge);
+                let bytes = std::fs::read(&resolved).ok()?;
+                let ext = resolved
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_ascii_lowercase);
+                decode_audio_bytes(bytes, ext.as_deref(), resolved.display().to_string())
+                    .ok()
+                    .map(Arc::new)
+            }
+            AudioSource::MinecraftEvent {
+                event_id,
+                variant_seed,
+            } => {
+                if let Some((bytes, rel)) =
+                    bridge.resolve_mc_sound_ogg_bytes(event_id, *variant_seed)
+                    && let Ok(clip) = decode_audio_bytes(bytes, Some("ogg"), rel)
+                {
+                    return Some(Arc::new(clip));
+                }
+                if let Some(fb) = fallback_sfx
+                    && let Some(sfx) = StudioSfx::by_key(fb)
+                {
+                    let samples = render_sfx_stereo(sfx, MIXDOWN_SAMPLE_RATE);
+                    let duration_s = samples.len() as f64 / f64::from(MIXDOWN_SAMPLE_RATE);
+                    return Some(Arc::new(DecodedClip {
+                        samples,
+                        sample_rate: MIXDOWN_SAMPLE_RATE,
+                        channels: 2,
+                        duration_s,
+                        peaks: Vec::new(),
+                    }));
+                }
+                None
+            }
+            AudioSource::StudioSfx { key: sfx_key } => {
+                let sfx = StudioSfx::by_key(sfx_key)?;
+                let samples = render_sfx_stereo(sfx, MIXDOWN_SAMPLE_RATE);
+                let duration_s = samples.len() as f64 / f64::from(MIXDOWN_SAMPLE_RATE);
+                Some(Arc::new(DecodedClip {
+                    samples,
+                    sample_rate: MIXDOWN_SAMPLE_RATE,
+                    channels: 2,
+                    duration_s,
+                    peaks: Vec::new(),
+                }))
+            }
+        }
+    }
+
+    /// Collects all audible timeline audio clips AND `SequencerEventKind::PlaySfx` cues inside
+    /// `[start_s..end_s]` for deterministic 48 kHz offline MP4 mixdown.
+    fn collect_offline_mixdown_clips(
+        &mut self,
+        start_s: f64,
+        end_s: f64,
+        bridge: &StudioGameBridge<'_, '_>,
+    ) -> Vec<OfflineAudioClip> {
+        self.state.sequence.ensure_audio_tracks_and_ids();
+        let time_scale = self.state.sequence.time_scale.clamp(0.1, 4.0) as f32;
+        let clips_snap = self.state.sequence.audio_clips.clone();
+        let mut out = Vec::new();
+
+        for clip in &clips_snap {
+            if clip.muted || !self.state.sequence.is_audio_track_audible(clip.track_id) {
+                continue;
+            }
+            let src = clip.effective_source();
+            let Some(decoded) =
+                self.decode_source_sync_for_export(&src, clip.fallback_sfx.as_deref(), bridge)
+            else {
+                continue;
+            };
+            let (track_vol, track_pan) = self
+                .state
+                .sequence
+                .audio_track_by_id(clip.track_id)
+                .map_or((1.0, 0.0), |t| (t.volume, t.pan));
+            let pitch = (clip.pitch
+                * if clip.follow_time_scale {
+                    time_scale
+                } else {
+                    1.0
+                })
+            .clamp(0.1, 4.0);
+            out.push(OfflineAudioClip {
+                clip: decoded,
+                start_time_s: clip.start_time,
+                trim_in_s: clip.trim_in,
+                trim_out_s: clip.trim_out,
+                fade_in_s: clip.fade_in_s,
+                fade_out_s: clip.fade_out_s,
+                volume: (clip.volume * track_vol).clamp(0.0, 2.5),
+                pitch,
+                pan: (clip.pan + track_pan).clamp(-1.0, 1.0),
+                looping: clip.looping,
+                explicit_duration_s: clip.duration,
+                spatial_pos: clip.spatial_pos,
+                attach_actor: clip.attach_actor.clone(),
+                attenuation_radius: clip.attenuation_radius,
+            });
+        }
+
+        // Also include point SequencerEventKind::PlaySfx cues inside [start_s..end_s]
+        let seq_events: Vec<(f64, String, f32)> = self
+            .state
+            .sequencer
+            .events
+            .iter()
+            .filter(|ev| ev.time >= start_s && ev.time <= end_s)
+            .filter_map(|ev| match &ev.kind {
+                SequencerEventKind::PlaySfx { sound, volume } => {
+                    Some((ev.time, sound.clone(), *volume))
+                }
+                _ => None,
+            })
+            .collect();
+        for (ev_time, sound, volume) in seq_events {
+            let trimmed = sound.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            let resolved_source = self
+                .state
+                .sequence
+                .audio_overrides
+                .get(trimmed)
+                .or_else(|| self.state.sequence.audio_overrides.get(&lower))
+                .cloned()
+                .unwrap_or_else(|| {
+                    if lower.ends_with(".wav")
+                        || lower.ends_with(".ogg")
+                        || lower.ends_with(".mp3")
+                        || lower.ends_with(".flac")
+                    {
+                        AudioSource::CustomFile {
+                            path: trimmed.to_owned(),
+                        }
+                    } else if trimmed.contains(':') || trimmed.contains('.') {
+                        AudioSource::MinecraftEvent {
+                            event_id: AudioSource::normalize_mc_id(trimmed),
+                            variant_seed: 1,
+                        }
+                    } else {
+                        AudioSource::StudioSfx {
+                            key: trimmed.to_owned(),
+                        }
+                    }
+                });
+            if let Some(decoded) =
+                self.decode_source_sync_for_export(&resolved_source, Some(trimmed), bridge)
+            {
+                out.push(OfflineAudioClip {
+                    clip: decoded,
+                    start_time_s: ev_time,
+                    trim_in_s: 0.0,
+                    trim_out_s: 0.0,
+                    fade_in_s: 0.0,
+                    fade_out_s: 0.0,
+                    volume: volume.clamp(0.0, 2.0),
+                    pitch: 1.0,
+                    pan: 0.0,
+                    looping: false,
+                    explicit_duration_s: None,
+                    spatial_pos: None,
+                    attach_actor: None,
+                    attenuation_radius: 16.0,
+                });
+            }
+        }
+
+        out
+    }
+
+    /// Computes effective stereo `(gain_l, gain_r)` for a timeline clip, combining track/clip gain,
+    /// pan, and optional 3D spatial distance rolloff + listener stereo panning.
+    fn compute_timeline_clip_gains(&self, clip: &AudioTrackClip, track_volume: f32, track_pan: f32) -> (f32, f32) {
+        let mut gain = (clip.volume * track_volume).clamp(0.0, 2.5);
+        let mut pan = (clip.pan + track_pan).clamp(-1.0, 1.0);
+
+        // Optional 3D positional audio attenuation & panning relative to the active viewport camera.
+        let world_pos = if let Some(actor_name) = &clip.attach_actor {
+            self.state
+                .sequence
+                .actors
+                .iter()
+                .find(|a| a.name == *actor_name)
+                .map(|a| a.root_position.sample(self.state.sequence.current_time, Vec3::ZERO))
+                .or_else(|| clip.spatial_pos.map(Vec3::from))
+        } else {
+            clip.spatial_pos.map(Vec3::from)
+        };
+
+        if let Some(src_pos) = world_pos {
+            let cam_pose = if self.state.primary_viewport().camera_binding
+                == ViewportCameraBinding::DirectorTimeline
+            {
+                self.state.sequence.camera.sample(self.state.sequence.current_time)
+            } else {
+                let cam = self.state.active_camera();
+                CameraPose {
+                    position: cam.eye_position(),
+                    target: cam.target,
+                    fov_degrees: cam.fov_degrees,
+                    roll_degrees: 0.0,
+                }
+            };
+            let forward = (cam_pose.target - cam_pose.position).normalize_or(Vec3::NEG_Z);
+            let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+            let to_src = src_pos - cam_pose.position;
+            let dist = to_src.length();
+            let max_dist = clip.attenuation_radius.max(1.0);
+            let atten = (1.0 - (dist / max_dist)).clamp(0.0, 1.0);
+            gain *= atten * atten;
+            if dist > 0.01 {
+                let spatial_pan = (to_src / dist).dot(right).clamp(-1.0, 1.0);
+                pan = (pan + spatial_pan).clamp(-1.0, 1.0);
+            }
+        }
+
+        stereo_gains(gain, pan)
+    }
+
+    /// Runs every frame to:
+    /// 1. Poll background legal Minecraft sound import & hot-reload Horizon's `SoundRegistry`.
+    /// 2. Poll native OS file picker results for clip/override audio selection.
+    /// 3. Decode timeline clips + overrides off-thread and push waveform envelopes to `StudioState`.
+    /// 4. Drive sample-accurate multi-track timeline audio playback (sync, seek, loop, slow-mo, Mute/Solo, 3D).
+    fn sync_audio_timeline_and_assets(&mut self, bridge: &mut StudioGameBridge<'_, '_>) {
+        // 1. Poll legal local Minecraft sound importer
+        if let Some(ok) = self.mc_sound_importer.poll() {
+            self.state.mc_sound_prepare_busy = false;
+            self.state.mc_sound_prepare_status = self.mc_sound_importer.status.clone();
+            if ok {
+                bridge.reload_audio();
+                self.audio_cache.invalidate_minecraft_entries();
+                self.state
+                    .audio_decode_states
+                    .retain(|k, _| !k.starts_with("mc:"));
+                self.refresh_mc_sound_catalog(bridge);
+                if let Some(msg) = &self.state.mc_sound_prepare_status {
+                    self.state.status_message = msg.clone();
+                }
+            }
+        } else if self.mc_sound_importer.busy {
+            self.state.mc_sound_prepare_busy = true;
+            self.state.mc_sound_prepare_status = self.mc_sound_importer.status.clone();
+        }
+
+        // 2. Poll native OS file picker
+        let picked_result = self
+            .audio_file_picker_rx
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok());
+        if let Some((target, picked_opt)) = picked_result {
+            self.audio_file_picker_rx = None;
+            if let Some(path) = picked_opt {
+                let path_str = path.display().to_string();
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Audio Clip")
+                    .to_owned();
+                let source = AudioSource::CustomFile {
+                    path: path_str.clone(),
+                };
+                match target {
+                    AudioFilePickTarget::Clip {
+                        clip_id: Some(cid), ..
+                    } => {
+                        self.state.begin_doc_edit("Replace Audio Clip File");
+                        if let Some(clip) = self.state.sequence.audio_clip_by_id_mut(cid) {
+                            clip.set_source(source);
+                            clip.duration = None;
+                            clip.trim_in = 0.0;
+                            clip.trim_out = 0.0;
+                            clip.name = name.clone();
+                        }
+                        self.state.commit_doc_edit();
+                        self.state.status_message = format!("Replaced audio clip with '{name}'");
+                    }
+                    AudioFilePickTarget::Clip {
+                        clip_id: None,
+                        track_id,
+                        start_time,
+                    } => {
+                        self.state.sequence.ensure_audio_tracks_and_ids();
+                        let tid = track_id.unwrap_or_else(|| {
+                            self.state
+                                .sequence
+                                .audio_tracks
+                                .first()
+                                .map_or(1, |t| t.id)
+                        });
+                        self.state.begin_doc_edit("Import Audio Clip");
+                        let clip = AudioTrackClip::new_custom(0, tid, name.clone(), path_str, start_time);
+                        let new_id = self.state.sequence.add_audio_clip(clip);
+                        self.state.set_single_selection(Selection::AudioClip(new_id));
+                        self.state.commit_doc_edit();
+                        self.state.status_message =
+                            format!("Imported '{name}' on track #{tid} @ {start_time:.2}s");
+                    }
+                    AudioFilePickTarget::Override { cue_key } => {
+                        self.state.begin_doc_edit("Override SFX with Custom File");
+                        self.state
+                            .sequence
+                            .audio_overrides
+                            .insert(cue_key.clone(), source);
+                        self.state.commit_doc_edit();
+                        self.state.status_message = format!("Overrode `{cue_key}` with '{name}'");
+                    }
+                }
+            }
+        }
+
+        // 3. Drain background audio decodes & ensure every clip/override is decoded with waveform peaks
+        let _ = self.audio_cache.poll_completed();
+        self.state.sequence.ensure_audio_tracks_and_ids();
+
+        let clips_snapshot: Vec<AudioTrackClip> = self.state.sequence.audio_clips.clone();
+        for clip in &clips_snapshot {
+            let src = clip.effective_source();
+            let key = src.cache_key();
+            let _ = self.ensure_source_cached(&src, clip.fallback_sfx.as_deref(), bridge);
+            // Push waveform state to UI: prefer primary source waveform; if MC sounds aren't
+            // imported yet and a fallback synth is ready, display the fallback waveform too!
+            if let Some(ui_st) = self.audio_cache.ui_state_for(&key) {
+                let effective_ui_state = match ui_st {
+                    AudioDecodeState::Failed(ref _reason) => {
+                        if let Some(fb) = &clip.fallback_sfx {
+                            let fb_key = format!("sfx:{}", fb.trim().to_ascii_lowercase());
+                            self.audio_cache
+                                .ui_state_for(&fb_key)
+                                .unwrap_or(ui_st)
+                        } else {
+                            ui_st
+                        }
+                    }
+                    other => other,
+                };
+                self.state.audio_decode_states.insert(key, effective_ui_state);
+            }
+        }
+        let overrides_snapshot: Vec<AudioSource> =
+            self.state.sequence.audio_overrides.values().cloned().collect();
+        for src in &overrides_snapshot {
+            let key = src.cache_key();
+            let _ = self.ensure_source_cached(src, None, bridge);
+            if let Some(ui_st) = self.audio_cache.ui_state_for(&key) {
+                self.state.audio_decode_states.insert(key, ui_st);
+            }
+        }
+
+        // Complete deferred Browser/Inspector preview once async decode finishes
+        if let Some((src, fb, vol, pitch)) = self.pending_audio_preview.clone() {
+            if self.ensure_source_cached(&src, fb.as_deref(), bridge).is_some() {
+                self.play_audio_source_now(&src, fb.as_deref(), vol, pitch, AUDIO_TAG_PREVIEW, bridge);
+            } else if matches!(
+                self.audio_cache.ui_state_for(&src.cache_key()),
+                Some(AudioDecodeState::Failed(_))
+            ) {
+                self.pending_audio_preview = None;
+            }
+        }
+
+        // 4. Sample-accurate Timeline Multi-Track Transport Sync
+        let playing = self.state.sequence.playing && self.export_job.is_none();
+        let cur_t = self.state.sequence.current_time;
+        if !playing {
+            if self.was_audio_timeline_playing || !self.active_timeline_audio_clips.is_empty() {
+                self.audio.stop_all_timeline();
+                self.active_timeline_audio_clips.clear();
+                self.was_audio_timeline_playing = false;
+            }
+            self.last_audio_timeline_time = cur_t;
+            return;
+        }
+
+        // Detect seek or loop wrap -> stop active clips so they restart at the exact new offset
+        let jumped = !self.was_audio_timeline_playing
+            || cur_t + 0.001 < self.last_audio_timeline_time
+            || (cur_t - self.last_audio_timeline_time).abs() > 0.30;
+        if jumped {
+            self.audio.stop_all_timeline();
+            self.active_timeline_audio_clips.clear();
+        }
+        self.was_audio_timeline_playing = true;
+        self.last_audio_timeline_time = cur_t;
+
+        let mut should_be_active = BTreeSet::new();
+        let time_scale = self.state.sequence.time_scale.clamp(0.1, 4.0) as f32;
+
+        for clip in &clips_snapshot {
+            let audible = self.state.sequence.is_audio_track_audible(clip.track_id) && !clip.muted;
+            if !audible {
+                continue;
+            }
+            let src = clip.effective_source();
+            let Some(decoded) =
+                self.ensure_source_cached(&src, clip.fallback_sfx.as_deref(), bridge)
+            else {
+                continue;
+            };
+            let eff_dur = clip.effective_duration(Some(decoded.duration_s));
+            let clip_end = clip.start_time + eff_dur;
+            if cur_t < clip.start_time || cur_t >= clip_end {
+                continue;
+            }
+            should_be_active.insert(clip.id);
+            let (track_vol, track_pan) = self
+                .state
+                .sequence
+                .audio_track_by_id(clip.track_id)
+                .map_or((1.0, 0.0), |t| (t.volume, t.pan));
+            let (gain_l, gain_r) = self.compute_timeline_clip_gains(clip, track_vol, track_pan);
+            let eff_pitch = (clip.pitch
+                * if clip.follow_time_scale {
+                    time_scale
+                } else {
+                    1.0
+                })
+            .clamp(0.1, 4.0);
+            let tag = AUDIO_TAG_TIMELINE_BASE + clip.id;
+
+            if !self.active_timeline_audio_clips.contains(&clip.id) {
+                let offset_s = ((cur_t - clip.start_time) * f64::from(clip.pitch.clamp(0.25, 4.0))).max(0.0);
+                let trim_end_s = (decoded.duration_s - clip.trim_out.max(0.0))
+                    .clamp(clip.trim_in.max(0.0) + 0.02, decoded.duration_s);
+                self.audio.play_decoded(DecodedPlaySpec {
+                    clip: decoded,
+                    tag,
+                    start_offset_s: offset_s,
+                    trim_in_s: clip.trim_in.max(0.0),
+                    trim_end_s,
+                    fade_in_s: clip.fade_in_s,
+                    fade_out_s: clip.fade_out_s,
+                    gain_l,
+                    gain_r,
+                    pitch: eff_pitch,
+                    looping: clip.looping,
+                });
+                self.active_timeline_audio_clips.insert(clip.id);
+            } else {
+                self.audio.update_decoded_tag(tag, gain_l, gain_r, eff_pitch);
+            }
+        }
+
+        // Stop clips whose playhead exited, were muted, or were deleted
+        let to_stop: Vec<u64> = self
+            .active_timeline_audio_clips
+            .difference(&should_be_active)
+            .copied()
+            .collect();
+        for cid in to_stop {
+            self.audio.stop_tag(AUDIO_TAG_TIMELINE_BASE + cid);
+            self.active_timeline_audio_clips.remove(&cid);
         }
     }
 
@@ -1967,6 +3107,7 @@ impl McRustStudioHost {
         if self.state.surfer_active
             || self.state.doom_active
             || self.state.fishing_active
+            || self.state.dungeons_active
             || self.state.runtime_mode != StudioRuntimeMode::PlayInHorizon
             || !bridge.is_in_world()
         {
@@ -2392,6 +3533,745 @@ impl McRustStudioHost {
         }
     }
 
+    /// Resolves CPU-extracted vertex geometry and optional RGBA override texture for any
+    /// Entity Library or Dungeons Hero preview ID (`minecraft:*`, `actor:*`, `prop:*`, `bbmodel:*`).
+    fn resolve_entity_preview_mesh(
+        &mut self,
+        bridge: &StudioGameBridge<'_, '_>,
+        id: &str,
+    ) -> (Option<EntityPreviewMesh>, Option<(Vec<u8>, u32, u32)>) {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return (None, None);
+        }
+
+        // 1. Animated Actors (`actor:steve`, `actor:alex`, `actor:kai`, ...)
+        //    Builds real 6-part Minecraft player geometry via `overlay_geometry` using a neutral
+        //    standing `RigTrack` at origin and passes `self.skin_atlas` (real MC 26.3 PNG skins).
+        if let Some(raw_skin) = trimmed.strip_prefix("actor:") {
+            let skin = raw_skin.trim().to_ascii_lowercase();
+            let cache_key = format!("actor:{skin}");
+            let mesh = self
+                .entity_preview_mesh_cache
+                .entry(cache_key)
+                .or_insert_with(|| {
+                    let (_, palette) = rig_palette_for_skin(&skin);
+                    let rig = RigTrack {
+                        name: skin.clone(),
+                        skin_name: skin.clone(),
+                        palette,
+                        bendable_limbs: false,
+                        ..Default::default()
+                    };
+                    let (parts, _) = rig.evaluate_full(0.0);
+                    let mut verts = Vec::with_capacity(parts.len() * 24);
+                    let mut glowing = Vec::new();
+                    build_skinned_actor_vertices(
+                        &mut verts,
+                        &mut glowing,
+                        &parts,
+                        &skin,
+                        &self.skin_atlas,
+                        None,
+                        Vec3::ZERO,
+                        None,
+                        0.0,
+                    );
+                    if verts.is_empty() {
+                        return None;
+                    }
+                    let (bounds_min, bounds_max) = compute_preview_mesh_bounds(&verts);
+                    Some(EntityPreviewMesh {
+                        verts,
+                        bounds_min,
+                        bounds_max,
+                    })
+                })
+                .clone();
+            let override_rgba = mesh.as_ref().map(|_| {
+                (
+                    self.skin_atlas.pixels.clone(),
+                    self.skin_atlas.width,
+                    self.skin_atlas.height,
+                )
+            });
+            return (mesh, override_rgba);
+        }
+
+        // 2. Built-in 3D Studio Props (`prop:golden_relic`, `prop:wooden_crate`, ...)
+        if let Some(prop_slug) = trimmed.strip_prefix("prop:") {
+            if let Some(prop_kind) = builtin_prop_from_slug(prop_slug) {
+                let cache_key = format!("prop:{}", prop_slug.trim().to_ascii_lowercase());
+                let mesh = self
+                    .entity_preview_mesh_cache
+                    .entry(cache_key)
+                    .or_insert_with(|| {
+                        let model = build_builtin_prop_model(prop_kind);
+                        let empty_overrides = BTreeMap::new();
+                        let cubes = model.evaluate(Vec3::ZERO, Vec3::ZERO, &empty_overrides);
+                        let mut verts = Vec::with_capacity(cubes.len() * 24);
+                        push_posed_cubes(&mut verts, &cubes, None, &self.skin_atlas, Vec3::ZERO);
+                        if verts.is_empty() {
+                            return None;
+                        }
+                        let (bounds_min, bounds_max) = compute_preview_mesh_bounds(&verts);
+                        Some(EntityPreviewMesh {
+                            verts,
+                            bounds_min,
+                            bounds_max,
+                        })
+                    })
+                    .clone();
+                // 1x1 solid white pixel so untextured prop vertex colors render cleanly
+                let override_rgba = mesh.as_ref().map(|_| (vec![255, 255, 255, 255], 1, 1));
+                return (mesh, override_rgba);
+            }
+            return (None, None);
+        }
+
+        // 3. Dynamically Loaded Custom Blockbench `.bbmodel` Assets (`bbmodel:<slug>`)
+        if let Some(bb_slug) = trimmed.strip_prefix("bbmodel:") {
+            let needle = bb_slug.trim().to_ascii_lowercase();
+            let found_idx = self.state.custom_models.iter().position(|placed| {
+                let slug: String = placed
+                    .model
+                    .name
+                    .trim()
+                    .to_ascii_lowercase()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                    .collect();
+                slug == needle
+            });
+            if let Some(idx) = found_idx {
+                let placed = &self.state.custom_models[idx];
+                let empty_overrides = BTreeMap::new();
+                let cubes = placed
+                    .model
+                    .evaluate(Vec3::ZERO, Vec3::ZERO, &empty_overrides);
+                if cubes.is_empty() {
+                    return (None, None);
+                }
+                let mut verts = Vec::with_capacity(cubes.len() * 24);
+                let override_rgba = if let Some(tex) = placed.model.embedded_texture.as_ref() {
+                    let all_uv = cubes.iter().all(|c| c.face_uvs.is_some());
+                    if all_uv {
+                        let white_rgba = pack_rgba8(1.0, 1.0, 1.0, 1.0);
+                        for cube in &cubes {
+                            if let Some(uvs) = cube.face_uvs {
+                                push_entity_box_uv(
+                                    &mut verts,
+                                    cube.world_matrix,
+                                    cube.size,
+                                    Vec3::ZERO,
+                                    uvs,
+                                    white_rgba,
+                                    crate::overlay_geometry::FULL_BRIGHT_LIGHT,
+                                );
+                            }
+                        }
+                        Some((tex.rgba.clone(), tex.width, tex.height))
+                    } else {
+                        let slot_name = placed
+                            .texture_slot
+                            .clone()
+                            .unwrap_or_else(|| format!("__bb_preview_{needle}"));
+                        let _ = self
+                            .skin_atlas
+                            .insert_rgba(&slot_name, tex.width, tex.height, &tex.rgba);
+                        push_posed_cubes(
+                            &mut verts,
+                            &cubes,
+                            Some(&slot_name),
+                            &self.skin_atlas,
+                            Vec3::ZERO,
+                        );
+                        Some((
+                            self.skin_atlas.pixels.clone(),
+                            self.skin_atlas.width,
+                            self.skin_atlas.height,
+                        ))
+                    }
+                } else {
+                    push_posed_cubes(&mut verts, &cubes, None, &self.skin_atlas, Vec3::ZERO);
+                    Some((vec![255, 255, 255, 255], 1, 1))
+                };
+                if verts.is_empty() {
+                    return (None, None);
+                }
+                let (bounds_min, bounds_max) = compute_preview_mesh_bounds(&verts);
+                return (
+                    Some(EntityPreviewMesh {
+                        verts,
+                        bounds_min,
+                        bounds_max,
+                    }),
+                    override_rgba,
+                );
+            }
+            return (None, None);
+        }
+
+        // 4. Real Minecraft 26.3 Horizon Mobs (`minecraft:*`) — uses Horizon's GPU entity atlas
+        if let Some(cached) = self.entity_preview_mesh_cache.get(trimmed) {
+            return (cached.clone(), None);
+        }
+        let mesh = bridge
+            .entity_preview_mesh(trimmed)
+            .map(|(verts, bounds_min, bounds_max)| EntityPreviewMesh {
+                verts,
+                bounds_min,
+                bounds_max,
+            });
+        if bridge.renderer().is_some() {
+            self.entity_preview_mesh_cache
+                .insert(trimmed.to_owned(), mesh.clone());
+        }
+        (mesh, None)
+    }
+
+    /// Computes the live 3/4 Isometric ARPG camera pose (with smooth campfire transition,
+    /// velocity-proportional lookahead & combat screen-shake) shared identically between
+    /// `build_frame_inject`, `viewport.rs`, and cursor ground-plane raycasting.
+    fn compute_dungeons_camera(&self) -> ModeCameraOverride {
+        let eng = &self.state.dungeons_engine;
+        let ov = &self.state.engine_overrides;
+        eng.camera_pose(
+            ov.iso_yaw_deg,
+            ov.iso_pitch_deg,
+            ov.iso_distance,
+            ov.iso_fov_deg,
+            self.elapsed_time,
+        )
+    }
+
+    /// Raycasts the current OS cursor position against the horizontal ground plane
+    /// `y = hero_pos.y` using the exact live isometric ARPG camera projection.
+    fn raycast_dungeons_ground(&self, window: &winit::window::Window) -> Option<Vec3> {
+        let ppp = window.scale_factor().max(0.5) as f32;
+        let rect = self.state.primary_viewport().screen_rect;
+        let rect = if rect.is_positive() && rect.width() >= 32.0 && rect.height() >= 32.0 {
+            rect
+        } else {
+            let sz = window.inner_size();
+            egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(sz.width as f32 / ppp, sz.height as f32 / ppp),
+            )
+        };
+        let screen_pos = egui::pos2(
+            (self.cursor_pos_px[0] as f32) / ppp,
+            (self.cursor_pos_px[1] as f32) / ppp,
+        );
+        if !rect.contains(screen_pos) {
+            return None;
+        }
+        let cam = self.compute_dungeons_camera();
+        let aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
+        let view = Mat4::look_at_rh(cam.position, cam.target, Vec3::Y);
+        let proj = Mat4::perspective_rh(cam.fov_deg.to_radians(), aspect, 0.05, 512.0);
+        let (ray_o, ray_d) = screen_to_world_ray(proj * view, rect, screen_pos);
+        if ray_d.y.abs() < 1e-4 {
+            return None;
+        }
+        let plane_y = self.state.dungeons_engine.player_pos.y;
+        let t = (plane_y - ray_o.y) / ray_d.y;
+        if t > 0.0 && t < 160.0 {
+            Some(ray_o + ray_d * t)
+        } else {
+            None
+        }
+    }
+
+    /// Spawns, steers (120 FPS non-blocking), and cleanly despawns all real Horizon 26.3
+    /// Minecraft Dungeons enemies, Boss Redstone Golem, and Camp NPCs (`NoAI`).
+    fn sync_dungeons_horizon_entities(&mut self, bridge: &mut StudioGameBridge<'_, '_>) {
+        let mut live_ids: BTreeSet<u32> = BTreeSet::new();
+        let hero_pos = self.state.dungeons_engine.player_pos;
+
+        for enemy in &mut self.state.dungeons_engine.enemies {
+            if !enemy.alive {
+                if let Some(eid) = enemy.horizon_entity_id.take() {
+                    let _ = bridge.despawn_entity(eid);
+                    self.dungeons_tracked_entities.remove(&eid);
+                }
+                continue;
+            }
+            if let Some(eid) = enemy.horizon_entity_id {
+                let _ = bridge.move_entity(eid, enemy.pos.as_dvec3(), enemy.yaw_deg, 0.0);
+                live_ids.insert(eid);
+            } else if let Ok(eid) = bridge.summon_entity(
+                enemy.kind.mc_entity_kind(),
+                enemy.pos.as_dvec3(),
+                None,
+            ) {
+                let _ = bridge.set_entity_no_ai(eid, true);
+                let _ = bridge.move_entity(eid, enemy.pos.as_dvec3(), enemy.yaw_deg, 0.0);
+                enemy.horizon_entity_id = Some(eid);
+                self.dungeons_tracked_entities.insert(eid);
+                live_ids.insert(eid);
+            }
+        }
+
+        for npc in &mut self.state.dungeons_engine.npcs {
+            let to_hero = hero_pos - npc.pos;
+            let dist_sq = to_hero.x * to_hero.x + to_hero.z * to_hero.z;
+            let yaw = if dist_sq > 0.25 && dist_sq < 81.0 {
+                (-to_hero.x).atan2(to_hero.z).to_degrees()
+            } else {
+                npc.yaw_deg
+            };
+            if let Some(eid) = npc.horizon_entity_id {
+                let _ = bridge.move_entity(eid, npc.pos.as_dvec3(), yaw, 0.0);
+                live_ids.insert(eid);
+            } else if let Ok(eid) = bridge.summon_entity(
+                npc.kind.mc_entity_kind(),
+                npc.pos.as_dvec3(),
+                None,
+            ) {
+                let _ = bridge.set_entity_no_ai(eid, true);
+                let _ = bridge.move_entity(eid, npc.pos.as_dvec3(), yaw, 0.0);
+                npc.horizon_entity_id = Some(eid);
+                self.dungeons_tracked_entities.insert(eid);
+                live_ids.insert(eid);
+            }
+        }
+
+        // Despawn any stale entity left over after a UI-triggered `reset_run()`
+        let stale: Vec<u32> = self
+            .dungeons_tracked_entities
+            .iter()
+            .copied()
+            .filter(|id| !live_ids.contains(id))
+            .collect();
+        for eid in stale {
+            let _ = bridge.despawn_entity(eid);
+            self.dungeons_tracked_entities.remove(&eid);
+        }
+    }
+
+    /// Drives the live 120 FPS **Minecraft Dungeons — Creeper Woods** isometric ARPG engine:
+    /// camera-aligned WASD + click-to-move/attack raycast, live gate block mutations, real Horizon
+    /// enemy/NPC steering, deterministic CLI autoplay, and punchy procedural combat SFX!
+    fn step_dungeons_runtime(&mut self, bridge: &mut StudioGameBridge<'_, '_>, dt: f32) {
+        if !self.state.dungeons_active
+            || self.state.runtime_mode != StudioRuntimeMode::PlayInHorizon
+            || !bridge.is_in_world()
+            || !self.world_camera_initialized
+            || self.state.standalone_pause_open
+        {
+            return;
+        }
+        bridge.set_editor_paused(false);
+        self.dungeons_drag_marker_cooldown = (self.dungeons_drag_marker_cooldown - dt).max(0.0);
+        self.dungeons_hero_scroll_cooldown = (self.dungeons_hero_scroll_cooldown - dt).max(0.0);
+
+        // Detect UI-triggered `reset_run()` and restore Ambush/Boss gate blocks cleanly
+        if self.state.dungeons_engine.elapsed_s + 0.1 < self.dungeons_last_elapsed_s {
+            let mut gate_edits: Vec<(IVec3, String)> = Vec::new();
+            for gate in &self.state.dungeons_engine.gates {
+                let blk = if gate.open {
+                    "minecraft:air".to_string()
+                } else {
+                    gate.seal_block.clone()
+                };
+                for &cell in &gate.blocks {
+                    gate_edits.push((cell, blk.clone()));
+                }
+            }
+            if !gate_edits.is_empty() {
+                let _ = bridge.bulk_edit_blocks_fast(&gate_edits);
+            }
+        }
+        self.dungeons_last_elapsed_s = self.state.dungeons_engine.elapsed_s;
+
+        // Deterministic CLI Hero Select staging (`--dungeons-hero-select`)
+        if self.config.dungeons_open_hero_select_on_settle && self.in_world_frames >= 18 {
+            if !self.dungeons_hero_select_opened_auto {
+                self.dungeons_hero_select_opened_auto = true;
+                self.state.dungeons_engine.phase = DungeonsPhase::HeroSelect;
+            }
+            if self.state.dungeons_engine.phase == DungeonsPhase::HeroSelect {
+                self.dungeons_autoplay_elapsed = self.dungeons_autoplay_elapsed.saturating_add(1);
+            }
+        }
+
+        // Deterministic CLI Chest Opening Fountain Demo (`--dungeons-chest-demo`)
+        let mut chest_demo_input: Option<DungeonsInput> = None;
+        if self.config.dungeons_chest_demo && self.in_world_frames >= 18 {
+            if !self.dungeons_chest_demo_staged {
+                self.dungeons_chest_demo_staged = true;
+                self.state.dungeons_engine.start_run();
+                if let Some(chest_pos) = self.state.dungeons_engine.chests.first().map(|c| c.pos) {
+                    let hero_spot = chest_pos + Vec3::new(1.5, 0.0, -1.6);
+                    let to_chest = Vec3::new(chest_pos.x - hero_spot.x, 0.0, chest_pos.z - hero_spot.z);
+                    self.state.dungeons_engine.player_pos = hero_spot;
+                    self.state.dungeons_engine.player_visual_y = hero_spot.y;
+                    self.state.dungeons_engine.player_yaw_deg = (-to_chest.x).atan2(to_chest.z).to_degrees();
+                    self.state.dungeons_engine.cam_focus = chest_pos + Vec3::new(0.0, 1.0, 0.0);
+                    self.state.dungeons_engine.cam_gameplay_blend = 1.0;
+                    self.state.dungeons_engine.camera_zoom = 0.78;
+                    self.state.dungeons_engine.cam_distance_smooth = 11.5;
+                }
+                self.sync_dungeons_horizon_entities(bridge);
+            }
+            self.dungeons_autoplay_elapsed = self.dungeons_autoplay_elapsed.saturating_add(1);
+            let mut inp = DungeonsInput::default();
+            if self.dungeons_autoplay_elapsed == 5 {
+                inp.interact_pressed = true;
+            }
+            chest_demo_input = Some(inp);
+        }
+
+        // Deterministic CLI autoplay (`--dungeons-autoplay N` / `--dungeons-inventory`)
+        let mut auto_input: Option<DungeonsInput> = chest_demo_input;
+        let want_auto = !self.config.dungeons_open_hero_select_on_settle
+            && !self.config.dungeons_chest_demo
+            && (self.config.dungeons_autoplay_frames > 0
+                || self.config.dungeons_open_inventory_on_settle);
+        if want_auto && self.in_world_frames >= 18 {
+            if self.state.dungeons_engine.phase == DungeonsPhase::TitleMenu {
+                self.state.dungeons_engine.start_run();
+                if self.config.dungeons_autoplay_frames > 0
+                    && !self.config.dungeons_open_inventory_on_settle
+                    && !self.config.dungeons_open_hero_select_on_settle
+                {
+                    // Stage autoplay right at the Creeper Woods bridge exit so short captures
+                    // demonstrate real live isometric Diablo melee/bow/artifact combat!
+                    let origin = self.state.dungeons_engine.origin;
+                    let staged_pos = Vec3::new(
+                        origin.x as f32 + 0.5,
+                        origin.y as f32,
+                        origin.z as f32 + 20.5,
+                    );
+                    self.state.dungeons_engine.player_pos = staged_pos;
+                    self.state.dungeons_engine.player_visual_y = staged_pos.y;
+                    self.state.dungeons_engine.cam_focus = staged_pos + Vec3::new(0.0, 1.0, 0.0);
+                    self.state.dungeons_engine.cam_gameplay_blend = 1.0;
+                    self.state.dungeons_engine.player_yaw_deg = 0.0;
+                    self.state.dungeons_engine.souls = self.state.dungeons_engine.souls.max(25);
+                }
+                self.sync_dungeons_horizon_entities(bridge);
+            }
+            if self.config.dungeons_autoplay_frames == 0
+                && self.config.dungeons_open_inventory_on_settle
+            {
+                if !self.dungeons_inventory_opened_auto {
+                    self.dungeons_inventory_opened_auto = true;
+                    self.state.dungeons_engine.phase = DungeonsPhase::InventoryOpen;
+                }
+                self.dungeons_autoplay_elapsed = self.dungeons_autoplay_elapsed.saturating_add(1);
+            } else if self.state.dungeons_engine.phase == DungeonsPhase::Playing {
+                self.dungeons_autoplay_elapsed = self.dungeons_autoplay_elapsed.saturating_add(1);
+                let f = self.dungeons_autoplay_elapsed;
+                let target_f = self.config.dungeons_autoplay_frames;
+                let combat_capture = self.config.dungeons_autoplay_frames > 0
+                    && !self.config.dungeons_open_inventory_on_settle
+                    && !self.config.dungeons_open_hero_select_on_settle;
+                if combat_capture && f == target_f.saturating_sub(14) {
+                    let marker_pos =
+                        self.state.dungeons_engine.player_pos + Vec3::new(1.6, 0.0, 2.2);
+                    self.state.dungeons_engine.spawn_click_marker(
+                        marker_pos,
+                        DungeonsClickMarkerKind::WalkGround,
+                        false,
+                    );
+                }
+                let mut inp = DungeonsInput::default();
+                let eng = &self.state.dungeons_engine;
+                let origin = eng.origin;
+                let rel_z = eng.player_pos.z - origin.z as f32;
+
+                if rel_z < 18.0 {
+                    // Guide cleanly over Hero's Camp oak bridge (x = -3..=3, z = 15..=17)
+                    let bridge_exit =
+                        Vec3::new(origin.x as f32 + 0.5, origin.y as f32, origin.z as f32 + 21.0);
+                    inp.click_move_target = Some(bridge_exit);
+                    inp.aim_world_pos = Some(bridge_exit);
+                    if rel_z > 13.0 && eng.death_cap_timer <= 0.0 && eng.artifact_cooldowns[0] <= 0.0
+                    {
+                        inp.artifact_pressed[0] = true; // Pop Death Cap Mushroom frenzy!
+                    }
+                } else if let Some(enemy) = eng
+                    .enemies
+                    .iter()
+                    .filter(|e| e.alive)
+                    .min_by(|a, b| {
+                        a.pos
+                            .distance_squared(eng.player_pos)
+                            .total_cmp(&b.pos.distance_squared(eng.player_pos))
+                    })
+                {
+                    let epos = enemy.pos;
+                    let dist = Vec2::new(epos.x - eng.player_pos.x, epos.z - eng.player_pos.z).length();
+                    inp.aim_world_pos = Some(epos);
+                    if eng.death_cap_timer <= 0.0 && eng.artifact_cooldowns[0] <= 0.0 {
+                        inp.artifact_pressed[0] = true;
+                    }
+                    if dist > 2.35 {
+                        inp.click_move_target = Some(epos);
+                    }
+                    if dist > 4.0 && dist < 11.5 && eng.ranged_cooldown <= 0.0 && eng.arrows > 0 {
+                        inp.ranged_pressed = true;
+                    }
+                    if dist <= 3.1 {
+                        inp.melee_pressed = true;
+                        inp.melee_held = true;
+                    }
+                    // Call down dramatic Lightning Rod strike as combat peaks!
+                    if dist <= 8.5
+                        && eng.souls >= 15
+                        && eng.artifact_cooldowns[1] <= 0.0
+                        && f >= target_f.saturating_sub(18)
+                    {
+                        inp.artifact_pressed[1] = true;
+                    }
+                }
+
+                // Ensure melee swing fires near the end of combat autoplay so deterministic GPU
+                // screenshots capture both the 3D sword cleave and the Click-to-Move chevrons!
+                if combat_capture && f >= target_f.saturating_sub(10) {
+                    inp.melee_pressed = true;
+                    inp.melee_held = true;
+                }
+
+                if self.config.dungeons_open_inventory_on_settle && f >= target_f {
+                    self.dungeons_inventory_opened_auto = true;
+                    self.state.dungeons_engine.phase = DungeonsPhase::InventoryOpen;
+                }
+                auto_input = Some(inp);
+            } else if self.config.dungeons_open_inventory_on_settle
+                && self.state.dungeons_engine.phase == DungeonsPhase::InventoryOpen
+            {
+                self.dungeons_autoplay_elapsed = self.dungeons_autoplay_elapsed.saturating_add(1);
+            }
+        }
+
+        // Prime Dungeons 3D Hero GPU Preview seamlessly when Inventory is open
+        if self.state.dungeons_engine.phase == DungeonsPhase::InventoryOpen
+            && self.state.dungeons_hero_preview_request.is_none()
+            && self.state.dungeons_hero_preview_texture.is_none()
+        {
+            let hero_id = format!("actor:{}", self.state.dungeons_engine.config.hero_skin);
+            self.state.dungeons_hero_preview_request =
+                Some((hero_id, self.state.dungeons_engine.hero_preview_yaw, 0.14));
+        }
+
+        // Clear held mouse click when modal/menu opens so closing modals never triggers stray walks
+        if self.state.dungeons_engine.phase != DungeonsPhase::Playing {
+            self.dungeons_keys.lmb = false;
+        }
+
+        let input = if let Some(inp) = auto_input {
+            self.dungeons_pending_input = DungeonsPendingInput::default();
+            inp
+        } else {
+            let pending = std::mem::take(&mut self.dungeons_pending_input);
+            let aim_world_pos = bridge
+                .window()
+                .and_then(|w| self.raycast_dungeons_ground(w))
+                .or(self.state.dungeons_engine.aim_world_pos);
+
+            // Camera-aligned isometric WASD movement (dynamically matches `iso_yaw_deg`!)
+            let raw_fwd: f32 =
+                (if self.dungeons_keys.w { 1.0 } else { 0.0 })
+                    - (if self.dungeons_keys.s { 1.0 } else { 0.0 });
+            let raw_right: f32 =
+                (if self.dungeons_keys.d { 1.0 } else { 0.0 })
+                    - (if self.dungeons_keys.a { 1.0 } else { 0.0 });
+            let move_wasd = if raw_fwd.abs() > 0.01 || raw_right.abs() > 0.01 {
+                let cam_yaw_r = self.state.engine_overrides.iso_yaw_deg.to_radians();
+                let cam_fwd = Vec3::new(-cam_yaw_r.sin(), 0.0, cam_yaw_r.cos()).normalize_or(Vec3::Z);
+                let cam_right = cam_fwd.cross(Vec3::Y).normalize_or(Vec3::X);
+                let world_dir = cam_fwd * raw_fwd + cam_right * raw_right;
+                Vec2::new(world_dir.x, world_dir.z)
+            } else {
+                Vec2::ZERO
+            };
+
+            let mut click_move_target = pending.click_move_target;
+            let mut melee_held = self.dungeons_keys.melee_key;
+
+            if self.dungeons_keys.lmb && self.state.dungeons_engine.phase == DungeonsPhase::Playing {
+                let cursor_on_enemy = aim_world_pos.is_some_and(|aim| {
+                    self.state.dungeons_engine.enemies.iter().any(|e| {
+                        e.alive && Vec2::new(e.pos.x - aim.x, e.pos.z - aim.z).length() <= 2.2
+                    })
+                });
+                if self.dungeons_keys.shift || cursor_on_enemy {
+                    melee_held = true;
+                } else if click_move_target.is_none()
+                    && let Some(aim) = aim_world_pos
+                {
+                    click_move_target = Some(aim);
+                    if self.dungeons_drag_marker_cooldown <= 0.0 {
+                        self.state.dungeons_engine.spawn_click_marker(
+                            aim,
+                            DungeonsClickMarkerKind::WalkGround,
+                            true,
+                        );
+                        self.dungeons_drag_marker_cooldown = 0.22;
+                    }
+                }
+            }
+
+            DungeonsInput {
+                move_wasd,
+                click_move_target,
+                aim_world_pos,
+                melee_pressed: pending.melee_pressed,
+                melee_held,
+                ranged_pressed: pending.ranged_pressed,
+                roll_pressed: pending.roll_pressed,
+                potion_pressed: pending.potion_pressed,
+                artifact_pressed: pending.artifact_pressed,
+                interact_pressed: pending.interact_pressed,
+                toggle_inventory_pressed: pending.toggle_inventory_pressed,
+                zoom_delta: pending.zoom_delta,
+            }
+        };
+
+        let events = self
+            .state
+            .dungeons_engine
+            .tick(dt, input, |cell| bridge.is_block_solid(cell));
+
+        // Always step smooth camera damping & visual elevation EVERY frame (even on TitleMenu,
+        // HeroSelect, InventoryOpen & CampShop) so campfire breathing and PLAY MISSION glide cleanly!
+        self.state.dungeons_engine.step_camera_and_visuals(
+            dt,
+            self.state.engine_overrides.iso_distance,
+            self.state.engine_overrides.iso_lookahead,
+        );
+
+        // Apply live Ambush Gate / Boss Arena Gate block mutations in real Horizon Minecraft blocks!
+        if !events.block_edits.is_empty() {
+            let _ = bridge.bulk_edit_blocks_fast(&events.block_edits);
+        }
+
+        // Keep Horizon local player position synced with either the Dark Forest Glade
+        // (TitleMenu/HeroSelect) or the live Hero position so chunks stay loaded cleanly.
+        {
+            let eng = &self.state.dungeons_engine;
+            if matches!(eng.phase, DungeonsPhase::TitleMenu | DungeonsPhase::HeroSelect) {
+                bridge.set_player_pose(
+                    eng.hero_glade_pos().as_dvec3(),
+                    28.0,
+                    0.0,
+                    Some(DVec3::ZERO),
+                );
+            } else {
+                let visual_pos = Vec3::new(eng.player_pos.x, eng.player_visual_y, eng.player_pos.z);
+                bridge.set_player_pose(
+                    visual_pos.as_dvec3(),
+                    eng.player_yaw_deg,
+                    0.0,
+                    Some((eng.player_vel * 0.05).as_dvec3()),
+                );
+            }
+        }
+
+        // Sync all alive Horizon enemy mobs, Redstone Golem Boss & Camp NPCs
+        self.sync_dungeons_horizon_entities(bridge);
+
+        // Trigger punchy procedural stereo combat, artifact, boss & loot SFX!
+        if events.melee_swing > 0 {
+            if events.melee_swing == 3 {
+                self.audio.play_with_gain(StudioSfx::LaneSwipe, 1.25);
+                self.audio.play_with_gain(StudioSfx::FishCast, 0.72);
+            } else {
+                self.audio.play_with_gain(StudioSfx::LaneSwipe, 0.95);
+            }
+        }
+        if events.enemy_hit {
+            self.audio.play_with_gain(StudioSfx::DoomEnemyHit, 0.92);
+        }
+        if events.crit_hit {
+            self.audio.play_with_gain(StudioSfx::StartleSting, 0.85);
+        }
+        if events.enemy_killed {
+            self.audio.play_with_gain(
+                if self.frame_counter.is_multiple_of(2) {
+                    StudioSfx::DoomZombieDie
+                } else {
+                    StudioSfx::DoomSkeletonDie
+                },
+                0.88,
+            );
+        }
+        if events.bow_fired {
+            self.audio.play_with_gain(StudioSfx::FishCast, 0.95);
+        }
+        if events.roll_dashed {
+            self.audio.play_with_gain(StudioSfx::DuckSlide, 1.0);
+        }
+        if events.potion_used {
+            self.audio.play_with_gain(StudioSfx::WaterSplash, 0.92);
+            self.audio.play_with_gain(StudioSfx::TriggerChime, 0.85);
+        }
+        if let Some(art) = events.artifact_used {
+            match art {
+                ArtifactKind::LightningRod => {
+                    self.audio.play_with_gain(StudioSfx::DoomBfg, 1.15);
+                }
+                ArtifactKind::DeathCapMushroom => {
+                    self.audio.play_with_gain(StudioSfx::DoomPlasma, 1.0);
+                }
+                ArtifactKind::ShockPowder => {
+                    self.audio.play_with_gain(StudioSfx::DoomShotgun, 0.92);
+                }
+                ArtifactKind::Harvester => {
+                    self.audio.play_with_gain(StudioSfx::DoomBfg, 1.05);
+                }
+                ArtifactKind::BootsOfSwiftness | ArtifactKind::IronHideAmulet => {
+                    self.audio.play_with_gain(StudioSfx::TriggerChime, 1.05);
+                }
+            }
+        }
+        let creeper_fusing = self
+            .state
+            .dungeons_engine
+            .enemies
+            .iter()
+            .any(|e| e.alive && e.fuse_timer > 0.0);
+        if creeper_fusing && !self.dungeons_last_creeper_fusing {
+            self.audio.play(StudioSfx::DoomCreeperHiss);
+        }
+        self.dungeons_last_creeper_fusing = creeper_fusing;
+        if events.creeper_exploded {
+            self.audio.play(StudioSfx::DoomCreeperExplode);
+        }
+        if events.boss_slam {
+            self.audio.play_with_gain(StudioSfx::DoomWardenRoar, 1.05);
+            self.audio.play_with_gain(StudioSfx::PhysicsThud, 1.25);
+        }
+        if events.boss_defeated {
+            self.audio.play(StudioSfx::DoomVictory);
+        }
+        if events.chest_opened {
+            self.audio.play(StudioSfx::CatchFanfare);
+        }
+        if events.loot_picked {
+            self.audio.play(StudioSfx::CoinPickup);
+        }
+        if events.level_up {
+            self.audio.play(StudioSfx::CatchFanfare);
+        }
+        if events.gate_opened {
+            self.audio.play_with_gain(StudioSfx::BlockBreak, 1.1);
+            self.audio.play(StudioSfx::TriggerChime);
+        }
+        if events.player_hurt {
+            self.audio.play(StudioSfx::DoomPlayerHurt);
+        }
+        if events.player_died {
+            self.audio.play(StudioSfx::DoomPlayerDie);
+        }
+        if events.npc_interacted.is_some() {
+            self.audio.play(StudioSfx::DialogueBlip);
+        }
+    }
+
     /// Steps the configurable rigid-body block & articulated 6-limb Ragdoll Physics World
     /// against real Horizon Minecraft 26.3 solid blocks.
     fn step_physics_runtime(&mut self, bridge: &StudioGameBridge<'_, '_>, dt: f32) {
@@ -2606,6 +4486,1565 @@ impl McRustStudioHost {
             if finished {
                 self.time_transition = None;
             }
+        }
+    }
+
+    /// Synchronizes the bidirectional 3x3 trap floor break/restore for **The Sign in the Dark**
+    /// (`cave_fall`) as the timeline crosses or scrubs back past `cave_fall_break_time`.
+    fn step_cave_fall_runtime(&mut self, bridge: &mut StudioGameBridge<'_, '_>) {
+        if !self.state.cave_fall_active || !bridge.is_in_world() {
+            return;
+        }
+        let should_break = self.state.sequence.current_time >= self.state.cave_fall_break_time;
+        if should_break != self.cave_fall_floor_broken {
+            let orig = self.state.cave_fall_origin;
+            let mut edits: Vec<(IVec3, String)> = Vec::with_capacity(10);
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let block = if should_break {
+                        "minecraft:air".to_owned()
+                    } else if dx == 0 && dz == 0 {
+                        "minecraft:cracked_stone_bricks".to_owned()
+                    } else {
+                        "minecraft:stone".to_owned()
+                    };
+                    edits.push((orig + IVec3::new(dx, -1, dz), block));
+                }
+            }
+            if should_break {
+                edits.push((orig + IVec3::new(0, -2, 0), "minecraft:air".to_owned()));
+            }
+            let _ = bridge.bulk_edit_blocks_fast(&edits);
+            // Floor shatter & drop whoosh audio are now authored as real editable clips on the
+            // Timeline Audio tracks in `build_cave_fall_animation_experience()` (no hardcoded SFX!).
+            self.cave_fall_floor_broken = should_break;
+        }
+        // Switch world sky lighting to pitch-black midnight when inside Shot 4's deep cavern
+        // (`t >= 6.8s`) so ONLY the overhead spotlight shaft illuminates Steve, and restore crisp
+        // woodland daylight (`4500`) whenever scrubbing back to Shots 1-3 (`t < 6.8s`).
+        let should_be_dark_cave = self.state.sequence.current_time >= 6.8;
+        if should_be_dark_cave != self.cave_fall_night_mode {
+            bridge.set_time_of_day(if should_be_dark_cave { 18000 } else { 4500 });
+            self.cave_fall_night_mode = should_be_dark_cave;
+        }
+    }
+
+    /// Queues a live PNG viewport snapshot for the AI Chat thumbnail strip and external ACP/MCP callers.
+    fn queue_chat_viewport_snapshot(&mut self, label: &str) -> PathBuf {
+        let clean_label = if label.trim().is_empty() {
+            "Viewport Snapshot".to_owned()
+        } else {
+            label.trim().to_owned()
+        };
+        let path = PathBuf::from(format!(
+            ".local/acp_snapshots/snap_{}.png",
+            self.frame_counter
+        ));
+        let path_str = path.to_string_lossy().into_owned();
+        self.pending_chat_snapshot_path = Some((path.clone(), clean_label.clone()));
+        self.state
+            .acp_chat
+            .record_screenshot(path_str, clean_label.clone());
+        self.state.acp_chat.last_activity_pill = format!("Capturing: {clean_label}");
+        path
+    }
+
+    /// Drains external ACP agent events, AI Chat UI actions, and incoming localhost RPC/MCP requests.
+    fn poll_acp_and_control_bridge(&mut self, bridge: &mut StudioGameBridge<'_, '_>) {
+        // A) Drain inbound events from the connected external ACP agent subprocess
+        let mut inbound_events = Vec::new();
+        if let Some(client) = &self.acp_client {
+            while let Some(ev) = client.try_recv() {
+                inbound_events.push(ev);
+            }
+        }
+        for ev in inbound_events {
+            match ev {
+                AcpInboundEvent::Connected {
+                    agent_name,
+                    session_id,
+                } => {
+                    self.state.acp_chat.last_activity_pill =
+                        format!("ACP Connected: {agent_name}");
+                    self.state.acp_chat.status = AcpConnectionStatus::Connected {
+                        agent_name,
+                        session_id,
+                    };
+                }
+                AcpInboundEvent::MessageChunk(chunk) => {
+                    self.state.acp_chat.append_stream_chunk(&chunk);
+                }
+                AcpInboundEvent::ThoughtChunk(_) => {
+                    self.state.acp_chat.busy = true;
+                }
+                AcpInboundEvent::ToolActivity {
+                    name,
+                    summary,
+                    success,
+                } => {
+                    self.state.acp_chat.record_tool_call(name, summary, success);
+                }
+                AcpInboundEvent::PlanUpdate { title, tasks } => {
+                    let items = tasks
+                        .into_iter()
+                        .map(|(title, done, in_progress)| ChatTaskItem {
+                            title,
+                            done,
+                            in_progress,
+                        })
+                        .collect();
+                    self.state.acp_chat.set_plan(title, items);
+                }
+                AcpInboundEvent::PromptCompleted => {
+                    self.state.acp_chat.finish_stream();
+                    self.state.acp_chat.busy = false;
+                }
+                AcpInboundEvent::Error(msg) => {
+                    self.state.acp_chat.status = AcpConnectionStatus::Error(msg.clone());
+                    self.state.acp_chat.push_system_note(msg);
+                    self.state.acp_chat.busy = false;
+                }
+                AcpInboundEvent::Exited(reason) => {
+                    self.state.acp_chat.status = AcpConnectionStatus::Disconnected;
+                    self.state.acp_chat.push_system_note(reason);
+                    self.state.acp_chat.busy = false;
+                    self.acp_client = None;
+                }
+            }
+        }
+
+        // B) Drain declarative UI actions emitted by the AI Chat panel
+        let ui_actions = self.state.acp_chat.take_actions();
+        for action in ui_actions {
+            match action {
+                AcpUiAction::ConnectAgent {
+                    preset,
+                    command,
+                    args,
+                } => {
+                    let port = self.state.acp_chat.bridge_port;
+                    if preset == AcpAgentPreset::LocalDirector {
+                        self.acp_client = None;
+                        self.state.acp_chat.status = AcpConnectionStatus::LocalReady;
+                        self.state.acp_chat.busy = false;
+                        self.state.acp_chat.last_activity_pill =
+                            format!("Local Director + ACP :{port}");
+                    } else {
+                        self.acp_client = None;
+                        let arg_vec: Vec<String> =
+                            args.split_whitespace().map(str::to_owned).collect();
+                        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                        match AcpAgentClient::spawn(&command, &arg_vec, &cwd, port) {
+                            Ok(client) => {
+                                self.acp_client = Some(client);
+                                self.state.acp_chat.status = AcpConnectionStatus::Starting;
+                                self.state.acp_chat.last_activity_pill =
+                                    format!("Starting ACP: {command}");
+                            }
+                            Err(err) => {
+                                self.state.acp_chat.status =
+                                    AcpConnectionStatus::Error(err.clone());
+                                self.state.acp_chat.push_system_note(format!(
+                                    "Failed to start ACP agent `{command}`: {err}"
+                                ));
+                            }
+                        }
+                    }
+                }
+                AcpUiAction::DisconnectAgent => {
+                    self.acp_client = None;
+                    let port = self.state.acp_chat.bridge_port;
+                    self.state.acp_chat.status = AcpConnectionStatus::LocalReady;
+                    self.state.acp_chat.busy = false;
+                    self.state.acp_chat.last_activity_pill =
+                        format!("Local Director + ACP :{port}");
+                    self.state.acp_chat.push_system_note(
+                        "Disconnected external ACP agent; Local Studio Director active.",
+                    );
+                }
+                AcpUiAction::SendPrompt(prompt) => {
+                    let trimmed = prompt.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    self.state.acp_chat.push_user_message(trimmed);
+                    let use_external = self
+                        .acp_client
+                        .as_ref()
+                        .is_some_and(AcpAgentClient::is_connected);
+                    if use_external {
+                        self.state.acp_chat.busy = true;
+                        if let Some(client) = &mut self.acp_client
+                            && let Err(err) = client.send_prompt(trimmed)
+                        {
+                            self.state.acp_chat.busy = false;
+                            self.state.acp_chat.status = AcpConnectionStatus::Error(err.clone());
+                            self.state
+                                .acp_chat
+                                .push_system_note(format!("ACP prompt failed: {err}"));
+                        }
+                    } else {
+                        // Built-in Local Studio Director
+                        let plan = plan_local_director_prompt(trimmed);
+                        let mut plan_tasks: Vec<ChatTaskItem> = plan
+                            .actions
+                            .iter()
+                            .enumerate()
+                            .map(|(i, act)| ChatTaskItem {
+                                title: act.label.clone(),
+                                done: false,
+                                in_progress: i == 0,
+                            })
+                            .collect();
+                        self.state
+                            .acp_chat
+                            .set_plan(plan.plan_title.clone(), plan_tasks.clone());
+
+                        for (idx, act) in plan.actions.iter().enumerate() {
+                            let res = self.execute_control_rpc(
+                                bridge,
+                                &act.method,
+                                act.params.clone(),
+                            );
+                            let (ok, summary) = match res {
+                                Ok(val) => {
+                                    let s = val
+                                        .get("summary")
+                                        .and_then(serde_json::Value::as_str)
+                                        .map(str::to_owned)
+                                        .unwrap_or_else(|| act.label.clone());
+                                    (true, s)
+                                }
+                                Err(err) => (false, err),
+                            };
+                            self.state
+                                .acp_chat
+                                .record_tool_call(act.method.clone(), summary, ok);
+                            if let Some(item) = plan_tasks.get_mut(idx) {
+                                item.done = ok;
+                                item.in_progress = false;
+                            }
+                            if let Some(next_item) = plan_tasks.get_mut(idx + 1) {
+                                next_item.in_progress = true;
+                            }
+                        }
+                        self.state.acp_chat.set_plan(plan.plan_title, plan_tasks);
+                        self.state
+                            .acp_chat
+                            .push_assistant_message(plan.assistant_reply, Vec::new());
+                    }
+                }
+                AcpUiAction::CancelPrompt => {
+                    if let Some(client) = &mut self.acp_client {
+                        client.cancel();
+                    }
+                    self.state.acp_chat.busy = false;
+                    self.state.acp_chat.finish_stream();
+                }
+                AcpUiAction::CaptureViewportSnapshot => {
+                    let _ = self.queue_chat_viewport_snapshot("Viewport Snapshot");
+                }
+                AcpUiAction::ClearConversation => {
+                    self.state.acp_chat.clear_conversation();
+                }
+                AcpUiAction::LoadShowcaseSlug(slug) => {
+                    if let Some(kind) = showcase_kind_from_slug(&slug) {
+                        self.launch_showcase_world(kind, bridge);
+                        self.state.acp_chat.last_activity_pill =
+                            format!("Loaded showcase: {slug}");
+                    } else {
+                        self.state
+                            .acp_chat
+                            .push_system_note(format!("Unknown showcase slug `{slug}`"));
+                    }
+                }
+            }
+        }
+
+        // C) Drain incoming localhost HTTP/TCP JSON-RPC requests from StudioControlServer
+        let mut pending_rpc: Vec<ControlRpcRequest> = Vec::new();
+        if let Some(server) = &self.control_server {
+            while pending_rpc.len() < 64 {
+                if let Some(req) = server.try_recv() {
+                    pending_rpc.push(req);
+                } else {
+                    break;
+                }
+            }
+        }
+        for req in pending_rpc {
+            let result = self.execute_control_rpc(bridge, &req.method, req.params);
+            let _ = req.reply_tx.send(result);
+        }
+    }
+
+    /// Executes one of the 15 canonical MC Rust Studio JSON-RPC / MCP tools synchronously on the
+    /// Studio main thread against live `StudioState` and `StudioGameBridge`.
+    fn execute_control_rpc(
+        &mut self,
+        bridge: &mut StudioGameBridge<'_, '_>,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let canonical = mcp_tool_name_to_rpc_method(method.trim());
+        match canonical.as_str() {
+            "studio.get_state" => {
+                let include_world_edits = params
+                    .get("include_world_edits")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let t = self.state.sequence.current_time;
+                let actors: Vec<serde_json::Value> = self
+                    .state
+                    .sequence
+                    .actors
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| {
+                        let p = a.root_position.sample(t, Vec3::ZERO);
+                        serde_json::json!({
+                            "index": i,
+                            "name": a.name,
+                            "skin": a.skin_name,
+                            "position": [p.x, p.y, p.z],
+                        })
+                    })
+                    .collect();
+                let lights: Vec<serde_json::Value> = self
+                    .state
+                    .cinematics
+                    .lighting
+                    .lights
+                    .iter()
+                    .map(|l| {
+                        let kind = match l.kind {
+                            LightKind::Point => "point",
+                            LightKind::Spot { .. } => "spot",
+                            LightKind::Area { .. } => "area",
+                            LightKind::SunOverride { .. } => "sun_override",
+                        };
+                        serde_json::json!({
+                            "id": l.id,
+                            "name": l.name,
+                            "enabled": l.enabled,
+                            "kind": kind,
+                            "position": [l.position.x, l.position.y, l.position.z],
+                            "color_rgb": l.effective_rgb(),
+                            "range": l.range,
+                            "intensity": l.intensity,
+                            "volumetric_cone": l.volumetric_cone,
+                        })
+                    })
+                    .collect();
+                let emitters: Vec<serde_json::Value> = self
+                    .state
+                    .cinematics
+                    .lighting
+                    .emitters
+                    .iter()
+                    .map(|e| {
+                        serde_json::json!({
+                            "id": e.id,
+                            "name": e.name,
+                            "enabled": e.enabled,
+                            "kind": e.kind.label().to_ascii_lowercase(),
+                            "position": [e.position.x, e.position.y, e.position.z],
+                            "rate": e.rate,
+                            "color_rgb": e.color_rgb,
+                        })
+                    })
+                    .collect();
+                let interactions: Vec<serde_json::Value> = self
+                    .state
+                    .npc_world
+                    .interactions
+                    .iter()
+                    .map(|it| {
+                        serde_json::json!({
+                            "id": it.id,
+                            "label": it.label,
+                            "position": [it.position.x, it.position.y, it.position.z],
+                            "radius": it.radius,
+                        })
+                    })
+                    .collect();
+                let entity_count = if bridge.is_in_world() {
+                    bridge.list_entities().len()
+                } else {
+                    self.state.telemetry.entities.len()
+                };
+                let mut payload = serde_json::json!({
+                    "experience_name": self.state.active_experience_name,
+                    "workspace": self.state.workspace.label(),
+                    "in_play": self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon,
+                    "in_world": bridge.is_in_world(),
+                    "world_name": self.state.telemetry.world_name,
+                    "time_of_day": self.state.time_of_day,
+                    "world_time_ticks": self.state.telemetry.world_time_ticks,
+                    "postfx_preset": format!("{:?}", self.state.cinematics.postfx.preset),
+                    "cave_fall_active": self.state.cave_fall_active,
+                    "sequence": {
+                        "name": self.state.sequence.name,
+                        "duration": self.state.sequence.duration,
+                        "current_time": self.state.sequence.current_time,
+                        "playing": self.state.sequence.playing,
+                        "looping": self.state.sequence.looping,
+                        "time_scale": self.state.sequence.time_scale,
+                        "fps": self.state.sequence.fps,
+                    },
+                    "actors": actors,
+                    "lights": lights,
+                    "emitters": emitters,
+                    "interactions": interactions,
+                    "audio": {
+                        "volume": self.state.audio_volume,
+                        "muted": self.state.audio_muted,
+                        "mc_sounds_prepared": self.state.mc_sounds_prepared,
+                        "mc_sound_count": self.state.mc_sound_catalog.len(),
+                        "tracks": self.state.sequence.audio_tracks.iter().map(|tr| {
+                            serde_json::json!({
+                                "id": tr.id,
+                                "name": tr.name,
+                                "bus": tr.bus.label(),
+                                "volume": tr.volume,
+                                "muted": tr.muted,
+                                "solo": tr.solo,
+                            })
+                        }).collect::<Vec<_>>(),
+                        "clips": self.state.sequence.audio_clips.iter().map(|c| {
+                            let src = c.effective_source();
+                            serde_json::json!({
+                                "id": c.id,
+                                "track_id": c.track_id,
+                                "name": c.name,
+                                "source_kind": src.source_badge(),
+                                "source": src,
+                                "start_time": c.start_time,
+                                "volume": c.volume,
+                                "pitch": c.pitch,
+                                "muted": c.muted,
+                                "looping": c.looping,
+                            })
+                        }).collect::<Vec<_>>(),
+                        "overrides": &self.state.sequence.audio_overrides,
+                    },
+                    "entity_count": entity_count,
+                    "world_edit_count": self.state.sequence.world_edits.len(),
+                    "summary": format!(
+                        "{} | {} | t={:.2}s/{:.2}s | {} actor(s), {} light(s)",
+                        self.state.active_experience_name,
+                        self.state.workspace.label(),
+                        self.state.sequence.current_time,
+                        self.state.sequence.duration,
+                        self.state.sequence.actors.len(),
+                        self.state.cinematics.lighting.lights.len(),
+                    ),
+                });
+                if include_world_edits
+                    && let Some(map) = payload.as_object_mut()
+                {
+                    let edits: Vec<serde_json::Value> = self
+                        .state
+                        .sequence
+                        .world_edits
+                        .iter()
+                        .map(|e| {
+                            serde_json::json!({
+                                "x": e.x,
+                                "y": e.y,
+                                "z": e.z,
+                                "block": e.block_id,
+                            })
+                        })
+                        .collect();
+                    map.insert("world_edits".to_owned(), serde_json::Value::Array(edits));
+                }
+                Ok(payload)
+            }
+            "studio.set_blocks" => {
+                if !bridge.is_in_world() {
+                    return Err("Cannot edit blocks: no active Horizon world is loaded".to_owned());
+                }
+                let raw_edits = params
+                    .get("edits")
+                    .and_then(serde_json::Value::as_array)
+                    .ok_or_else(|| "studio.set_blocks requires an `edits` array".to_owned())?;
+                if raw_edits.len() > 16_000 {
+                    return Err(format!(
+                        "studio.set_blocks received {} edits, exceeding safety limit of 16000",
+                        raw_edits.len()
+                    ));
+                }
+                let mut edits: Vec<(IVec3, String)> = Vec::with_capacity(raw_edits.len());
+                for (idx, item) in raw_edits.iter().enumerate() {
+                    let x = item
+                        .get("x")
+                        .and_then(serde_json::Value::as_i64)
+                        .and_then(|v| i32::try_from(v).ok())
+                        .ok_or_else(|| format!("edits[{idx}] missing integer `x`"))?;
+                    let y = item
+                        .get("y")
+                        .and_then(serde_json::Value::as_i64)
+                        .and_then(|v| i32::try_from(v).ok())
+                        .ok_or_else(|| format!("edits[{idx}] missing integer `y`"))?;
+                    let z = item
+                        .get("z")
+                        .and_then(serde_json::Value::as_i64)
+                        .and_then(|v| i32::try_from(v).ok())
+                        .ok_or_else(|| format!("edits[{idx}] missing integer `z`"))?;
+                    let raw_block = item
+                        .get("block")
+                        .or_else(|| item.get("block_id"))
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| format!("edits[{idx}] missing string `block`"))?;
+                    let block_id = normalize_mc_id(raw_block);
+                    edits.push((IVec3::new(x, y, z), block_id));
+                }
+                let count = edits.len();
+                if !edits.is_empty() {
+                    bridge
+                        .bulk_edit_blocks_fast(&edits)
+                        .map_err(|e| format!("Horizon bulk_edit_blocks_fast failed: {e}"))?;
+                    for (pos, block_id) in edits {
+                        self.state
+                            .sequence
+                            .upsert_world_edit(pos.x, pos.y, pos.z, block_id);
+                    }
+                }
+                self.state.acp_chat.last_activity_pill = format!("Edited {count} block(s)");
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "edited": count,
+                    "summary": format!("Placed/updated {count} block(s)"),
+                }))
+            }
+            "studio.fill_box" => {
+                if !bridge.is_in_world() {
+                    return Err("Cannot fill box: no active Horizon world is loaded".to_owned());
+                }
+                let min_v = json_ivec3(&params, "min")?;
+                let max_v = json_ivec3(&params, "max")?;
+                let raw_block = params
+                    .get("block")
+                    .or_else(|| params.get("block_id"))
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "studio.fill_box requires string `block`".to_owned())?;
+                let block_id = normalize_mc_id(raw_block);
+                let hollow = params
+                    .get("hollow")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+
+                let lo = min_v.min(max_v);
+                let hi = min_v.max(max_v);
+                let dx = i64::from(hi.x) - i64::from(lo.x) + 1;
+                let dy = i64::from(hi.y) - i64::from(lo.y) + 1;
+                let dz = i64::from(hi.z) - i64::from(lo.z) + 1;
+                if dx > 256 || dy > 256 || dz > 256 {
+                    return Err(
+                        "studio.fill_box dimensions exceed safety limit of 256 blocks per axis"
+                            .to_owned(),
+                    );
+                }
+                let total_volume = dx.saturating_mul(dy).saturating_mul(dz);
+                let fill_count = if hollow && dx >= 3 && dy >= 3 && dz >= 3 {
+                    total_volume - (dx - 2).saturating_mul(dy - 2).saturating_mul(dz - 2)
+                } else {
+                    total_volume
+                };
+                if fill_count > 16_000 {
+                    return Err(format!(
+                        "studio.fill_box would modify {fill_count} blocks (safety limit: 16000)"
+                    ));
+                }
+
+                let mut edits: Vec<(IVec3, String)> = Vec::with_capacity(fill_count as usize);
+                for x in lo.x..=hi.x {
+                    for y in lo.y..=hi.y {
+                        for z in lo.z..=hi.z {
+                            if hollow
+                                && x > lo.x
+                                && x < hi.x
+                                && y > lo.y
+                                && y < hi.y
+                                && z > lo.z
+                                && z < hi.z
+                            {
+                                continue;
+                            }
+                            edits.push((IVec3::new(x, y, z), block_id.clone()));
+                        }
+                    }
+                }
+                let count = edits.len();
+                if !edits.is_empty() {
+                    bridge
+                        .bulk_edit_blocks_fast(&edits)
+                        .map_err(|e| format!("Horizon bulk_edit_blocks_fast failed: {e}"))?;
+                    for (pos, blk) in edits {
+                        self.state
+                            .sequence
+                            .upsert_world_edit(pos.x, pos.y, pos.z, blk);
+                    }
+                }
+                self.state.acp_chat.last_activity_pill =
+                    format!("Filled {count} block(s): {block_id}");
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "edited": count,
+                    "block": block_id,
+                    "hollow": hollow,
+                    "summary": format!("Filled {count} block(s) with {block_id}"),
+                }))
+            }
+            "studio.spawn_actor" => {
+                let name = params
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "studio.spawn_actor requires non-empty string `name`".to_owned())?
+                    .to_owned();
+                let skin = params
+                    .get("skin")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "steve".to_owned());
+                let position = json_vec3(&params, "position")?;
+                let yaw_deg = json_opt_f32(&params, "yaw_deg")
+                    .or_else(|| json_opt_f32(&params, "yaw"))
+                    .unwrap_or(0.0);
+
+                let (_skin_label, palette) = rig_palette_for_skin(&skin);
+                let mut rig = RigTrack {
+                    name: name.clone(),
+                    skin_name: skin.clone(),
+                    palette,
+                    bendable_limbs: true,
+                    ..Default::default()
+                };
+                rig.root_position
+                    .set_key(0.0, position, Interpolation::SmoothStep);
+                rig.set_bone_rotation(
+                    BoneId::Root,
+                    0.0,
+                    Vec3::new(0.0, yaw_deg, 0.0),
+                    Interpolation::SmoothStep,
+                );
+                self.state.sequence.actors.push(rig);
+                let index = self.state.sequence.actors.len() - 1;
+                self.state.acp_chat.last_activity_pill = format!("Spawned actor {name} ({skin})");
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "index": index,
+                    "name": name,
+                    "skin": skin,
+                    "position": [position.x, position.y, position.z],
+                    "yaw_deg": yaw_deg,
+                    "summary": format!("Spawned actor {name} ({skin})"),
+                }))
+            }
+            "studio.keyframe_actor" => {
+                if self.state.sequence.actors.is_empty() {
+                    return Err("Cannot keyframe actor: sequence has no actors".to_owned());
+                }
+                let actor_query = params
+                    .get("actor")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let actor_idx = self
+                    .state
+                    .find_actor_index(actor_query)
+                    .or_else(|| {
+                        actor_query
+                            .trim()
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|&i| i < self.state.sequence.actors.len())
+                    })
+                    .unwrap_or(0);
+                let time_s = json_req_f64(&params, "time_s")?.max(0.0);
+                let interp = if params
+                    .get("cut")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    Interpolation::Constant
+                } else {
+                    Interpolation::SmoothStep
+                };
+
+                let pos_opt = if params.get("position").is_some() {
+                    Some(json_vec3(&params, "position")?)
+                } else {
+                    None
+                };
+                let yaw_opt = json_opt_f32(&params, "yaw_deg")
+                    .or_else(|| json_opt_f32(&params, "yaw"));
+                let bone_opt = match params.get("bone").and_then(serde_json::Value::as_str) {
+                    Some(b) => Some(parse_bone_id(b)?),
+                    None => None,
+                };
+                let rot_opt = if params.get("rot_deg").is_some() {
+                    Some(json_vec3(&params, "rot_deg")?)
+                } else {
+                    None
+                };
+                let bend_opt = json_opt_f32(&params, "bend_deg");
+
+                let actor = &mut self.state.sequence.actors[actor_idx];
+                let actor_name = actor.name.clone();
+                if let Some(pos) = pos_opt {
+                    actor.root_position.set_key(time_s, pos, interp);
+                }
+                if let Some(yaw) = yaw_opt {
+                    let mut root_rot = actor.bone_rotation_at(BoneId::Root, time_s);
+                    root_rot.y = yaw;
+                    actor.set_bone_rotation(BoneId::Root, time_s, root_rot, interp);
+                }
+                if let Some(bone) = bone_opt {
+                    if let Some(rot) = rot_opt {
+                        actor.set_bone_rotation(bone, time_s, rot, interp);
+                    }
+                    if let Some(bend) = bend_opt {
+                        actor.set_limb_bend(bone, time_s, bend, interp);
+                    }
+                }
+                if time_s > self.state.sequence.duration {
+                    self.state.sequence.duration = time_s;
+                }
+                self.state.acp_chat.last_activity_pill =
+                    format!("Keyframed {actor_name} @ {time_s:.2}s");
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "actor": actor_name,
+                    "actor_index": actor_idx,
+                    "time_s": time_s,
+                    "summary": format!("Keyframed {actor_name} at {time_s:.2}s"),
+                }))
+            }
+            "studio.keyframe_camera" => {
+                let time_s = json_req_f64(&params, "time_s")?.max(0.0);
+                let position = json_vec3(&params, "position")?;
+                let target = json_vec3(&params, "target")?;
+                let sampled = self.state.sequence.camera.sample(time_s);
+                let fov_degrees = json_opt_f32(&params, "fov_deg")
+                    .or_else(|| json_opt_f32(&params, "fov"))
+                    .unwrap_or(sampled.fov_degrees)
+                    .clamp(15.0, 120.0);
+                let roll_degrees = json_opt_f32(&params, "roll_deg")
+                    .or_else(|| json_opt_f32(&params, "roll"))
+                    .unwrap_or(sampled.roll_degrees);
+                let cut = params
+                    .get("cut")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let interp = if cut {
+                    Interpolation::Constant
+                } else {
+                    Interpolation::SmoothStep
+                };
+                self.state.sequence.camera.set_key(
+                    time_s,
+                    CameraPose {
+                        position,
+                        target,
+                        fov_degrees,
+                        roll_degrees,
+                    },
+                    interp,
+                );
+                if time_s > self.state.sequence.duration {
+                    self.state.sequence.duration = time_s;
+                }
+                let bound = params
+                    .get("bind_camera")
+                    .or_else(|| params.get("bind"))
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                if bound {
+                    self.state.primary_viewport_mut().camera_binding =
+                        ViewportCameraBinding::DirectorTimeline;
+                }
+                self.state.acp_chat.last_activity_pill =
+                    format!("Camera keyframed @ {time_s:.2}s");
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "time_s": time_s,
+                    "position": [position.x, position.y, position.z],
+                    "target": [target.x, target.y, target.z],
+                    "fov_deg": fov_degrees,
+                    "roll_deg": roll_degrees,
+                    "cut": cut,
+                    "bound": bound,
+                    "summary": format!("Keyframed Director camera at {time_s:.2}s"),
+                }))
+            }
+            "studio.add_light" => {
+                let name = params
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Studio Light")
+                    .to_owned();
+                let kind_str = params
+                    .get("kind")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("point")
+                    .trim()
+                    .to_ascii_lowercase();
+                let position = json_vec3(&params, "position")?;
+                let color_rgb = if params.get("color_rgb").is_some() {
+                    let c = json_vec3(&params, "color_rgb")?;
+                    [
+                        c.x.clamp(0.0, 1.0),
+                        c.y.clamp(0.0, 1.0),
+                        c.z.clamp(0.0, 1.0),
+                    ]
+                } else {
+                    [1.0, 0.92, 0.78]
+                };
+                let range = json_opt_f32(&params, "range")
+                    .unwrap_or(16.0)
+                    .clamp(1.0, 128.0);
+                let intensity = json_opt_f32(&params, "intensity")
+                    .unwrap_or(1.5)
+                    .clamp(0.05, 8.0);
+                let outer_angle_deg = json_opt_f32(&params, "outer_angle_deg")
+                    .unwrap_or(34.0)
+                    .clamp(4.0, 89.0);
+                let volumetric_cone = params
+                    .get("volumetric_cone")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(kind_str == "spot");
+                let light_kind = match kind_str.as_str() {
+                    "spot" => {
+                        let dir = if params.get("direction").is_some() {
+                            json_vec3(&params, "direction")?
+                        } else {
+                            Vec3::NEG_Y
+                        };
+                        LightKind::Spot {
+                            direction: dir.normalize_or(Vec3::NEG_Y),
+                            inner_angle_deg: (outer_angle_deg * 0.55).clamp(2.0, outer_angle_deg),
+                            outer_angle_deg,
+                        }
+                    }
+                    "point" => LightKind::Point,
+                    other => {
+                        return Err(format!(
+                            "Unknown light kind `{other}` (expected 'point' or 'spot')"
+                        ));
+                    }
+                };
+                let idx = self.state.cinematics.lighting.add_light(light_kind, position);
+                let light_id = {
+                    let light = &mut self.state.cinematics.lighting.lights[idx];
+                    light.name = name.clone();
+                    light.color_rgb = color_rgb;
+                    light.use_kelvin = false;
+                    light.range = range;
+                    light.intensity = intensity;
+                    light.volumetric_cone = volumetric_cone;
+                    light.id
+                };
+                self.state.engine_overrides.cinematics_fx = true;
+                self.state.acp_chat.last_activity_pill = format!("Added light: {name}");
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "id": light_id,
+                    "index": idx,
+                    "name": name,
+                    "kind": kind_str,
+                    "summary": format!("Added {kind_str} light `{name}`"),
+                }))
+            }
+            "studio.add_particle_emitter" => {
+                let name = params
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Particle Emitter")
+                    .to_owned();
+                let kind_str = params
+                    .get("kind")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("dust")
+                    .trim()
+                    .to_ascii_lowercase();
+                let kind = match kind_str.as_str() {
+                    "fire" => ParticleKind::Fire,
+                    "smoke" => ParticleKind::Smoke,
+                    "magic" => ParticleKind::Magic,
+                    "dust" => ParticleKind::Dust,
+                    "sparks" | "embers" => ParticleKind::Embers,
+                    "rain" | "snow" => ParticleKind::Snow,
+                    other => {
+                        return Err(format!(
+                            "Unknown particle kind `{other}` (expected smoke|sparks|dust|magic|fire|rain)"
+                        ));
+                    }
+                };
+                let position = json_vec3(&params, "position")?;
+                let rate = json_opt_f32(&params, "rate")
+                    .unwrap_or(20.0)
+                    .clamp(1.0, 120.0);
+                let custom_color = if params.get("color_rgb").is_some() {
+                    let c = json_vec3(&params, "color_rgb")?;
+                    Some([
+                        c.x.clamp(0.0, 1.0),
+                        c.y.clamp(0.0, 1.0),
+                        c.z.clamp(0.0, 1.0),
+                    ])
+                } else if kind_str == "rain" {
+                    Some([0.55, 0.78, 1.0])
+                } else {
+                    None
+                };
+
+                let idx = self.state.cinematics.lighting.add_emitter(kind, position);
+                let emitter_id = {
+                    let emitter = &mut self.state.cinematics.lighting.emitters[idx];
+                    emitter.name = name.clone();
+                    emitter.rate = rate;
+                    if let Some(rgb) = custom_color {
+                        emitter.color_rgb = rgb;
+                    }
+                    emitter.id
+                };
+                self.state.engine_overrides.cinematics_fx = true;
+                self.state.acp_chat.last_activity_pill = format!("Added emitter: {name}");
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "id": emitter_id,
+                    "index": idx,
+                    "name": name,
+                    "kind": kind_str,
+                    "summary": format!("Added {kind_str} emitter `{name}`"),
+                }))
+            }
+            "studio.spawn_entity" => {
+                if !bridge.is_in_world() {
+                    return Err(
+                        "Cannot spawn entity: no active Horizon world is loaded".to_owned()
+                    );
+                }
+                let raw_kind = params
+                    .get("kind")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "studio.spawn_entity requires string `kind`".to_owned())?;
+                let entity_kind = normalize_mc_id(raw_kind);
+                let position = json_vec3(&params, "position")?;
+                let custom_name = params
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let entity_id = bridge
+                    .summon_entity(&entity_kind, position.as_dvec3(), custom_name.as_deref())
+                    .map_err(|e| format!("Horizon summon_entity failed: {e}"))?;
+                self.state.acp_chat.last_activity_pill = format!("Summoned {entity_kind}");
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "entity_id": entity_id,
+                    "kind": entity_kind,
+                    "position": [position.x, position.y, position.z],
+                    "name": custom_name,
+                    "summary": format!("Summoned {entity_kind} (id={entity_id})"),
+                }))
+            }
+            "studio.set_environment" => {
+                let mut changes: Vec<String> = Vec::new();
+                if let Some(tod) = params.get("time_of_day").and_then(serde_json::Value::as_f64) {
+                    let ticks = if (0.0..=1.0).contains(&tod) {
+                        (tod * 24_000.0).round() as i64
+                    } else {
+                        tod.round() as i64
+                    };
+                    if bridge.is_in_world() {
+                        bridge.set_time_of_day(ticks);
+                    }
+                    self.state.time_of_day = ((ticks.rem_euclid(24_000)) as f32) / 24_000.0;
+                    changes.push(format!("time={ticks}"));
+                }
+                if let Some(preset_name) = params
+                    .get("postfx_preset")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    let preset = PostFxPreset::from_name(preset_name).ok_or_else(|| {
+                        format!("Unknown postfx_preset `{preset_name}`")
+                    })?;
+                    self.state.cinematics.postfx = PostFxStack::from_preset(preset);
+                    self.state.cinematics.postfx.enabled = preset != PostFxPreset::Clean;
+                    self.state.engine_overrides.cinematics_fx = true;
+                    changes.push(format!("postfx={preset_name}"));
+                }
+                if let Some(dur) = params
+                    .get("duration_s")
+                    .or_else(|| params.get("duration"))
+                    .and_then(serde_json::Value::as_f64)
+                {
+                    self.state.sequence.duration = dur.clamp(0.5, 3600.0);
+                    changes.push(format!("duration={:.2}s", self.state.sequence.duration));
+                }
+                if let Some(ts) = params.get("time_scale").and_then(serde_json::Value::as_f64) {
+                    self.state.sequence.time_scale = ts.clamp(0.05, 8.0);
+                    changes.push(format!("time_scale={:.2}x", self.state.sequence.time_scale));
+                }
+                if let Some(lb) = params.get("letterbox").and_then(serde_json::Value::as_bool) {
+                    if lb {
+                        self.state.cinematics.lens.aspect_guide = AspectRatioGuide::Anamorphic239;
+                        self.state.cinematics.postfx.letterbox_aspect = 2.39;
+                        self.state.cinematics.postfx.enabled = true;
+                        self.state.engine_overrides.cinematics_fx = true;
+                    } else {
+                        self.state.cinematics.lens.aspect_guide = AspectRatioGuide::Free;
+                        self.state.cinematics.postfx.letterbox_aspect = 0.0;
+                    }
+                    changes.push(format!("letterbox={lb}"));
+                }
+                let summary = if changes.is_empty() {
+                    "Environment unchanged".to_owned()
+                } else {
+                    format!("Environment: {}", changes.join(", "))
+                };
+                self.state.acp_chat.last_activity_pill = summary.clone();
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "time_of_day": self.state.time_of_day,
+                    "duration_s": self.state.sequence.duration,
+                    "time_scale": self.state.sequence.time_scale,
+                    "summary": summary,
+                }))
+            }
+            "studio.add_timeline_event" => {
+                let time_s = json_req_f64(&params, "time_s")?.max(0.0);
+                let kind_str = params
+                    .get("kind")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "studio.add_timeline_event requires string `kind`".to_owned())?
+                    .trim()
+                    .to_ascii_lowercase();
+                let payload = params
+                    .get("payload")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| {
+                        "studio.add_timeline_event requires string `payload`".to_owned()
+                    })?
+                    .to_owned();
+                let label = params
+                    .get("label")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+
+                let ev_kind = match kind_str.as_str() {
+                    "play_sfx" => SequencerEventKind::PlaySfx {
+                        sound: payload.clone(),
+                        volume: 1.0,
+                    },
+                    "subtitle" => SequencerEventKind::Subtitle {
+                        speaker: String::new(),
+                        text: payload.clone(),
+                        seconds: 3.0,
+                    },
+                    "set_time" => {
+                        let val = payload
+                            .trim()
+                            .parse::<f64>()
+                            .map(serde_json::Value::from)
+                            .unwrap_or_else(|_| serde_json::Value::String(payload.clone()));
+                        SequencerEventKind::SetVar {
+                            name: "time_of_day".to_owned(),
+                            value: val,
+                        }
+                    }
+                    "command" => SequencerEventKind::FireLogicEvent {
+                        name: payload.clone(),
+                    },
+                    other => {
+                        return Err(format!(
+                            "Unknown timeline event kind `{other}` (expected play_sfx|set_time|subtitle|command)"
+                        ));
+                    }
+                };
+                let id = self.state.sequencer.add_event(time_s, ev_kind, label);
+                self.state.sequencer.write_to(&mut self.state.sequence);
+                self.state.acp_chat.last_activity_pill =
+                    format!("Added timeline {kind_str} @ {time_s:.2}s");
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "id": id,
+                    "time_s": time_s,
+                    "kind": kind_str,
+                    "payload": payload,
+                    "summary": format!("Added {kind_str} cue at {time_s:.2}s"),
+                }))
+            }
+            "studio.playback" => {
+                let action = params
+                    .get("action")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "studio.playback requires string `action`".to_owned())?
+                    .trim()
+                    .to_ascii_lowercase();
+                let time_opt = params.get("time_s").and_then(serde_json::Value::as_f64);
+                if let Some(looping) = params.get("looping").and_then(serde_json::Value::as_bool) {
+                    self.state.sequence.looping = looping;
+                }
+                match action.as_str() {
+                    "play" => {
+                        if let Some(t) = time_opt {
+                            self.state.sequence.current_time =
+                                t.clamp(0.0, self.state.sequence.duration);
+                        }
+                        self.state.sequence.playing = true;
+                    }
+                    "pause" => {
+                        if let Some(t) = time_opt {
+                            self.state.sequence.current_time =
+                                t.clamp(0.0, self.state.sequence.duration);
+                        }
+                        self.state.sequence.playing = false;
+                    }
+                    "seek" => {
+                        let t = time_opt.ok_or_else(|| {
+                            "studio.playback action `seek` requires numeric `time_s`".to_owned()
+                        })?;
+                        self.state.sequence.current_time =
+                            t.clamp(0.0, self.state.sequence.duration);
+                    }
+                    "stop" => {
+                        self.state.sequence.playing = false;
+                        self.state.sequence.current_time = 0.0;
+                    }
+                    "enter_play" => {
+                        self.state.enter_play_mode();
+                        bridge.set_editor_paused(false);
+                        self.apply_effective_play_gamemode(bridge);
+                    }
+                    "exit_play" => {
+                        self.state.exit_play_mode();
+                        self.play_cursor_captured = false;
+                        bridge.set_cursor_captured(false);
+                        bridge.set_gamemode("creative");
+                    }
+                    other => {
+                        return Err(format!(
+                            "Unknown playback action `{other}` (expected play|pause|seek|stop|enter_play|exit_play)"
+                        ));
+                    }
+                }
+                self.state.acp_chat.last_activity_pill = format!(
+                    "Playback: {action} ({:.2}s)",
+                    self.state.sequence.current_time
+                );
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "action": action,
+                    "current_time": self.state.sequence.current_time,
+                    "playing": self.state.sequence.playing,
+                    "looping": self.state.sequence.looping,
+                    "in_play": self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon,
+                    "summary": format!("Playback `{action}` at {:.2}s", self.state.sequence.current_time),
+                }))
+            }
+            "studio.load_showcase" => {
+                let slug = params
+                    .get("slug")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "studio.load_showcase requires string `slug`".to_owned())?;
+                let kind = showcase_kind_from_slug(slug).ok_or_else(|| {
+                    format!(
+                        "Unknown showcase slug `{slug}` (expected sandbox|narrative|sidescroller|surfer|doom|fishing|rpg|dungeons|cave_fall)"
+                    )
+                })?;
+                self.launch_showcase_world(kind, bridge);
+                self.state.acp_chat.last_activity_pill =
+                    format!("Loaded showcase: {}", kind.short_label());
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "slug": kind.cli_slug(),
+                    "showcase": kind.short_label(),
+                    "summary": format!("Loaded showcase `{}`", kind.short_label()),
+                }))
+            }
+            "studio.capture_viewport" => {
+                let label = params
+                    .get("label")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("Viewport Snapshot");
+                let path = self.queue_chat_viewport_snapshot(label);
+                let path_str = path.to_string_lossy().into_owned();
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "path": path_str,
+                    "label": label,
+                    "queued": true,
+                    "summary": format!("Queued viewport capture `{path_str}`"),
+                }))
+            }
+            "studio.post_chat_update" => {
+                if let Some(msg) = params
+                    .get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    self.state.acp_chat.push_assistant_message(msg, Vec::new());
+                }
+                if let Some(pill) = params
+                    .get("activity_pill")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    self.state.acp_chat.last_activity_pill = pill.to_owned();
+                }
+                let plan_title_opt = params
+                    .get("plan_title")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                if let Some(raw_tasks) = params
+                    .get("tasks")
+                    .and_then(serde_json::Value::as_array)
+                {
+                    let mut items = Vec::with_capacity(raw_tasks.len());
+                    for entry in raw_tasks {
+                        let title = entry
+                            .get("title")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_owned();
+                        if title.is_empty() {
+                            continue;
+                        }
+                        let done = entry
+                            .get("done")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        let in_progress = entry
+                            .get("in_progress")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        items.push(ChatTaskItem {
+                            title,
+                            done,
+                            in_progress,
+                        });
+                    }
+                    let title = plan_title_opt
+                        .unwrap_or_else(|| self.state.acp_chat.task_plan_title.clone());
+                    self.state.acp_chat.set_plan(title, items);
+                } else if let Some(title) = plan_title_opt {
+                    self.state.acp_chat.task_plan_title = title;
+                }
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "message_count": self.state.acp_chat.messages.len(),
+                    "task_count": self.state.acp_chat.tasks.len(),
+                    "summary": "Updated Studio AI Chat pane",
+                }))
+            }
+            "studio.list_sounds" => {
+                let query = params
+                    .get("query")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let category = params
+                    .get("category")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let limit = params
+                    .get("limit")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(40)
+                    .clamp(1, 200) as usize;
+                let mc_matches: Vec<serde_json::Value> = self
+                    .state
+                    .mc_sound_catalog
+                    .iter()
+                    .filter(|e| {
+                        (category.is_empty() || category == "all" || e.category == category)
+                            && (query.is_empty()
+                                || e.id.to_ascii_lowercase().contains(&query)
+                                || e.subtitle
+                                    .as_deref()
+                                    .is_some_and(|s| s.to_ascii_lowercase().contains(&query)))
+                    })
+                    .take(limit)
+                    .map(|e| {
+                        serde_json::json!({
+                            "id": e.id,
+                            "category": e.category,
+                            "variants": e.variants.len(),
+                            "stream": e.stream,
+                        })
+                    })
+                    .collect();
+                let synth_keys: Vec<&str> = StudioSfx::ALL
+                    .iter()
+                    .map(|s| s.key())
+                    .filter(|k| query.is_empty() || k.contains(&query))
+                    .collect();
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "mc_sounds_prepared": self.state.mc_sounds_prepared,
+                    "mc_total_count": self.state.mc_sound_catalog.len(),
+                    "mc_sounds": mc_matches,
+                    "studio_sfx_keys": synth_keys,
+                    "project_overrides": &self.state.sequence.audio_overrides,
+                    "summary": format!(
+                        "Found {} matching legal MC sounds ({} total) and {} synth keys",
+                        mc_matches.len(),
+                        self.state.mc_sound_catalog.len(),
+                        synth_keys.len()
+                    ),
+                }))
+            }
+            "studio.add_audio_clip" => {
+                let source_kind = params
+                    .get("source_kind")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "studio.add_audio_clip requires `source_kind`".to_owned())?
+                    .trim()
+                    .to_ascii_lowercase();
+                let source_val = params
+                    .get("source")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "studio.add_audio_clip requires `source`".to_owned())?
+                    .trim()
+                    .to_owned();
+                if source_val.is_empty() {
+                    return Err("studio.add_audio_clip `source` cannot be empty".to_owned());
+                }
+                let source = match source_kind.as_str() {
+                    "custom_file" => AudioSource::CustomFile {
+                        path: source_val.clone(),
+                    },
+                    "minecraft_event" => AudioSource::MinecraftEvent {
+                        event_id: AudioSource::normalize_mc_id(&source_val),
+                        variant_seed: params
+                            .get("variant_seed")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(1),
+                    },
+                    "studio_sfx" => AudioSource::StudioSfx {
+                        key: source_val.clone(),
+                    },
+                    other => {
+                        return Err(format!(
+                            "Unknown source_kind `{other}` (expected custom_file|minecraft_event|studio_sfx)"
+                        ));
+                    }
+                };
+                self.state.sequence.ensure_audio_tracks_and_ids();
+                let track_hint = params
+                    .get("track")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("sfx")
+                    .trim()
+                    .to_ascii_lowercase();
+                let target_bus = match track_hint.as_str() {
+                    "dialogue" | "vo" | "voice" => Some(AudioBus::Dialogue),
+                    "music" | "mus" => Some(AudioBus::Music),
+                    "ambience" | "ambient" | "amb" => Some(AudioBus::Ambience),
+                    "sfx" => Some(AudioBus::Sfx),
+                    _ => None,
+                };
+                let track_id = self
+                    .state
+                    .sequence
+                    .audio_tracks
+                    .iter()
+                    .find(|t| {
+                        t.name.eq_ignore_ascii_case(&track_hint)
+                            || target_bus.is_some_and(|b| t.bus == b)
+                    })
+                    .or_else(|| self.state.sequence.audio_tracks.first())
+                    .map_or(1, |t| t.id);
+
+                let name = params
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| source.display_label());
+                let start_time = params
+                    .get("start_time")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(self.state.sequence.current_time)
+                    .max(0.0);
+
+                let mut clip = AudioTrackClip {
+                    id: 0,
+                    track_id,
+                    name: name.clone(),
+                    start_time,
+                    volume: params
+                        .get("volume")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(1.0)
+                        .clamp(0.0, 2.0) as f32,
+                    pitch: params
+                        .get("pitch")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(1.0)
+                        .clamp(0.25, 2.5) as f32,
+                    fade_in_s: params
+                        .get("fade_in_s")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(0.0)
+                        .max(0.0) as f32,
+                    fade_out_s: params
+                        .get("fade_out_s")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(0.0)
+                        .max(0.0) as f32,
+                    looping: params
+                        .get("looping")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
+                    spatial_pos: params
+                        .get("spatial_pos")
+                        .and_then(serde_json::Value::as_array)
+                        .filter(|a| a.len() == 3)
+                        .and_then(|a| {
+                            Some([
+                                a[0].as_f64()? as f32,
+                                a[1].as_f64()? as f32,
+                                a[2].as_f64()? as f32,
+                            ])
+                        }),
+                    attach_actor: params
+                        .get("attach_actor")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
+                    fallback_sfx: params
+                        .get("fallback_sfx")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
+                    ..AudioTrackClip::default()
+                };
+                clip.set_source(source);
+                self.state.begin_doc_edit("ACP Add Audio Clip");
+                let clip_id = self.state.sequence.add_audio_clip(clip);
+                self.state.set_single_selection(Selection::AudioClip(clip_id));
+                self.state.commit_doc_edit();
+                self.state.acp_chat.last_activity_pill =
+                    format!("Added audio '{name}' @ {start_time:.2}s");
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "clip_id": clip_id,
+                    "track_id": track_id,
+                    "name": name,
+                    "start_time": start_time,
+                    "summary": format!("Added audio clip #{clip_id} '{name}' @ {start_time:.2}s"),
+                }))
+            }
+            "studio.remove_audio_clip" => {
+                let clip_id = params.get("clip_id").and_then(serde_json::Value::as_u64);
+                let name = params
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if clip_id.is_none() && name.is_none() {
+                    return Err("studio.remove_audio_clip requires `clip_id` or `name`".to_owned());
+                }
+                let before = self.state.sequence.audio_clips.len();
+                self.state.begin_doc_edit("ACP Remove Audio Clip");
+                self.state.sequence.audio_clips.retain(|c| {
+                    if let Some(id) = clip_id {
+                        c.id != id
+                    } else if let Some(n) = name {
+                        !c.name.eq_ignore_ascii_case(n)
+                    } else {
+                        true
+                    }
+                });
+                self.state.commit_doc_edit();
+                let removed = before.saturating_sub(self.state.sequence.audio_clips.len());
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "removed": removed,
+                    "remaining": self.state.sequence.audio_clips.len(),
+                    "summary": format!("Removed {removed} audio clip(s)"),
+                }))
+            }
+            "studio.override_sfx" => {
+                let cue_key = params
+                    .get("cue_key")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "studio.override_sfx requires `cue_key`".to_owned())?
+                    .trim()
+                    .to_owned();
+                let source_kind = params
+                    .get("source_kind")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "studio.override_sfx requires `source_kind`".to_owned())?
+                    .trim()
+                    .to_ascii_lowercase();
+                if cue_key.is_empty() {
+                    return Err("studio.override_sfx `cue_key` cannot be empty".to_owned());
+                }
+                self.state.begin_doc_edit("ACP Override SFX");
+                if source_kind == "reset" {
+                    self.state.sequence.audio_overrides.remove(&cue_key);
+                    self.state.commit_doc_edit();
+                    return Ok(serde_json::json!({
+                        "ok": true,
+                        "cue_key": cue_key,
+                        "reset": true,
+                        "summary": format!("Reset SFX override `{cue_key}` to default"),
+                    }));
+                }
+                let source_val = params
+                    .get("source")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "studio.override_sfx requires `source`".to_owned())?
+                    .trim()
+                    .to_owned();
+                let source = match source_kind.as_str() {
+                    "custom_file" => AudioSource::CustomFile { path: source_val },
+                    "minecraft_event" => AudioSource::MinecraftEvent {
+                        event_id: AudioSource::normalize_mc_id(&source_val),
+                        variant_seed: 1,
+                    },
+                    "studio_sfx" => AudioSource::StudioSfx { key: source_val },
+                    other => {
+                        return Err(format!(
+                            "Unknown source_kind `{other}` (expected custom_file|minecraft_event|studio_sfx|reset)"
+                        ));
+                    }
+                };
+                let label = source.display_label();
+                self.state
+                    .sequence
+                    .audio_overrides
+                    .insert(cue_key.clone(), source);
+                self.state.commit_doc_edit();
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "cue_key": cue_key,
+                    "binding": label,
+                    "summary": format!("Overrode `{cue_key}` -> {label}"),
+                }))
+            }
+            other => Err(format!("Unknown Studio RPC method `{other}`")),
         }
     }
 
@@ -2947,6 +6386,7 @@ impl McRustStudioHost {
                     self.state.doom_active = false;
                     self.state.fishing_active = false;
                     self.state.sidescroller_active = false;
+                    self.state.dungeons_active = false;
                     let req = world_project_to_request(&project);
                     match bridge.create_and_open_world_project(req) {
                         Ok(dir) => {
@@ -2966,6 +6406,7 @@ impl McRustStudioHost {
                     self.state.doom_active = folder == "doomcraft_fps";
                     self.state.fishing_active = folder == "riverfront_fishing";
                     self.state.sidescroller_active = folder == "sidescroller_2d";
+                    self.state.dungeons_active = folder == "minecraft_dungeons";
                     match bridge.open_world_project(&folder) {
                         Ok(dir) => {
                             self.refresh_world_projects(bridge);
@@ -2980,6 +6421,7 @@ impl McRustStudioHost {
                 }
                 StudioCommand::ImportMcaWorld(source_path) => {
                     self.state.surfer_active = false;
+                    self.state.dungeons_active = false;
                     let raw_name = source_path
                         .file_stem()
                         .or_else(|| source_path.file_name())
@@ -3017,11 +6459,16 @@ impl McRustStudioHost {
                     self.state.doom_active = false;
                     self.state.fishing_active = false;
                     self.state.sidescroller_active = false;
+                    self.state.dungeons_active = false;
+                    self.state.cave_fall_active = false;
+                    self.cave_fall_floor_broken = false;
+                    self.cave_fall_night_mode = false;
                     self.state.active_showcase = None;
                     self.surfer_warden_entity_id = None;
                     self.rpg_agent_entities.clear();
                     self.narrative_npc_entities.clear();
                     self.sidescroller_enemy_entities.clear();
+                    self.dungeons_tracked_entities.clear();
                     self.pie_spawned_entity_ids.clear();
                     self.pending_block_edits.clear();
                     self.play_cursor_captured = false;
@@ -3154,6 +6601,34 @@ impl McRustStudioHost {
                     if block_state != "minecraft:air" {
                         self.state.set_active_block(block_state.clone());
                         self.state.status_message = format!("Eyedropped block: {block_state}");
+                    }
+                }
+                StudioCommand::MoveBlock {
+                    from,
+                    to,
+                    fallback_block_id,
+                } => {
+                    if from != to && bridge.is_in_world() {
+                        let actual = bridge.get_block_state(from);
+                        let moved_block = if actual != "minecraft:air" && !actual.is_empty() {
+                            actual
+                        } else if !fallback_block_id.is_empty()
+                            && fallback_block_id != "minecraft:air"
+                        {
+                            fallback_block_id
+                        } else {
+                            "minecraft:stone".to_owned()
+                        };
+                        let edits = vec![
+                            (from, "minecraft:air".to_owned()),
+                            (to, moved_block.clone()),
+                        ];
+                        let label = format!(
+                            "Move Block ({}, {}, {}) -> ({}, {}, {})",
+                            from.x, from.y, from.z, to.x, to.y, to.z
+                        );
+                        let _ = self.apply_fast_voxel_edits(bridge, edits, &label);
+                        self.state.selected_block_id = Some(moved_block);
                     }
                 }
                 StudioCommand::VoxelUndo => {
@@ -3316,6 +6791,8 @@ impl McRustStudioHost {
                         .to_owned();
                     match self.skin_atlas.insert_png_file(&stem, &path) {
                         Ok(_) => {
+                            self.entity_preview_mesh_cache
+                                .retain(|k, _| !k.starts_with("actor:"));
                             if !self.state.available_skins.contains(&stem) {
                                 self.state.available_skins.push(stem.clone());
                             }
@@ -3523,43 +7000,80 @@ impl McRustStudioHost {
                     }
                 }
                 StudioCommand::PlaySound { sound, volume } => {
-                    let gain = volume.clamp(0.05, 1.5);
-                    let lower = sound.to_ascii_lowercase();
-                    let sfx = if lower.contains("typewriter") {
-                        StudioSfx::TypewriterTick
-                    } else if lower.contains("fish_cast") {
-                        StudioSfx::FishCast
-                    } else if lower.contains("water_splash") {
-                        StudioSfx::WaterSplash
-                    } else if lower.contains("fish_bite") {
-                        StudioSfx::FishBite
-                    } else if lower.contains("reel_click") {
-                        StudioSfx::ReelClick
-                    } else if lower.contains("catch_fanfare") {
-                        StudioSfx::CatchFanfare
-                    } else if lower.contains("fish_escaped") {
-                        StudioSfx::FishEscaped
-                    } else if lower.contains("row_oar") {
-                        StudioSfx::RowOar
-                    } else if lower.contains("physics") || lower.contains("thud") {
-                        StudioSfx::PhysicsThud
-                    } else if lower.contains("warden") {
-                        StudioSfx::WardenRoar
-                    } else if lower.contains("coin") || lower.contains("orb") || lower.contains("pickup") {
-                        StudioSfx::CoinPickup
-                    } else if lower.contains("dialogue") || lower.contains("confirm") {
-                        StudioSfx::DialogueConfirm
-                    } else if lower.contains("trigger") || lower.contains("chime") {
-                        StudioSfx::TriggerChime
+                    self.play_logical_sound_cue(&sound, volume, bridge);
+                }
+                StudioCommand::PlaySoundPitched {
+                    sound,
+                    volume,
+                    pitch,
+                    spatial_pos,
+                } => {
+                    self.play_logical_sound_cue_pitched(&sound, volume, pitch, spatial_pos, bridge);
+                }
+                StudioCommand::PreviewAudioSource {
+                    source,
+                    volume,
+                    pitch,
+                } => {
+                    self.play_audio_source_now(
+                        &source,
+                        None,
+                        volume.clamp(0.05, 2.0),
+                        pitch.clamp(0.25, 4.0),
+                        AUDIO_TAG_PREVIEW,
+                        bridge,
+                    );
+                }
+                StudioCommand::StopAudioPreview => {
+                    self.pending_audio_preview = None;
+                    self.audio.stop_preview();
+                }
+                StudioCommand::BrowseAudioFileForClip {
+                    clip_id,
+                    track_id,
+                    start_time,
+                } => {
+                    self.audio_file_picker_rx = Some(spawn_native_audio_file_picker(
+                        AudioFilePickTarget::Clip {
+                            clip_id,
+                            track_id,
+                            start_time,
+                        },
+                    ));
+                    self.state.status_message =
+                        "Select an audio file (.wav, .ogg, .mp3, .flac)...".to_owned();
+                }
+                StudioCommand::BrowseAudioFileForOverride { cue_key } => {
+                    self.audio_file_picker_rx = Some(spawn_native_audio_file_picker(
+                        AudioFilePickTarget::Override { cue_key },
+                    ));
+                    self.state.status_message =
+                        "Select a custom audio file (.wav, .ogg, .mp3, .flac) for SFX override..."
+                            .to_owned();
+                }
+                StudioCommand::ImportLocalMcSounds {
+                    custom_minecraft_dir,
+                } => {
+                    let custom = custom_minecraft_dir.map(PathBuf::from);
+                    self.mc_sound_importer
+                        .start(bridge.resources_dir().to_path_buf(), custom);
+                    self.state.mc_sound_prepare_busy = self.mc_sound_importer.busy;
+                    self.state.mc_sound_prepare_status = self.mc_sound_importer.status.clone();
+                }
+                StudioCommand::RefreshMcSoundCatalog => {
+                    bridge.reload_audio();
+                    self.audio_cache.invalidate_minecraft_entries();
+                    self.state.audio_decode_states.retain(|k, _| !k.starts_with("mc:"));
+                    self.refresh_mc_sound_catalog(bridge);
+                    self.state.status_message = if self.state.mc_sounds_prepared {
+                        format!(
+                            "Loaded {} legal local Minecraft sound events",
+                            self.state.mc_sound_catalog.len()
+                        )
                     } else {
-                        StudioSfx::UiClick
+                        "No local Minecraft sounds prepared yet — click Import Local Minecraft Sounds"
+                            .to_owned()
                     };
-                    self.audio.play_with_gain(sfx, gain);
-                    if !lower.contains("typewriter") {
-                        let _ = bridge.run_command_async(&format!(
-                            "playsound {sound} master @a ~ ~ ~ {gain:.2} 1.0"
-                        ));
-                    }
                 }
                 StudioCommand::CaptureSchematic { name, min, max } => {
                     let lo = min.min(max);
@@ -3741,33 +7255,46 @@ impl McRustStudioHost {
     fn update_voxel_hover(&mut self, bridge: &StudioGameBridge<'_, '_>) {
         if self.state.runtime_mode != StudioRuntimeMode::Editor || !bridge.is_in_world() {
             self.state.voxel.hovered = None;
+            self.state.hovered_world_block = None;
             self.state.last_raycast_world_pos = None;
             return;
         }
-        // Always raycast in Editor Mode so right-click "Insert Here" snaps accurately to real blocks!
+        // Keep the Inspector's cached BlockState synchronized for any selected WorldBlock.
+        if let Selection::WorldBlock(sel_pos) = self.state.selection {
+            let live_state = bridge.get_block_state(sel_pos);
+            if live_state != "minecraft:air" || self.state.selected_block_id.is_none() {
+                self.state.selected_block_id = Some(live_state);
+            }
+        }
+        // Always raycast in Editor Mode so Select-mode block picking AND right-click "Insert Here"
+        // snap accurately to real Minecraft blocks in every workspace!
         if let Some((_, origin, dir)) = self.state.viewport_hover_ray {
             if let Some(hit) = bridge.raycast_world(origin.as_dvec3(), dir.as_dvec3(), 128.0) {
                 let adjacent = hit.cell + hit.normal;
+                let vhit = VoxelHit {
+                    block: hit.cell,
+                    normal: hit.normal,
+                    adjacent,
+                };
                 self.state.last_raycast_world_pos = Some(Vec3::new(
                     adjacent.x as f32 + 0.5,
                     adjacent.y as f32,
                     adjacent.z as f32 + 0.5,
                 ));
+                self.state.hovered_world_block = Some(vhit);
                 self.state.voxel.hovered = if self.state.voxel.enabled {
-                    Some(VoxelHit {
-                        block: hit.cell,
-                        normal: hit.normal,
-                        adjacent,
-                    })
+                    Some(vhit)
                 } else {
                     None
                 };
             } else {
                 self.state.voxel.hovered = None;
+                self.state.hovered_world_block = None;
                 self.state.last_raycast_world_pos = None;
             }
         } else {
             self.state.voxel.hovered = None;
+            self.state.hovered_world_block = None;
         }
     }
 
@@ -3803,7 +7330,7 @@ impl McRustStudioHost {
                 fov_degrees: fov_deg.clamp(45.0, 95.0),
                 hide_hud: true,
                 hide_hand: true,
-                show_player_body: true,
+                show_player_body: !self.state.dungeons_active,
             });
         } else if is_play && self.state.doom_active {
             // DOOMCRAFT: Deep Dark dedicated Classic DOOM First-Person Camera
@@ -3842,7 +7369,48 @@ impl McRustStudioHost {
                 fov_degrees: 30.0,
                 hide_hud: true,
                 hide_hand: true,
-                show_player_body: true,
+                show_player_body: !self.state.dungeons_active,
+            });
+        } else if is_play
+            && (self.state.dungeons_active
+                || self.state.engine_overrides.camera_mode == CameraOverrideMode::IsometricArpg)
+        {
+            // Minecraft Dungeons / Isometric ARPG 3/4 camera with lookahead & combat screen-shake
+            let cam = if self.state.dungeons_active {
+                self.compute_dungeons_camera()
+            } else {
+                let (p, yaw, _) = bridge
+                    .player_pose()
+                    .unwrap_or((DVec3::new(0.0, 65.0, 0.0), 0.0, 0.0));
+                let p_vec = Vec3::new(p.x as f32, p.y as f32, p.z as f32);
+                let yr = yaw.to_radians();
+                let ov = &self.state.engine_overrides;
+                compute_isometric_arpg_camera(
+                    p_vec + Vec3::new(0.0, 0.95, 0.0),
+                    ov.iso_yaw_deg,
+                    ov.iso_pitch_deg,
+                    ov.iso_distance.clamp(9.0, 24.0),
+                    ov.iso_fov_deg,
+                    Vec3::new(-yr.sin(), 0.0, yr.cos()),
+                    ov.iso_lookahead,
+                )
+            };
+            let fwd = (cam.target - cam.position).normalize_or(Vec3::NEG_Z);
+            let (oy, op) = forward_to_horizon_yaw_pitch(fwd);
+            main_cam_pos = cam.position.as_dvec3();
+            let (r, u) = horizon_camera_right_up(oy, op);
+            main_cam_right = r;
+            main_cam_up = u;
+            inject.suppress_vanilla_hud = true;
+            inject.camera_override = Some(StudioCameraOverride {
+                position: main_cam_pos,
+                yaw: oy,
+                pitch: op,
+                roll: 0.0,
+                fov_degrees: cam.fov_deg.clamp(22.0, 68.0),
+                hide_hud: true,
+                hide_hand: true,
+                show_player_body: !self.state.dungeons_active,
             });
         } else if is_play && self.state.fishing_active {
             let (cam_pos, cam_target, fov_deg) = self.state.fishing_engine.camera_override();
@@ -3887,7 +7455,7 @@ impl McRustStudioHost {
                 fov_degrees: pose.fov_degrees.clamp(30.0, 100.0),
                 hide_hud: true,
                 hide_hand: true,
-                show_player_body: true,
+                show_player_body: !self.state.dungeons_active,
             });
         } else if is_play
             && self.state.active_cutscene_remaining_s > 0.0
@@ -3913,7 +7481,7 @@ impl McRustStudioHost {
                 fov_degrees: pose.fov_degrees.clamp(15.0, 140.0),
                 hide_hud: true,
                 hide_hand: true,
-                show_player_body: true,
+                show_player_body: !self.state.dungeons_active,
             });
         } else if is_play {
             match self.state.engine_overrides.camera_mode {
@@ -3959,7 +7527,8 @@ impl McRustStudioHost {
                 CameraOverrideMode::TopDownRpg
                 | CameraOverrideMode::SideScroller2D
                 | CameraOverrideMode::LaneRunner3D
-                | CameraOverrideMode::OverTheShoulderFishing => {
+                | CameraOverrideMode::OverTheShoulderFishing
+                | CameraOverrideMode::IsometricArpg => {
                     let (p, yaw, pitch) = bridge
                         .player_pose()
                         .unwrap_or((DVec3::new(0.0, 65.0, 0.0), 0.0, 0.0));
@@ -3970,6 +7539,7 @@ impl McRustStudioHost {
                         CameraOverrideMode::OverTheShoulderFishing => {
                             PlayerControllerMode::OverTheShoulderFishing
                         }
+                        CameraOverrideMode::IsometricArpg => PlayerControllerMode::IsometricArpg,
                         _ => PlayerControllerMode::LaneRunner3D,
                     };
                     if let Some(ov) = compute_mode_camera_override(
@@ -4085,24 +7655,30 @@ impl McRustStudioHost {
                 if !light.enabled {
                     continue;
                 }
+                // In The Sign in the Dark (`cave_fall`), `push_cave_fall_set_and_vfx` owns the
+                // break-synchronized volumetric spotlight cone and focused dynamic light pool so
+                // the sealed cave stays pitch dark instead of washing out the cavern walls.
+                let managed_cave_spotlight =
+                    self.state.cave_fall_active && light.name == "Cave Hole Spotlight";
                 let rgb = light.effective_rgb();
                 let packed = (((rgb[0] * 255.0).round() as u32) << 16)
                     | (((rgb[1] * 255.0).round() as u32) << 8)
                     | ((rgb[2] * 255.0).round() as u32);
-                raw_light_sources.push((
-                    [
-                        f64::from(light.position.x),
-                        f64::from(light.position.y),
-                        f64::from(light.position.z),
-                    ],
-                    packed,
-                    light.range.max(2.0),
-                    light.intensity.clamp(0.2, 4.0),
-                ));
+                if !managed_cave_spotlight {
+                    raw_light_sources.push((
+                        [
+                            f64::from(light.position.x),
+                            f64::from(light.position.y),
+                            f64::from(light.position.z),
+                        ],
+                        packed,
+                        light.range.max(2.0),
+                        light.intensity.clamp(0.2, 4.0),
+                    ));
+                }
 
-                // Draw floating light-bulb handle orbs ONLY in Editor Mode (never floating spheres
-                // casting odd entity shadows inside live Play Mode!).
-                if !is_play {
+                // Draw floating light-bulb handle orbs ONLY in Editor Mode with Gizmos enabled
+                if !is_play && primary.show_gizmos {
                     let is_sel = self.state.selection == Selection::SceneLight(idx)
                         || self.state.cinematics.lighting.selected_light == Some(idx);
                     push_dynamic_light_bulb(
@@ -4117,7 +7693,8 @@ impl McRustStudioHost {
                     );
                 }
 
-                if light.volumetric_cone
+                if !managed_cave_spotlight
+                    && light.volumetric_cone
                     && let LightKind::Spot {
                         direction,
                         outer_angle_deg,
@@ -4465,6 +8042,615 @@ impl McRustStudioHost {
                     1.8,
                 ));
             }
+        } else if self.state.dungeons_active {
+            // Minecraft Dungeons — Creeper Woods 3D Diablo/ARPG Combat VFX, Telegraphs, Loot Beams & Lights!
+            let dg = &self.state.dungeons_engine;
+            let orig = dg.origin.as_vec3();
+            let flicker = 0.88 + 0.12 * (self.elapsed_time * 9.3).sin();
+
+            // 1. Atmospheric landmark dynamic colored lights (Campfire, Tent Lantern, Forge, Ruins Monoliths, Boss Braziers)
+            raw_light_sources.push((
+                [
+                    f64::from(orig.x),
+                    f64::from(orig.y + 1.4),
+                    f64::from(orig.z + 7.0),
+                ],
+                0x00FF_8A24,
+                16.5,
+                2.25 * flicker,
+            ));
+            let tent_flicker = 0.94 + 0.06 * (self.elapsed_time * 6.1).sin();
+            raw_light_sources.push((
+                [
+                    f64::from(orig.x - 3.0),
+                    f64::from(orig.y + 1.6),
+                    f64::from(orig.z + 3.5),
+                ],
+                0x00FF_B648,
+                12.5,
+                1.55 * tent_flicker,
+            ));
+            raw_light_sources.push((
+                [
+                    f64::from(orig.x - 10.0),
+                    f64::from(orig.y + 1.5),
+                    f64::from(orig.z + 8.0),
+                ],
+                0x00FF_4816,
+                12.0,
+                1.65 * flicker,
+            ));
+            raw_light_sources.push((
+                [
+                    f64::from(orig.x + 7.5),
+                    f64::from(orig.y + 2.4),
+                    f64::from(orig.z + 7.5),
+                ],
+                0x00FF_D466,
+                10.0,
+                1.25,
+            ));
+            // Subtle tactical adventurer glow around Hero
+            raw_light_sources.push((
+                [
+                    f64::from(dg.player_pos.x),
+                    f64::from(dg.player_pos.y + 1.8),
+                    f64::from(dg.player_pos.z),
+                ],
+                if dg.death_cap_timer > 0.0 {
+                    0x00EE_48B8
+                } else {
+                    0x00FF_E0AA
+                },
+                12.0,
+                if dg.death_cap_timer > 0.0 { 1.75 } else { 1.05 },
+            ));
+            // Enchanted Ruins monolith violet lights
+            for (mx, mz) in [(-8.5f32, 49.5f32), (8.5, 49.5), (-9.5, 63.5), (8.5, 66.5)] {
+                raw_light_sources.push((
+                    [
+                        f64::from(orig.x + mx),
+                        f64::from(orig.y + 3.2),
+                        f64::from(orig.z + mz),
+                    ],
+                    0x00B8_4CFF,
+                    14.0,
+                    1.55,
+                ));
+            }
+            // Ember Citadel Boss Arena 4 fiery lava braziers
+            for (bx, bz) in [(-11.0f32, 80.0f32), (11.0, 80.0), (-11.0, 96.0), (11.0, 96.0)] {
+                raw_light_sources.push((
+                    [
+                        f64::from(orig.x + bx),
+                        f64::from(orig.y + 2.6),
+                        f64::from(orig.z + bz),
+                    ],
+                    0x00FF_4214,
+                    17.0,
+                    2.15 * flicker,
+                ));
+            }
+
+            // Zone 0: Dark Forest Hero Glade crackling campfire & cozy tent lantern lights
+            let glade_fire = orig + DUNGEONS_GLADE_CAMPFIRE_OFFSET;
+            raw_light_sources.push((
+                [
+                    f64::from(glade_fire.x),
+                    f64::from(glade_fire.y + 1.35),
+                    f64::from(glade_fire.z),
+                ],
+                0x00FF_7C1E,
+                16.0,
+                2.55 * flicker,
+            ));
+            raw_light_sources.push((
+                [
+                    f64::from(orig.x - 37.0),
+                    f64::from(orig.y + 1.55),
+                    f64::from(orig.z + 1.5),
+                ],
+                0x00FF_B248,
+                11.0,
+                1.55 * tent_flicker,
+            ));
+            // Soft moonlight key rim over the Dark Forest Hero Glade hero spot
+            let glade_hero = dg.hero_glade_pos();
+            raw_light_sources.push((
+                [
+                    f64::from(glade_hero.x + 0.8),
+                    f64::from(glade_hero.y + 2.3),
+                    f64::from(glade_hero.z + 1.8),
+                ],
+                0x00C8_DCFF,
+                10.0,
+                1.15,
+            ));
+
+            // 2. Full Textured Articulated MC 26.3 Hero Rig + Rigid Bone-Parented Weapons!
+            //    Uses Horizon's real `entity/player/wide/<skin>` atlas sprite so switching heroes
+            //    immediately updates the live 3D in-world model and weapons stay locked to the hand!
+            let in_campfire_glade =
+                matches!(dg.phase, DungeonsPhase::TitleMenu | DungeonsPhase::HeroSelect);
+            let skin_slug = dg.config.hero_skin.to_ascii_lowercase();
+            let skin_uv_rect = bridge
+                .atlas_sprite_uv(&format!("entity/player/wide/{skin_slug}"))
+                .or_else(|| bridge.atlas_sprite_uv(&format!("entity/player/slim/{skin_slug}")))
+                .or_else(|| bridge.atlas_sprite_uv("entity/player/wide/steve"));
+            let hero_world_pos = if in_campfire_glade {
+                glade_hero
+            } else {
+                Vec3::new(dg.player_pos.x, dg.player_visual_y, dg.player_pos.z)
+            };
+            let hero_yaw_deg = if in_campfire_glade {
+                28.0
+            } else {
+                dg.player_yaw_deg
+            };
+            push_dungeons_articulated_hero(
+                &mut inject.extra_entity_verts,
+                &mut inject.additive_verts,
+                &mut inject.debug_lines,
+                dg,
+                hero_world_pos,
+                hero_yaw_deg,
+                in_campfire_glade,
+                skin_uv_rect,
+                self.elapsed_time,
+                white_uv,
+                cam_pos_f32,
+                main_cam_right,
+                main_cam_up,
+            );
+
+            // 2b. Animated Click-to-Move Ground Markers & Soft Persistent Destination Ring
+            for marker in &dg.click_markers {
+                push_dungeons_click_marker(
+                    &mut inject.extra_entity_verts,
+                    &mut inject.additive_verts,
+                    &mut inject.debug_lines,
+                    marker,
+                    self.elapsed_time,
+                    white_uv,
+                    cam_pos_f32,
+                    main_cam_right,
+                    main_cam_up,
+                );
+            }
+            if let Some(target) = dg.click_move_target {
+                let pulse_r = 0.56 + 0.09 * (self.elapsed_time * 7.5).sin();
+                push_dungeons_ground_ring(
+                    &mut inject.additive_verts,
+                    &mut inject.debug_lines,
+                    target,
+                    pulse_r,
+                    0.0,
+                    [0.24, 0.94, 0.48],
+                    0.45,
+                    false,
+                    white_uv,
+                    cam_pos_f32,
+                );
+            }
+
+            // 3. Hero active buff auras (Death Cap Mushroom frenzy, Iron Hide Amulet, Swiftness)
+            if dg.death_cap_timer > 0.0 {
+                push_dungeons_enchanted_aura(
+                    &mut inject.additive_verts,
+                    &mut inject.debug_lines,
+                    dg.player_pos,
+                    0.96,
+                    1.9,
+                    [0.92, 0.28, 0.68],
+                    self.elapsed_time,
+                    white_uv,
+                    cam_pos_f32,
+                    main_cam_right,
+                    main_cam_up,
+                );
+            }
+            if dg.iron_hide_timer > 0.0 {
+                push_dungeons_enchanted_aura(
+                    &mut inject.additive_verts,
+                    &mut inject.debug_lines,
+                    dg.player_pos,
+                    1.08,
+                    1.85,
+                    [0.64, 0.84, 1.0],
+                    self.elapsed_time * 0.85,
+                    white_uv,
+                    cam_pos_f32,
+                    main_cam_right,
+                    main_cam_up,
+                );
+            }
+            if dg.swift_boots_timer > 0.0 || dg.swiftfooted_timer > 0.0 {
+                push_dungeons_ground_ring(
+                    &mut inject.additive_verts,
+                    &mut inject.debug_lines,
+                    dg.player_pos,
+                    0.92,
+                    0.0,
+                    [0.28, 0.96, 0.58],
+                    0.62,
+                    false,
+                    white_uv,
+                    cam_pos_f32,
+                );
+            }
+
+            // 4. Curved 3D Melee Combo 1/2/3 & Swirling Slash Arcs
+            for arc in &dg.slash_arcs {
+                push_dungeons_slash_arc(
+                    &mut inject.additive_verts,
+                    &mut inject.debug_lines,
+                    arc,
+                    white_uv,
+                    cam_pos_f32,
+                );
+            }
+
+            // 4b. 3D Combat Hit Impact Sparks
+            for spark in &dg.impact_sparks {
+                push_dungeons_impact_spark(
+                    &mut inject.additive_verts,
+                    &mut inject.debug_lines,
+                    spark,
+                    white_uv,
+                    cam_pos_f32,
+                    main_cam_right,
+                    main_cam_up,
+                );
+            }
+
+            // 5. Expanding Red Telegraphs (Creeper, Boss Slam/Ember), Lightning Bolts & Artifact Waves
+            for tg in &dg.telegraphs {
+                let prog = tg.progress();
+                match tg.kind {
+                    DungeonsTelegraphKind::CreeperFuse => {
+                        let pulse = 0.72 + 0.28 * (self.elapsed_time * 18.0).sin().abs();
+                        push_dungeons_ground_ring(
+                            &mut inject.additive_verts,
+                            &mut inject.debug_lines,
+                            tg.center,
+                            tg.radius,
+                            prog,
+                            [1.0, 0.16, 0.14],
+                            0.85 * pulse,
+                            true,
+                            white_uv,
+                            cam_pos_f32,
+                        );
+                        raw_light_sources.push((
+                            [
+                                f64::from(tg.center.x),
+                                f64::from(tg.center.y + 1.0),
+                                f64::from(tg.center.z),
+                            ],
+                            0x00FF_2418,
+                            11.0,
+                            1.8 * pulse,
+                        ));
+                    }
+                    DungeonsTelegraphKind::BossSeismicSlam => {
+                        push_dungeons_ground_ring(
+                            &mut inject.additive_verts,
+                            &mut inject.debug_lines,
+                            tg.center,
+                            tg.radius,
+                            prog,
+                            [1.0, 0.14, 0.10],
+                            0.90,
+                            true,
+                            white_uv,
+                            cam_pos_f32,
+                        );
+                        raw_light_sources.push((
+                            [
+                                f64::from(tg.center.x),
+                                f64::from(tg.center.y + 1.2),
+                                f64::from(tg.center.z),
+                            ],
+                            0x00FF_1C10,
+                            16.0,
+                            2.4,
+                        ));
+                    }
+                    DungeonsTelegraphKind::BossEmberRing => {
+                        push_dungeons_ground_ring(
+                            &mut inject.additive_verts,
+                            &mut inject.debug_lines,
+                            tg.center,
+                            tg.radius,
+                            prog,
+                            [1.0, 0.44, 0.08],
+                            0.88,
+                            true,
+                            white_uv,
+                            cam_pos_f32,
+                        );
+                        raw_light_sources.push((
+                            [
+                                f64::from(tg.center.x),
+                                f64::from(tg.center.y + 1.2),
+                                f64::from(tg.center.z),
+                            ],
+                            0x00FF_6610,
+                            15.0,
+                            2.2,
+                        ));
+                    }
+                    DungeonsTelegraphKind::LightningBolt => {
+                        push_dungeons_lightning_bolt(
+                            &mut inject.extra_entity_verts,
+                            &mut inject.additive_verts,
+                            &mut inject.debug_lines,
+                            tg.center,
+                            tg.id,
+                            prog,
+                            self.elapsed_time,
+                            white_uv,
+                            cam_pos_f32,
+                            main_cam_right,
+                            main_cam_up,
+                        );
+                        push_dungeons_ground_ring(
+                            &mut inject.additive_verts,
+                            &mut inject.debug_lines,
+                            tg.center,
+                            tg.radius * (0.45 + 0.55 * prog),
+                            1.0 - prog,
+                            [0.32, 0.92, 1.0],
+                            (1.0 - prog) * 0.9,
+                            true,
+                            white_uv,
+                            cam_pos_f32,
+                        );
+                        raw_light_sources.push((
+                            [
+                                f64::from(tg.center.x),
+                                f64::from(tg.center.y + 2.5),
+                                f64::from(tg.center.z),
+                            ],
+                            0x0044_EEFF,
+                            22.0,
+                            3.4 * (1.0 - prog * 0.6),
+                        ));
+                    }
+                    DungeonsTelegraphKind::ShockwaveRing => {
+                        push_dungeons_ground_ring(
+                            &mut inject.additive_verts,
+                            &mut inject.debug_lines,
+                            tg.center,
+                            tg.radius * (0.25 + 0.75 * prog),
+                            prog,
+                            [1.0, 0.90, 0.24],
+                            (1.0 - prog * 0.75) * 0.88,
+                            false,
+                            white_uv,
+                            cam_pos_f32,
+                        );
+                        raw_light_sources.push((
+                            [
+                                f64::from(tg.center.x),
+                                f64::from(tg.center.y + 1.2),
+                                f64::from(tg.center.z),
+                            ],
+                            0x00FF_E238,
+                            14.0,
+                            2.0 * (1.0 - prog * 0.6),
+                        ));
+                    }
+                    DungeonsTelegraphKind::HarvesterBlast => {
+                        push_dungeons_ground_ring(
+                            &mut inject.additive_verts,
+                            &mut inject.debug_lines,
+                            tg.center,
+                            tg.radius * (0.30 + 0.70 * prog),
+                            prog,
+                            [0.76, 0.34, 1.0],
+                            (1.0 - prog * 0.7) * 0.92,
+                            true,
+                            white_uv,
+                            cam_pos_f32,
+                        );
+                        raw_light_sources.push((
+                            [
+                                f64::from(tg.center.x),
+                                f64::from(tg.center.y + 1.5),
+                                f64::from(tg.center.z),
+                            ],
+                            0x00C2_58FF,
+                            18.0,
+                            2.8 * (1.0 - prog * 0.6),
+                        ));
+                    }
+                }
+            }
+
+            // 6. Enchanted Mob Auras, Boss Core Glow, Stun Rings & Floating 3D Enemy HP Bars
+            for enemy in &dg.enemies {
+                if !enemy.alive {
+                    continue;
+                }
+                if enemy.enchanted {
+                    push_dungeons_enchanted_aura(
+                        &mut inject.additive_verts,
+                        &mut inject.debug_lines,
+                        enemy.pos,
+                        enemy.kind.radius() + 0.35,
+                        enemy.kind.height(),
+                        [0.72, 0.30, 1.0],
+                        self.elapsed_time,
+                        white_uv,
+                        cam_pos_f32,
+                        main_cam_right,
+                        main_cam_up,
+                    );
+                    raw_light_sources.push((
+                        [
+                            f64::from(enemy.pos.x),
+                            f64::from(enemy.pos.y + 1.4),
+                            f64::from(enemy.pos.z),
+                        ],
+                        0x00B8_44FF,
+                        11.0,
+                        1.85,
+                    ));
+                }
+                if enemy.kind.is_boss() {
+                    let boss_rgb = if enemy.boss_phase >= 2 {
+                        [1.0, 0.24, 0.12]
+                    } else {
+                        [0.95, 0.36, 0.18]
+                    };
+                    push_dungeons_enchanted_aura(
+                        &mut inject.additive_verts,
+                        &mut inject.debug_lines,
+                        enemy.pos,
+                        enemy.kind.radius() + 0.48,
+                        enemy.kind.height(),
+                        boss_rgb,
+                        self.elapsed_time * 1.25,
+                        white_uv,
+                        cam_pos_f32,
+                        main_cam_right,
+                        main_cam_up,
+                    );
+                    raw_light_sources.push((
+                        [
+                            f64::from(enemy.pos.x),
+                            f64::from(enemy.pos.y + 2.0),
+                            f64::from(enemy.pos.z),
+                        ],
+                        0x00FF_2A1C,
+                        18.0,
+                        2.65,
+                    ));
+                }
+                if enemy.stun_timer > 0.0 {
+                    push_dungeons_ground_ring(
+                        &mut inject.additive_verts,
+                        &mut inject.debug_lines,
+                        enemy.pos + Vec3::Y * (enemy.kind.height() + 0.12),
+                        0.55,
+                        0.0,
+                        [1.0, 0.90, 0.24],
+                        0.85,
+                        false,
+                        white_uv,
+                        cam_pos_f32,
+                    );
+                }
+                if enemy.hit_flash_timer > 0.0 {
+                    let flash = (enemy.hit_flash_timer / 0.22).clamp(0.0, 1.0);
+                    let flash_rgb = [1.0, 0.28 + 0.72 * flash, 0.22 + 0.78 * flash];
+                    push_dungeons_ground_ring(
+                        &mut inject.additive_verts,
+                        &mut inject.debug_lines,
+                        enemy.pos + Vec3::Y * (enemy.kind.height() * 0.48),
+                        enemy.kind.radius() + 0.26 + (1.0 - flash) * 0.32,
+                        flash,
+                        flash_rgb,
+                        0.88 * flash,
+                        true,
+                        white_uv,
+                        cam_pos_f32,
+                    );
+                    push_dungeons_ground_ring(
+                        &mut inject.additive_verts,
+                        &mut inject.debug_lines,
+                        enemy.pos,
+                        enemy.kind.radius() + 0.40 + (1.0 - flash) * 0.35,
+                        0.0,
+                        [1.0, 0.22, 0.16],
+                        0.76 * flash,
+                        false,
+                        white_uv,
+                        cam_pos_f32,
+                    );
+                }
+            }
+
+            // 7. Flying Arrows & Enemy Bolts
+            for proj in &dg.projectiles {
+                push_dungeons_projectile(
+                    &mut inject.extra_entity_verts,
+                    &mut inject.additive_verts,
+                    proj,
+                    white_uv,
+                    cam_pos_f32,
+                    main_cam_right,
+                    main_cam_up,
+                );
+            }
+
+            // 8. Spinning Loot Drops + Towering Diablo Vertical Rarity Beams!
+            for drop in &dg.loot_drops {
+                if drop.collected {
+                    continue;
+                }
+                push_dungeons_loot_drop(
+                    &mut inject.extra_entity_verts,
+                    &mut inject.additive_verts,
+                    drop,
+                    self.elapsed_time,
+                    white_uv,
+                    cam_pos_f32,
+                    main_cam_right,
+                    main_cam_up,
+                );
+                if matches!(drop.kind, DungeonsLootKind::GearItem(_))
+                    || drop.rarity == ItemRarity::Unique
+                {
+                    let (hex, range, inten) = match drop.rarity {
+                        ItemRarity::Unique => (0x00FF_9424, 14.0, 2.3),
+                        ItemRarity::Rare => (0x0032_D264, 10.0, 1.5),
+                        ItemRarity::Common => (0x00CC_D4E0, 7.0, 0.8),
+                    };
+                    raw_light_sources.push((
+                        [
+                            f64::from(drop.pos.x),
+                            f64::from(drop.pos.y + 1.4),
+                            f64::from(drop.pos.z),
+                        ],
+                        hex,
+                        range,
+                        inten,
+                    ));
+                }
+            }
+
+            // 9. Stylized Treasure Chests Glow & Beacon Trim
+            for chest in &dg.chests {
+                push_dungeons_chest(
+                    &mut inject.extra_entity_verts,
+                    &mut inject.additive_verts,
+                    chest,
+                    dg.boss_defeated,
+                    self.elapsed_time,
+                    white_uv,
+                    cam_pos_f32,
+                    main_cam_right,
+                    main_cam_up,
+                );
+                if !chest.opened {
+                    let rgb = chest.kind.beam_rgb();
+                    let hex = (((rgb[0] * 255.0) as u32) << 16)
+                        | (((rgb[1] * 255.0) as u32) << 8)
+                        | ((rgb[2] * 255.0) as u32);
+                    raw_light_sources.push((
+                        [
+                            f64::from(chest.pos.x),
+                            f64::from(chest.pos.y + 1.2),
+                            f64::from(chest.pos.z),
+                        ],
+                        hex,
+                        10.0,
+                        1.45,
+                    ));
+                }
+            }
         } else {
             // RPG / Narrative floating collectible relics
             for item in &self.state.collectibles {
@@ -4485,6 +8671,44 @@ impl McRustStudioHost {
             }
         }
 
+        if self.state.cave_fall_active {
+            let orig = self.state.cave_fall_origin;
+            let timeline_t = self.state.sequence.current_time as f32;
+            let break_t = self.state.cave_fall_break_time as f32;
+            push_cave_fall_set_and_vfx(
+                &mut inject.extra_entity_verts,
+                &mut inject.additive_verts,
+                &mut inject.debug_lines,
+                orig.as_vec3(),
+                timeline_t,
+                break_t,
+                white_uv,
+                cam_pos_f32,
+                main_cam_right,
+                main_cam_up,
+            );
+            if self.state.sequence.current_time >= self.state.cave_fall_break_time {
+                let sx = f64::from(orig.x) + 0.5;
+                let sz = f64::from(orig.z) + 0.5;
+                let warm_gold = 0x00FF_EEBC;
+                // Focused golden skylight rim at the broken ceiling opening + warm spotlight pool
+                // illuminating Steve and kissing the nearest cave dripstone & rock edges out of
+                // the deep pitch-black cavern shadow!
+                raw_light_sources.push(([sx, f64::from(orig.y) - 1.2, sz], warm_gold, 8.5, 1.45));
+                if let Some(steve) = self.state.sequence.actors.first() {
+                    let sp = steve
+                        .root_position
+                        .sample(self.state.sequence.current_time, orig.as_vec3());
+                    raw_light_sources.push((
+                        [f64::from(sp.x), f64::from(sp.y) + 1.8, f64::from(sp.z)],
+                        warm_gold,
+                        13.5,
+                        1.25,
+                    ));
+                }
+            }
+        }
+
         if !raw_light_sources.is_empty() {
             inject.colored_lights =
                 dynamic_light::select_colored(raw_light_sources.into_iter(), main_cam_pos);
@@ -4497,6 +8721,7 @@ impl McRustStudioHost {
             && !self.state.doom_active
             && !self.state.fishing_active
             && !self.state.sidescroller_active
+            && !self.state.dungeons_active
         {
             for (actor_idx, actor) in self.state.sequence.actors.iter().enumerate() {
                 if is_play {
@@ -4545,11 +8770,17 @@ impl McRustStudioHost {
                 } else {
                     None
                 };
+                let skin_slug = actor.skin_name.trim().to_ascii_lowercase();
+                let skin_uv_rect = bridge
+                    .atlas_sprite_uv(&format!("entity/player/wide/{skin_slug}"))
+                    .or_else(|| bridge.atlas_sprite_uv(&format!("entity/player/slim/{skin_slug}")))
+                    .or_else(|| bridge.atlas_sprite_uv("entity/player/wide/steve"));
                 let fx = self.state.cinematics.actor_fx.get(&actor.name);
-                push_stylized_timeline_actor(
+                push_textured_timeline_actor(
                     &mut inject.extra_entity_verts,
                     &mut inject.additive_verts,
                     &parts,
+                    skin_uv_rect,
                     white_uv,
                     sel_bone,
                     cam_pos_f32,
@@ -5163,6 +9394,99 @@ impl McRustStudioHost {
             }
         }
 
+        // 6b. Active 3D Selection & Voxel Sculpt highlights — ALWAYS visible in Editor Mode even
+        //     when decorative world gizmos (`show_gizmos`) are hidden AND under Iris/Complementary
+        //     shader packs (using thin 3D entity edge frames in addition to debug lines).
+        if !is_play {
+            if let Selection::WorldBlock(sel_pos) = self.state.selection {
+                let center = sel_pos.as_vec3() + Vec3::splat(0.5);
+                push_wire_box(
+                    &mut inject.debug_lines_on_top,
+                    center,
+                    Vec3::splat(1.03),
+                    cam_pos_f32,
+                    0xFF56_92E8,
+                    3.0,
+                );
+                push_solid_block_outline_frame(
+                    &mut inject.extra_entity_verts,
+                    center,
+                    Vec3::splat(1.035),
+                    0.032,
+                    pack_rgba8(0.36, 0.62, 0.96, 1.0),
+                    white_uv,
+                    cam_pos_f32,
+                );
+            } else if let Selection::LiveEntity(sel_id) = self.state.selection
+                && let Some(ent) = self
+                    .state
+                    .telemetry
+                    .entities
+                    .iter()
+                    .find(|e| e.id == sel_id)
+            {
+                let center = ent.pos + Vec3::new(0.0, 0.92, 0.0);
+                let size = Vec3::new(0.88, 1.88, 0.88);
+                push_wire_box(
+                    &mut inject.debug_lines_on_top,
+                    center,
+                    size,
+                    cam_pos_f32,
+                    0xFF5B_C236,
+                    2.6,
+                );
+                push_solid_block_outline_frame(
+                    &mut inject.extra_entity_verts,
+                    center,
+                    size,
+                    0.028,
+                    pack_rgba8(0.38, 0.82, 0.34, 1.0),
+                    white_uv,
+                    cam_pos_f32,
+                );
+            }
+
+            if self.state.voxel.is_sculpting()
+                && let Some(hit) = self.state.voxel.hovered
+            {
+                let (cell, col_rgba, col_argb) = match self.state.voxel.tool {
+                    VoxelEditTool::Place => (
+                        hit.adjacent,
+                        pack_rgba8(0.36, 0.84, 0.44, 1.0),
+                        0xFF5C_D670,
+                    ),
+                    VoxelEditTool::Break => (
+                        hit.block,
+                        pack_rgba8(0.94, 0.34, 0.34, 1.0),
+                        0xFFF0_5656,
+                    ),
+                    _ => (
+                        hit.block,
+                        pack_rgba8(0.38, 0.66, 0.98, 1.0),
+                        0xFF60_A8FA,
+                    ),
+                };
+                let center = cell.as_vec3() + Vec3::splat(0.5);
+                push_wire_box(
+                    &mut inject.debug_lines_on_top,
+                    center,
+                    Vec3::splat(1.02),
+                    cam_pos_f32,
+                    col_argb,
+                    2.4,
+                );
+                push_solid_block_outline_frame(
+                    &mut inject.extra_entity_verts,
+                    center,
+                    Vec3::splat(1.025),
+                    0.024,
+                    col_rgba,
+                    white_uv,
+                    cam_pos_f32,
+                );
+            }
+        }
+
         // 7. Multi-Viewport GPU `WorldViews` (zero chunk VRAM duplication!)
         //    Also powers true reversed-Z Orthographic 2D projection when `SideScroller2D` ortho is active!
         let use_sidescroller_ortho = self.primary_uses_sidescroller_ortho();
@@ -5298,6 +9622,7 @@ impl StudioHost for McRustStudioHost {
         }
 
         self.skin_atlas.load_vanilla_skins(bridge.resources_dir());
+        self.refresh_mc_sound_catalog(bridge);
 
         self.gpu = Some(GpuUiRuntime {
             surface,
@@ -5306,8 +9631,10 @@ impl StudioHost for McRustStudioHost {
             egui_state,
             egui_renderer,
             postfx_pool: PostFxPool::new(),
+            entity_preview: None,
             viewport_textures: BTreeMap::new(),
             _block_icon_handle: Some(icon_handle),
+            chat_snapshot_handles: Vec::new(),
         });
 
         // 3. Apply CLI workspace, layout, shader pack, and cinematics presets
@@ -5374,6 +9701,7 @@ impl StudioHost for McRustStudioHost {
         match event {
             WindowEvent::Focused(false) => {
                 self.surfer_duck_held = false;
+                self.dungeons_keys = DungeonsHeldKeys::default();
                 if self.play_cursor_captured {
                     self.play_cursor_captured = false;
                     bridge.set_cursor_captured(false);
@@ -5680,6 +10008,175 @@ impl StudioHost for McRustStudioHost {
                 }
             }
 
+            // Minecraft Dungeons — Creeper Woods Authentic Diablo / ARPG Controls (Free OS Cursor!)
+            if self.state.dungeons_active
+                && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+                && !self.state.standalone_pause_open
+            {
+                match self.state.dungeons_engine.phase {
+                    DungeonsPhase::TitleMenu => {
+                        if pressed && !repeat {
+                            match code {
+                                KeyCode::Space | KeyCode::Enter => {
+                                    self.state.dungeons_engine.start_run();
+                                    self.audio.play(StudioSfx::TriggerChime);
+                                    return true;
+                                }
+                                KeyCode::KeyH => {
+                                    let _ = self
+                                        .state
+                                        .dungeons_engine
+                                        .apply_ui_action(DungeonsUiAction::OpenHeroSelect);
+                                    self.state.dungeons_hero_preview_texture = None;
+                                    self.audio.play(StudioSfx::UiClick);
+                                    return true;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    DungeonsPhase::HeroSelect => {
+                        if pressed && !repeat {
+                            match code {
+                                KeyCode::ArrowLeft | KeyCode::KeyA => {
+                                    let _ = self
+                                        .state
+                                        .dungeons_engine
+                                        .apply_ui_action(DungeonsUiAction::CycleHero(-1));
+                                    self.state.dungeons_hero_preview_texture = None;
+                                    self.audio.play(StudioSfx::UiClick);
+                                    return true;
+                                }
+                                KeyCode::ArrowRight | KeyCode::KeyD => {
+                                    let _ = self
+                                        .state
+                                        .dungeons_engine
+                                        .apply_ui_action(DungeonsUiAction::CycleHero(1));
+                                    self.state.dungeons_hero_preview_texture = None;
+                                    self.audio.play(StudioSfx::UiClick);
+                                    return true;
+                                }
+                                KeyCode::Enter | KeyCode::Space | KeyCode::Escape => {
+                                    self.state.dungeons_engine.phase =
+                                        if self.state.dungeons_engine.elapsed_s > 0.01 {
+                                            DungeonsPhase::Playing
+                                        } else {
+                                            DungeonsPhase::TitleMenu
+                                        };
+                                    self.audio.play(StudioSfx::TriggerChime);
+                                    return true;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    DungeonsPhase::InventoryOpen
+                    | DungeonsPhase::CampShop { .. }
+                    | DungeonsPhase::ControlsModal => {
+                        if pressed && !repeat && matches!(code, KeyCode::KeyI | KeyCode::Tab) {
+                            self.state.dungeons_engine.phase = DungeonsPhase::Playing;
+                            self.audio.play(StudioSfx::UiClick);
+                            return true;
+                        }
+                    }
+                    DungeonsPhase::Victory | DungeonsPhase::Defeat => {
+                        if pressed && !repeat && matches!(code, KeyCode::Enter | KeyCode::KeyR) {
+                            self.state.dungeons_engine.reset_run();
+                            self.audio.play(StudioSfx::TriggerChime);
+                            return true;
+                        }
+                    }
+                    DungeonsPhase::Playing => match code {
+                        KeyCode::KeyW | KeyCode::ArrowUp => {
+                            self.dungeons_keys.w = pressed;
+                            return true;
+                        }
+                        KeyCode::KeyS | KeyCode::ArrowDown => {
+                            self.dungeons_keys.s = pressed;
+                            return true;
+                        }
+                        KeyCode::KeyA | KeyCode::ArrowLeft => {
+                            self.dungeons_keys.a = pressed;
+                            return true;
+                        }
+                        KeyCode::KeyD | KeyCode::ArrowRight => {
+                            self.dungeons_keys.d = pressed;
+                            return true;
+                        }
+                        KeyCode::ShiftLeft | KeyCode::ShiftRight => {
+                            self.dungeons_keys.shift = pressed;
+                            return true;
+                        }
+                        KeyCode::Space => {
+                            if pressed && !repeat {
+                                self.dungeons_pending_input.roll_pressed = true;
+                            }
+                            return true;
+                        }
+                        KeyCode::KeyE => {
+                            if pressed && !repeat {
+                                self.dungeons_pending_input.potion_pressed = true;
+                            }
+                            return true;
+                        }
+                        KeyCode::Digit1 => {
+                            if pressed && !repeat {
+                                self.dungeons_pending_input.artifact_pressed[0] = true;
+                            }
+                            return true;
+                        }
+                        KeyCode::Digit2 => {
+                            if pressed && !repeat {
+                                self.dungeons_pending_input.artifact_pressed[1] = true;
+                            }
+                            return true;
+                        }
+                        KeyCode::Digit3 => {
+                            if pressed && !repeat {
+                                self.dungeons_pending_input.artifact_pressed[2] = true;
+                            }
+                            return true;
+                        }
+                        KeyCode::KeyF => {
+                            if pressed && !repeat {
+                                self.dungeons_pending_input.interact_pressed = true;
+                            }
+                            return true;
+                        }
+                        KeyCode::KeyI | KeyCode::Tab => {
+                            if pressed && !repeat {
+                                self.dungeons_pending_input.toggle_inventory_pressed = true;
+                            }
+                            return true;
+                        }
+                        KeyCode::KeyJ => {
+                            self.dungeons_keys.melee_key = pressed;
+                            if pressed && !repeat {
+                                self.dungeons_pending_input.melee_pressed = true;
+                            }
+                            return true;
+                        }
+                        KeyCode::KeyK => {
+                            if pressed && !repeat {
+                                self.dungeons_pending_input.ranged_pressed = true;
+                            }
+                            return true;
+                        }
+                        KeyCode::KeyM => {
+                            if pressed && !repeat {
+                                let _ = self
+                                    .state
+                                    .dungeons_engine
+                                    .apply_ui_action(DungeonsUiAction::CycleMinimapCorner);
+                                self.audio.play(StudioSfx::UiClick);
+                            }
+                            return true;
+                        }
+                        _ => {}
+                    },
+                }
+            }
+
             // ── Custom Play Gamemode & Input Locks (Surfer / Fishing / DOOM / Adventure / RPG) ──
             if self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon {
                 let effective_gm = self.state.effective_play_gamemode();
@@ -5689,12 +10186,14 @@ impl StudioHost for McRustStudioHost {
                         || self.state.surfer_active
                         || self.state.fishing_active
                         || self.state.sidescroller_active
-                        || self.state.doom_active);
+                        || self.state.doom_active
+                        || self.state.dungeons_active);
                 let block_hotbar_keys = !creator_creative_override
                     && (effective_gm == PlayGamemode::CustomLocked
                         || self.state.surfer_active
                         || self.state.fishing_active
-                        || self.state.sidescroller_active);
+                        || self.state.sidescroller_active
+                        || self.state.dungeons_active);
 
                 // In Surfer / Fishing / CustomLocked modes, block vanilla inventory (E), item drop (Q),
                 // offhand swap (F), and unused hotbar slot keys (1..9) on BOTH press and release!
@@ -5811,6 +10310,19 @@ impl StudioHost for McRustStudioHost {
                     KeyCode::Escape
                         if self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon =>
                     {
+                        // Close Minecraft Dungeons modal (Inventory / Camp Shop / Controls) first on Esc!
+                        if self.state.dungeons_active
+                            && matches!(
+                                self.state.dungeons_engine.phase,
+                                DungeonsPhase::InventoryOpen
+                                    | DungeonsPhase::CampShop { .. }
+                                    | DungeonsPhase::ControlsModal
+                            )
+                        {
+                            self.state.dungeons_engine.phase = DungeonsPhase::Playing;
+                            self.audio.play(StudioSfx::UiClick);
+                            return true;
+                        }
                         // Close in-game RPG Inventory / Shop overlay first on Esc!
                         if self.state.rpg_inventory_open || self.state.rpg_active_shop.is_some() {
                             self.state.rpg_inventory_open = false;
@@ -5938,6 +10450,196 @@ impl StudioHost for McRustStudioHost {
             }
         }
 
+        // 3c-2. Minecraft Dungeons 3D Hero Selector MouseWheel Scrolling in Dark Forest Glade!
+        if self.state.dungeons_active
+            && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+            && self.state.dungeons_engine.phase == DungeonsPhase::HeroSelect
+            && !self.state.standalone_pause_open
+            && let WindowEvent::MouseWheel { delta, .. } = event
+        {
+            let y = match delta {
+                MouseScrollDelta::LineDelta(_, y) => *y,
+                MouseScrollDelta::PixelDelta(p) => (p.y as f32) / 36.0,
+            };
+            if y.abs() > 0.05 && self.dungeons_hero_scroll_cooldown <= 0.0 {
+                let dir = if y > 0.0 { -1 } else { 1 };
+                let _ = self
+                    .state
+                    .dungeons_engine
+                    .apply_ui_action(DungeonsUiAction::CycleHero(dir));
+                self.state.dungeons_hero_preview_texture = None;
+                self.dungeons_hero_scroll_cooldown = 0.14;
+                self.audio.play(StudioSfx::UiClick);
+            }
+            return true;
+        }
+
+        // 3d. Minecraft Dungeons Isometric ARPG Mouse Input (Click-to-Move, Melee, NPC/Chest Interact, RMB Bow & Wheel Zoom)
+        if self.state.dungeons_active
+            && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+            && self.state.dungeons_engine.phase == DungeonsPhase::Playing
+            && !self.state.standalone_pause_open
+        {
+            let ppp = window.scale_factor().max(0.5);
+            let logical_pos = egui::pos2(
+                (self.cursor_pos_px[0] / ppp) as f32,
+                (self.cursor_pos_px[1] / ppp) as f32,
+            );
+            let in_viewport = self.state.primary_viewport().screen_rect.contains(logical_pos);
+            let over_foreground_hud = self.gpu.as_ref().is_some_and(|g| {
+                g.egui_ctx
+                    .layer_id_at(logical_pos)
+                    .is_some_and(|lid| lid.order >= egui::Order::Foreground)
+            });
+
+            match event {
+                WindowEvent::MouseInput {
+                    state: btn_state,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    let pressed = *btn_state == ElementState::Pressed;
+                    if !pressed {
+                        self.dungeons_keys.lmb = false;
+                    } else if in_viewport && !over_foreground_hud {
+                        self.dungeons_keys.lmb = true;
+                        if let Some(hit) = self.raycast_dungeons_ground(&window) {
+                            self.state.dungeons_engine.aim_world_pos = Some(hit);
+                            let hero_pos = self.state.dungeons_engine.player_pos;
+
+                            if self.dungeons_keys.shift {
+                                // Diablo-style Shift + LMB: attack in place toward cursor!
+                                self.dungeons_pending_input.melee_pressed = true;
+                            } else if let Some(enemy_pos) = self
+                                .state
+                                .dungeons_engine
+                                .enemies
+                                .iter()
+                                .filter(|e| e.alive)
+                                .min_by(|a, b| {
+                                    let da = Vec2::new(a.pos.x - hit.x, a.pos.z - hit.z).length_squared();
+                                    let db = Vec2::new(b.pos.x - hit.x, b.pos.z - hit.z).length_squared();
+                                    da.total_cmp(&db)
+                                })
+                                .filter(|e| Vec2::new(e.pos.x - hit.x, e.pos.z - hit.z).length() <= 2.2)
+                                .map(|e| e.pos)
+                            {
+                                self.state.dungeons_engine.aim_world_pos = Some(enemy_pos);
+                                self.state.dungeons_engine.spawn_click_marker(
+                                    enemy_pos,
+                                    DungeonsClickMarkerKind::AttackTarget,
+                                    false,
+                                );
+                                self.dungeons_pending_input.melee_pressed = true;
+                                let hero_dist = Vec2::new(
+                                    enemy_pos.x - hero_pos.x,
+                                    enemy_pos.z - hero_pos.z,
+                                )
+                                .length();
+                                if hero_dist > 3.4 {
+                                    self.dungeons_pending_input.click_move_target = Some(enemy_pos);
+                                }
+                            } else if let Some((npc_kind, npc_pos)) = self
+                                .state
+                                .dungeons_engine
+                                .npcs
+                                .iter()
+                                .min_by(|a, b| {
+                                    let da = Vec2::new(a.pos.x - hit.x, a.pos.z - hit.z).length_squared();
+                                    let db = Vec2::new(b.pos.x - hit.x, b.pos.z - hit.z).length_squared();
+                                    da.total_cmp(&db)
+                                })
+                                .filter(|n| Vec2::new(n.pos.x - hit.x, n.pos.z - hit.z).length() <= 3.8)
+                                .map(|n| (n.kind, n.pos))
+                            {
+                                self.state.dungeons_engine.spawn_click_marker(
+                                    npc_pos,
+                                    DungeonsClickMarkerKind::InteractTarget,
+                                    false,
+                                );
+                                let hero_dist = Vec2::new(
+                                    npc_pos.x - hero_pos.x,
+                                    npc_pos.z - hero_pos.z,
+                                )
+                                .length();
+                                if hero_dist <= 3.8 {
+                                    self.state.dungeons_engine.phase = DungeonsPhase::CampShop {
+                                        vendor: npc_kind.vendor_kind(),
+                                    };
+                                    self.dungeons_keys.lmb = false;
+                                    self.audio.play(StudioSfx::DialogueBlip);
+                                } else {
+                                    self.dungeons_pending_input.click_move_target = Some(npc_pos);
+                                }
+                            } else if let Some(chest_pos) = self
+                                .state
+                                .dungeons_engine
+                                .chests
+                                .iter()
+                                .filter(|c| !c.opened)
+                                .min_by(|a, b| {
+                                    let da = Vec2::new(a.pos.x - hit.x, a.pos.z - hit.z).length_squared();
+                                    let db = Vec2::new(b.pos.x - hit.x, b.pos.z - hit.z).length_squared();
+                                    da.total_cmp(&db)
+                                })
+                                .filter(|c| Vec2::new(c.pos.x - hit.x, c.pos.z - hit.z).length() <= 3.0)
+                                .map(|c| c.pos)
+                            {
+                                self.state.dungeons_engine.spawn_click_marker(
+                                    chest_pos,
+                                    DungeonsClickMarkerKind::InteractTarget,
+                                    false,
+                                );
+                                let hero_dist = Vec2::new(
+                                    chest_pos.x - hero_pos.x,
+                                    chest_pos.z - hero_pos.z,
+                                )
+                                .length();
+                                if hero_dist <= 3.1 {
+                                    self.dungeons_pending_input.interact_pressed = true;
+                                } else {
+                                    self.dungeons_pending_input.click_move_target = Some(chest_pos);
+                                }
+                            } else {
+                                self.dungeons_pending_input.click_move_target = Some(hit);
+                                self.state.dungeons_engine.spawn_click_marker(
+                                    hit,
+                                    DungeonsClickMarkerKind::WalkGround,
+                                    false,
+                                );
+                                self.dungeons_drag_marker_cooldown = 0.24;
+                            }
+                        }
+                        return true;
+                    }
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Right,
+                    ..
+                } if in_viewport && !over_foreground_hud => {
+                    if let Some(hit) = self.raycast_dungeons_ground(&window) {
+                        self.state.dungeons_engine.aim_world_pos = Some(hit);
+                    }
+                    self.dungeons_pending_input.ranged_pressed = true;
+                    return true;
+                }
+                WindowEvent::MouseWheel { delta, .. } if in_viewport && !over_foreground_hud => {
+                    let y = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => *y,
+                        MouseScrollDelta::PixelDelta(p) => (p.y as f32) / 36.0,
+                    };
+                    if y.abs() > 0.01 {
+                        self.state.engine_overrides.iso_distance =
+                            (self.state.engine_overrides.iso_distance - y * 1.1).clamp(9.0, 24.0);
+                        self.state.dungeons_engine.camera_zoom = 1.0;
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
         // 4. Play Mode input routing -> forward straight to REAL `horizon-client` Minecraft 26.3
         let studio_modal_open = self.state.show_main_menu
             || self.state.standalone_pause_open
@@ -5948,6 +10650,7 @@ impl StudioHost for McRustStudioHost {
             || self.state.doom_active
             || self.state.fishing_active
             || self.state.sidescroller_active
+            || self.state.dungeons_active
             || self.state.has_open_dialogue()
             || self.state.rpg_inventory_open
             || self.state.rpg_active_shop.is_some()
@@ -6011,6 +10714,7 @@ impl StudioHost for McRustStudioHost {
             || self.state.doom_active
             || self.state.fishing_active
             || self.state.sidescroller_active
+            || self.state.dungeons_active
             || self.state.has_open_dialogue()
             || self.state.rpg_inventory_open
             || self.state.rpg_active_shop.is_some()
@@ -6037,6 +10741,9 @@ impl StudioHost for McRustStudioHost {
 
         // 1. Sync newly opened world & complete pending showcase stamping
         self.sync_newly_opened_world(bridge);
+
+        // 1a. Poll external ACP agent, AI Chat actions, and localhost 15-tool RPC/MCP Control Server
+        self.poll_acp_and_control_bridge(bridge);
 
         // 1b. Publish lock-free Play Mode Vanilla Restriction Policy (Villager trading, containers, etc.)
         StudioHooks::set_restriction_policy(
@@ -6288,17 +10995,28 @@ impl StudioHost for McRustStudioHost {
         self.sync_telemetry(bridge);
         self.flush_pending_block_edits(bridge, 260);
 
-        // 5. Step Minecraft Surfer, DOOMCRAFT, Riverfront Fishing, Side-Scroller 2D, Physics, Transitions & Audio music
+        // 5. Step Minecraft Surfer, DOOMCRAFT, Riverfront Fishing, Side-Scroller 2D, Minecraft Dungeons, Physics, Transitions & Audio music
         self.step_surfer_runtime(bridge, safe_dt);
         self.step_doom_runtime(bridge, safe_dt);
         self.step_fishing_runtime(bridge, safe_dt);
         self.step_sidescroller_runtime(bridge, safe_dt);
+        self.step_dungeons_runtime(bridge, safe_dt);
         self.step_physics_runtime(bridge, safe_dt);
         self.step_realtime_transitions(bridge, safe_dt);
         self.step_narrative_play_runtime(bridge);
         self.sync_audio_music_mode();
 
-        // 6. Deterministic timeline scrubbing when an offline ExportJob is active
+        // 6. Deterministic timeline scrubbing when an offline ExportJob or `--seek-time` is active
+        if let Some(seek_t) = self.config.seek_time_s
+            && !self.seek_time_applied
+            && self.in_world_frames >= 20
+        {
+            self.seek_time_applied = true;
+            self.state.sequence.current_time = seek_t.clamp(0.0, self.state.sequence.duration);
+            self.state.sequence.playing = false;
+            self.state.primary_viewport_mut().camera_binding =
+                ViewportCameraBinding::DirectorTimeline;
+        }
         if let Some(job) = &mut self.export_job {
             self.state.sequence.current_time =
                 job.current_time_seconds(self.state.sequence.duration);
@@ -6306,6 +11024,11 @@ impl StudioHost for McRustStudioHost {
         } else {
             self.state.advance_playback(f64::from(safe_dt));
         }
+
+        // 6b. Synchronize bidirectional trap floor break/restore for Cave Fall Short
+        self.step_cave_fall_runtime(bridge);
+        // 6c. Synchronize async audio decoding, legal local MC sound importer & multi-track timeline playback
+        self.sync_audio_timeline_and_assets(bridge);
 
         // 7. Advance Studio logic/scripts/narrative runtime
         self.state.tick_runtime(safe_dt);
@@ -6375,10 +11098,13 @@ impl StudioHost for McRustStudioHost {
             self.elapsed_time,
             [0.5, 0.5],
         );
-        // Subtle impact flash / vignette when stumbling or caught in Minecraft Surfer
+        // Subtle impact flash / vignette when stumbling in Surfer or taking damage in Dungeons
         if self.state.surfer_active && self.state.surfer_engine.hit_flash > 0.01 {
             base_postfx.vignette = (base_postfx.vignette + self.state.surfer_engine.hit_flash * 0.55).min(0.95);
             base_postfx.flash_white = (self.state.surfer_engine.hit_flash * 0.18).min(0.25);
+        } else if self.state.dungeons_active && self.state.dungeons_engine.hurt_flash > 0.01 {
+            base_postfx.vignette =
+                (base_postfx.vignette + self.state.dungeons_engine.hurt_flash * 0.48).min(0.92);
         }
         let cinematics_on = self.state.runtime_mode == StudioRuntimeMode::Editor
             || self.state.engine_overrides.cinematics_fx;
@@ -6450,7 +11176,9 @@ impl StudioHost for McRustStudioHost {
                         && vp.show_postfx
                         && (self.state.cinematics.postfx.enabled
                             || (self.state.surfer_active
-                                && self.state.surfer_engine.hit_flash > 0.01));
+                                && self.state.surfer_engine.hit_flash > 0.01)
+                            || (self.state.dungeons_active
+                                && self.state.dungeons_engine.hurt_flash > 0.01));
                     params.fade_black = params.fade_black.max(self.state.screen_fade_black);
 
                     let (pass, recreated) = gpu.postfx_pool.run_for_viewport(
@@ -6482,6 +11210,86 @@ impl StudioHost for McRustStudioHost {
                         gpu.viewport_textures.insert(vp.id, tid);
                     }
                 }
+            }
+        }
+
+        // 1b. Real GPU Minecraft 26.3 Entity Previews & Lazy Cached Library Thumbnails
+        if let (Some(gpu), Some(renderer)) = (&mut self.gpu, bridge.renderer())
+            && gpu.entity_preview.is_none()
+            && let Some(atlas_tex) = renderer.entity_atlas_texture()
+        {
+            gpu.entity_preview = Some(EntityPreviewPass::new(
+                &renderer.device,
+                &renderer.queue,
+                atlas_tex,
+                &mut gpu.egui_renderer,
+            ));
+        }
+
+        let preview_ready = self
+            .gpu
+            .as_ref()
+            .is_some_and(|gpu| gpu.entity_preview.is_some());
+
+        if preview_ready {
+            // Primary Interactive Entity Preview (`Entity Library`)
+            if let Some((id, yaw, pitch)) = self.state.entity_preview_request.take() {
+                let (mesh_opt, override_rgba) = self.resolve_entity_preview_mesh(bridge, &id);
+                if let (Some(mesh), Some(gpu)) = (mesh_opt, &mut self.gpu)
+                    && let Some(pass) = &mut gpu.entity_preview
+                {
+                    let ov = override_rgba
+                        .as_ref()
+                        .map(|(px, w, h)| (px.as_slice(), *w, *h));
+                    let tid = pass.render_preview(&device, &queue, &mesh, yaw, pitch, ov);
+                    self.state.entity_preview_texture = tid;
+                    self.state.entity_preview_is_real_gpu = tid.is_some();
+                } else {
+                    self.state.entity_preview_is_real_gpu = false;
+                }
+            }
+
+            // Secondary Hero Preview (`Minecraft Dungeons` Gear Inventory)
+            if let Some((id, yaw, pitch)) = self.state.dungeons_hero_preview_request.take() {
+                let (mesh_opt, override_rgba) = self.resolve_entity_preview_mesh(bridge, &id);
+                if let (Some(mesh), Some(gpu)) = (mesh_opt, &mut self.gpu)
+                    && let Some(pass) = &mut gpu.entity_preview
+                {
+                    let ov = override_rgba
+                        .as_ref()
+                        .map(|(px, w, h)| (px.as_slice(), *w, *h));
+                    let tid =
+                        pass.render_secondary_preview(&device, &queue, &mesh, yaw, pitch, ov);
+                    self.state.dungeons_hero_preview_texture = tid;
+                }
+            }
+
+            // Lazy Cached Card Thumbnails (drain up to 6 queued entity IDs per frame, <0.3 ms/frame)
+            let mut thumb_budget = 0usize;
+            while thumb_budget < 6 && !self.state.entity_thumbnail_requests.is_empty() {
+                let id = self.state.entity_thumbnail_requests.remove(0);
+                if self.state.entity_thumbnail_textures.contains_key(&id) {
+                    continue;
+                }
+                let (mesh_opt, override_rgba) = self.resolve_entity_preview_mesh(bridge, &id);
+                if let (Some(mesh), Some(gpu)) = (mesh_opt, &mut self.gpu)
+                    && let Some(pass) = &mut gpu.entity_preview
+                {
+                    let ov = override_rgba
+                        .as_ref()
+                        .map(|(px, w, h)| (px.as_slice(), *w, *h));
+                    if let Some(tid) = pass.render_thumbnail(
+                        &device,
+                        &queue,
+                        &mut gpu.egui_renderer,
+                        &id,
+                        &mesh,
+                        ov,
+                    ) {
+                        self.state.entity_thumbnail_textures.insert(id, tid);
+                    }
+                }
+                thumb_budget += 1;
             }
         }
 
@@ -6606,6 +11414,61 @@ impl StudioHost for McRustStudioHost {
             ));
         }
 
+        // 4b. Optional AI Chat / ACP live viewport PNG snapshot readback
+        let mut finish_chat_snapshot: Option<(
+            PathBuf,
+            String,
+            wgpu::Buffer,
+            u32,
+            u32,
+            u32,
+            wgpu::TextureFormat,
+        )> = None;
+        if self.pending_chat_snapshot_path.is_some()
+            && let Some(gpu) = &self.gpu
+            && let Some(pass) = gpu.postfx_pool.get(PRIMARY_VIEWPORT_ID)
+            && let Some((snap_path, snap_label)) = self.pending_chat_snapshot_path.take()
+        {
+            let [w, h] = pass.size();
+            let padded_bpr = (w * 4).div_ceil(256) * 256;
+            let read_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("studio_acp_chat_snapshot_readback"),
+                size: u64::from(padded_bpr) * u64::from(h),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: pass.output_texture(),
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &read_buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded_bpr),
+                        rows_per_image: Some(h),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            finish_chat_snapshot = Some((
+                snap_path,
+                snap_label,
+                read_buf,
+                w,
+                h,
+                padded_bpr,
+                pass.format(),
+            ));
+        }
+
         // 5. Optional full-window `--ui-screenshot` capture once world, autoplay & viewports settle
         let all_viewports_ready = self.gpu.as_ref().is_some_and(|gpu| {
             open_ids
@@ -6624,11 +11487,29 @@ impl StudioHost for McRustStudioHost {
             || self.config.fishing_capture_catch)
             || self.fishing_demo_elapsed >= 12;
         let physics_auto_ready = !self.config.demo_physics || self.physics_demo_elapsed >= 22;
+        let dungeons_auto_ready = (self.config.dungeons_autoplay_frames == 0
+            && !self.config.dungeons_open_inventory_on_settle
+            && !self.config.dungeons_open_hero_select_on_settle
+            && !self.config.dungeons_chest_demo)
+            || (self.config.dungeons_chest_demo && self.dungeons_autoplay_elapsed >= 28)
+            || (!self.config.dungeons_chest_demo
+                && self.dungeons_autoplay_elapsed >= self.config.dungeons_autoplay_frames
+                && (!self.config.dungeons_open_inventory_on_settle
+                    || (self.state.dungeons_engine.phase == DungeonsPhase::InventoryOpen
+                        && self.dungeons_autoplay_elapsed
+                            >= self.config.dungeons_autoplay_frames + 8))
+                && (!self.config.dungeons_open_hero_select_on_settle
+                    || (self.state.dungeons_engine.phase == DungeonsPhase::HeroSelect
+                        && self.dungeons_autoplay_elapsed
+                            >= self.config.dungeons_autoplay_frames + 8)));
+        let seek_ready = self.config.seek_time_s.is_none() || self.seek_time_applied;
         let autoplay_ready = surfer_intro_ready
             && surfer_auto_ready
             && doom_auto_ready
             && fishing_auto_ready
-            && physics_auto_ready;
+            && physics_auto_ready
+            && dungeons_auto_ready
+            && seek_ready;
         let take_screenshot_now = self.pending_ui_screenshot.is_some()
             && bridge.is_in_world()
             && self.world_camera_initialized
@@ -6744,13 +11625,27 @@ impl StudioHost for McRustStudioHost {
                     }
                     self.state.export_progress = None;
                     if completed.encode_mp4 {
-                        let audio = self
-                            .state
-                            .sequence
-                            .audio_clips
-                            .first()
-                            .map(|c| PathBuf::from(&c.path))
-                            .filter(|p| p.is_file());
+                        let mixdown_clips = self.collect_offline_mixdown_clips(
+                            completed.start_time_s,
+                            completed.end_time_s,
+                            bridge,
+                        );
+                        let mixdown_path = completed.output_dir.join(DEFAULT_MIXDOWN_WAV);
+                        let audio = match render_offline_mixdown_wav(
+                            &mixdown_path,
+                            completed.start_time_s,
+                            completed.end_time_s,
+                            self.state.audio_volume,
+                            self.state.audio_muted,
+                            &self.state.sequence,
+                            &mixdown_clips,
+                        ) {
+                            Ok(opt) => opt,
+                            Err(err) => {
+                                eprintln!("[studio-engine] Offline audio mixdown warning: {err}");
+                                None
+                            }
+                        };
                         match encode_mp4_for_job(&completed, audio.as_deref()) {
                             Ok(mp4) => {
                                 self.export_status = ExportStatus::Completed {
@@ -6776,6 +11671,62 @@ impl StudioHost for McRustStudioHost {
                         };
                     }
                     self.state.status_message = self.export_status.summary();
+                }
+            }
+        }
+
+        if let Some((snap_path, snap_label, read_buf, w, h, padded_bpr, fmt)) =
+            finish_chat_snapshot
+        {
+            match readback_rgba_from_buffer(&device, &read_buf, w, h, padded_bpr, fmt) {
+                Ok(rgba) => {
+                    if let Some(parent) = snap_path.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    match studio_rigging::skin::write_png_rgba(&snap_path, w, h, &rgba) {
+                        Ok(()) => {
+                            let path_str = snap_path.to_string_lossy().into_owned();
+                            if let Some(gpu) = &mut self.gpu {
+                                let thumb_img = build_rgba_thumbnail(&rgba, w, h, 160);
+                                let handle = gpu.egui_ctx.load_texture(
+                                    format!("acp_chat_snap_{}", self.frame_counter),
+                                    thumb_img,
+                                    egui::TextureOptions::LINEAR,
+                                );
+                                let tex_id = handle.id();
+                                if gpu.chat_snapshot_handles.len() >= 24 {
+                                    let _ = gpu.chat_snapshot_handles.remove(0);
+                                }
+                                gpu.chat_snapshot_handles.push(handle);
+                                for msg in self.state.acp_chat.messages.iter_mut().rev() {
+                                    if let Some(slot) = msg
+                                        .screenshots
+                                        .iter_mut()
+                                        .rev()
+                                        .find(|s| s.path == path_str)
+                                    {
+                                        slot.texture_id = Some(tex_id);
+                                        break;
+                                    }
+                                }
+                            }
+                            self.state.acp_chat.last_activity_pill =
+                                format!("Snapshot saved: {snap_label}");
+                            self.state.status_message =
+                                format!("Saved viewport snapshot: {}", snap_path.display());
+                        }
+                        Err(err) => {
+                            self.state.acp_chat.last_activity_pill =
+                                "Snapshot save failed".to_owned();
+                            self.state.status_message = format!("Viewport snapshot error: {err}");
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.state.acp_chat.last_activity_pill = "Snapshot readback failed".to_owned();
+                    self.state.status_message = format!("Viewport snapshot readback error: {err}");
                 }
             }
         }
@@ -7075,21 +12026,14 @@ fn default_template_from_str(name: &str, seed: i64) -> StudioWorldTemplate {
     }
 }
 
-fn save_readback_buffer_png(
+fn readback_rgba_from_buffer(
     device: &wgpu::Device,
     read_buf: &wgpu::Buffer,
     width: u32,
     height: u32,
     padded_bpr: u32,
     format: wgpu::TextureFormat,
-    path: &Path,
-) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-
+) -> Result<Vec<u8>, String> {
     let slice = read_buf.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |res| {
@@ -7133,6 +12077,245 @@ fn save_readback_buffer_png(
     }
     drop(data);
     read_buf.unmap();
+    Ok(rgba)
+}
 
+fn save_readback_buffer_png(
+    device: &wgpu::Device,
+    read_buf: &wgpu::Buffer,
+    width: u32,
+    height: u32,
+    padded_bpr: u32,
+    format: wgpu::TextureFormat,
+    path: &Path,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let rgba = readback_rgba_from_buffer(device, read_buf, width, height, padded_bpr, format)?;
     studio_rigging::skin::write_png_rgba(path, width, height, &rgba)
+}
+
+fn build_rgba_thumbnail(rgba: &[u8], width: u32, height: u32, max_w: u32) -> egui::ColorImage {
+    let src_w = width.max(1) as usize;
+    let src_h = height.max(1) as usize;
+    let dst_w = width.clamp(1, max_w.max(1)) as usize;
+    let dst_h = ((src_h * dst_w) / src_w).max(1);
+    let mut out = vec![0u8; dst_w * dst_h * 4];
+    for dy in 0..dst_h {
+        let sy = (dy * src_h / dst_h).min(src_h - 1);
+        for dx in 0..dst_w {
+            let sx = (dx * src_w / dst_w).min(src_w - 1);
+            let si = (sy * src_w + sx) * 4;
+            let di = (dy * dst_w + dx) * 4;
+            out[di..di + 4].copy_from_slice(&rgba[si..si + 4]);
+        }
+    }
+    egui::ColorImage::from_rgba_unmultiplied([dst_w, dst_h], &out)
+}
+
+fn showcase_kind_from_slug(slug: &str) -> Option<StudioShowcaseKind> {
+    match slug.trim().to_ascii_lowercase().as_str() {
+        "sandbox" | "animation" | "animation_sandbox" | "flat" => {
+            Some(StudioShowcaseKind::AnimationSandbox)
+        }
+        "narrative" | "story" | "narrative_adventure" => {
+            Some(StudioShowcaseKind::NarrativeAdventure)
+        }
+        "sidescroller" | "mario" | "platformer" | "2d" | "emerald_kingdom" | "sidescroller_2d" => {
+            Some(StudioShowcaseKind::SideScroller2D)
+        }
+        "surfer" | "subway" | "minecraft_surfer" | "runner" => {
+            Some(StudioShowcaseKind::MinecraftSurfer)
+        }
+        "doom" | "doomcraft" | "fps" | "doomcraft_fps" | "e1m1" => {
+            Some(StudioShowcaseKind::DoomcraftFps)
+        }
+        "fishing" | "river" | "stardew" | "riverfront" | "riverfront_fishing" => {
+            Some(StudioShowcaseKind::RiverfrontFishing)
+        }
+        "rpg" | "emerald" | "emerald_vale" | "emerald_vale_rpg" => {
+            Some(StudioShowcaseKind::EmeraldValeRpg)
+        }
+        "dungeons" | "minecraft_dungeons" | "arpg" | "diablo" | "creeper_woods" => {
+            Some(StudioShowcaseKind::MinecraftDungeons)
+        }
+        "cave_fall" | "sign_in_the_dark" | "cave" | "short" | "cave_fall_short" => {
+            Some(StudioShowcaseKind::CaveFallShort)
+        }
+        _ => None,
+    }
+}
+
+fn normalize_mc_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.contains(':') {
+        trimmed.to_owned()
+    } else {
+        format!("minecraft:{trimmed}")
+    }
+}
+
+fn parse_bone_id(raw: &str) -> Result<BoneId, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "root" => Ok(BoneId::Root),
+        "torso" | "body" => Ok(BoneId::Body),
+        "head" => Ok(BoneId::Head),
+        "left_arm" | "leftarm" => Ok(BoneId::LeftArm),
+        "right_arm" | "rightarm" => Ok(BoneId::RightArm),
+        "left_leg" | "leftleg" => Ok(BoneId::LeftLeg),
+        "right_leg" | "rightleg" => Ok(BoneId::RightLeg),
+        other => Err(format!(
+            "Unknown bone `{other}` (expected root|torso|head|left_arm|right_arm|left_leg|right_leg)"
+        )),
+    }
+}
+
+fn json_vec3(params: &serde_json::Value, key: &str) -> Result<Vec3, String> {
+    let arr = params
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .filter(|a| a.len() == 3)
+        .ok_or_else(|| format!("Missing or invalid 3-element array `{key}`"))?;
+    let x = arr[0]
+        .as_f64()
+        .ok_or_else(|| format!("`{key}[0]` must be a number"))? as f32;
+    let y = arr[1]
+        .as_f64()
+        .ok_or_else(|| format!("`{key}[1]` must be a number"))? as f32;
+    let z = arr[2]
+        .as_f64()
+        .ok_or_else(|| format!("`{key}[2]` must be a number"))? as f32;
+    Ok(Vec3::new(x, y, z))
+}
+
+fn json_ivec3(params: &serde_json::Value, key: &str) -> Result<IVec3, String> {
+    let arr = params
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .filter(|a| a.len() == 3)
+        .ok_or_else(|| format!("Missing or invalid 3-element integer array `{key}`"))?;
+    let x = arr[0]
+        .as_i64()
+        .and_then(|v| i32::try_from(v).ok())
+        .ok_or_else(|| format!("`{key}[0]` must be an integer"))?;
+    let y = arr[1]
+        .as_i64()
+        .and_then(|v| i32::try_from(v).ok())
+        .ok_or_else(|| format!("`{key}[1]` must be an integer"))?;
+    let z = arr[2]
+        .as_i64()
+        .and_then(|v| i32::try_from(v).ok())
+        .ok_or_else(|| format!("`{key}[2]` must be an integer"))?;
+    Ok(IVec3::new(x, y, z))
+}
+
+fn json_opt_f32(params: &serde_json::Value, key: &str) -> Option<f32> {
+    params
+        .get(key)
+        .and_then(serde_json::Value::as_f64)
+        .map(|v| v as f32)
+}
+
+fn json_req_f64(params: &serde_json::Value, key: &str) -> Result<f64, String> {
+    params
+        .get(key)
+        .and_then(serde_json::Value::as_f64)
+        .ok_or_else(|| format!("Missing numeric `{key}`"))
+}
+
+/// Computes tight `[min, max]` AABB bounds from a CPU-extracted entity/actor/model vertex buffer.
+fn compute_preview_mesh_bounds(
+    verts: &[horizon_client_render::mesher::Vertex],
+) -> ([f32; 3], [f32; 3]) {
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for v in verts {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(v.pos[axis]);
+            max[axis] = max[axis].max(v.pos[axis]);
+        }
+    }
+    if !min[0].is_finite() {
+        ([-0.5, 0.0, -0.5], [0.5, 1.5, 0.5])
+    } else {
+        (min, max)
+    }
+}
+
+/// Maps a canonical `prop:<slug>` Entity Library suffix to its [`BuiltinPropKind`].
+fn builtin_prop_from_slug(slug: &str) -> Option<BuiltinPropKind> {
+    match slug.trim().to_ascii_lowercase().as_str() {
+        "golden_relic" => Some(BuiltinPropKind::GoldenRelic),
+        "wooden_crate" => Some(BuiltinPropKind::WoodenCrate),
+        "pedestal" => Some(BuiltinPropKind::Pedestal),
+        "scifi_crate" => Some(BuiltinPropKind::SciFiCrate),
+        "ammo_box" => Some(BuiltinPropKind::AmmoBox),
+        "medkit" => Some(BuiltinPropKind::Medkit),
+        "hazard_barrier" => Some(BuiltinPropKind::HazardBarrier),
+        "subway_sign" => Some(BuiltinPropKind::SubwaySign),
+        _ => None,
+    }
+}
+
+/// Appends a crisp 12-edge 3D wireframe box built from thin entity cuboids so selected blocks,
+/// entities, and voxel sculpt highlights stay 100% visible under both Vanilla and Iris/Complementary
+/// shader packs (where `gbuffers_line` is skipped).
+fn push_solid_block_outline_frame(
+    out: &mut Vec<horizon_client_render::mesher::Vertex>,
+    center: Vec3,
+    size: Vec3,
+    thickness: f32,
+    rgba: u32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) {
+    let half = size * 0.5;
+    let uvs = [white_uv; 6];
+    let full_bright = 0x00F0_00F0u32;
+
+    // 4 edges parallel to X
+    for sy in [-half.y, half.y] {
+        for sz in [-half.z, half.z] {
+            push_entity_box_uv(
+                out,
+                Mat4::from_translation(center + Vec3::new(0.0, sy, sz)),
+                Vec3::new(size.x + thickness, thickness, thickness),
+                cam_pos,
+                uvs,
+                rgba,
+                full_bright,
+            );
+        }
+    }
+    // 4 edges parallel to Y
+    for sx in [-half.x, half.x] {
+        for sz in [-half.z, half.z] {
+            push_entity_box_uv(
+                out,
+                Mat4::from_translation(center + Vec3::new(sx, 0.0, sz)),
+                Vec3::new(thickness, size.y + thickness, thickness),
+                cam_pos,
+                uvs,
+                rgba,
+                full_bright,
+            );
+        }
+    }
+    // 4 edges parallel to Z
+    for sx in [-half.x, half.x] {
+        for sy in [-half.y, half.y] {
+            push_entity_box_uv(
+                out,
+                Mat4::from_translation(center + Vec3::new(sx, sy, 0.0)),
+                Vec3::new(thickness, thickness, size.z + thickness),
+                cam_pos,
+                uvs,
+                rgba,
+                full_bright,
+            );
+        }
+    }
 }

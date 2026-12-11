@@ -7,16 +7,16 @@
 //! - `Ctrl+C`/`Ctrl+V`, `Delete`, and WAV waveform lanes.
 
 use super::theme;
-use super::{Selection, StudioState};
-use crate::audio_waveform::{AudioWaveform, generate_demo_wav};
+use super::{AudioBrowserTab, AudioPickerTarget, Selection, StudioCommand, StudioState};
+use crate::audio_waveform::{AudioDecodeState, AudioWaveform, generate_demo_wav};
 use egui::{Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, Vec2};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use studio_timeline::{
-    AudioTrackClip, BoneId, CameraPose, Channel, Interpolation, Keyframe, Sequence, SequencerDoc,
-    SequencerEventKind, Vec3Track,
+    AudioBus, AudioSource, AudioTrackClip, BoneId, CameraPose, Channel, Interpolation, Keyframe,
+    Sequence, SequencerDoc, SequencerEventKind, Vec3Track,
 };
 
 pub use studio_timeline::EnvChannelId;
@@ -117,6 +117,14 @@ pub struct KeyClipboard {
     pub entries: Vec<CopiedKeyEntry>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AudioDragMode {
+    #[default]
+    Move,
+    TrimLeft,
+    TrimRight,
+}
+
 /// Interactive state for the Master Sequencer Dope Sheet panel.
 #[derive(Clone, Debug, Default)]
 pub struct DopeSheetState {
@@ -125,6 +133,7 @@ pub struct DopeSheetState {
     pub selected_keys: BTreeSet<DopeKeyRef>,
     pub selected_cut_ids: BTreeSet<u32>,
     pub selected_event_ids: BTreeSet<u32>,
+    pub selected_audio_clip_ids: BTreeSet<u64>,
     pub active_env_channel: Option<EnvChannelId>,
     pub clipboard: KeyClipboard,
     pub show_all_bones: bool,
@@ -134,6 +143,13 @@ pub struct DopeSheetState {
     pub drag_retime_delta_frames: i32,
     pub drag_seq_start_x: Option<f32>,
     pub drag_seq_delta_frames: i32,
+    pub drag_audio_clip_id: Option<u64>,
+    pub drag_audio_mode: AudioDragMode,
+    pub drag_audio_start_x: f32,
+    pub drag_audio_orig_start_time: f64,
+    pub drag_audio_orig_trim_in: f64,
+    pub drag_audio_orig_trim_out: f64,
+    pub context_audio_clip_id: Option<u64>,
     pub renaming_marker_id: Option<u64>,
     pub rename_marker_buf: String,
     pub next_marker_id: u64,
@@ -757,11 +773,8 @@ enum DopeRow {
         bone: BoneId,
         frames: Vec<u32>,
     },
-    AudioClipRow {
-        index: usize,
-        name: String,
-        path: String,
-        start_time: f64,
+    AudioTrackLane {
+        track_id: u64,
     },
 }
 
@@ -798,6 +811,7 @@ fn cut_color(camera_id: u32) -> Color32 {
 }
 
 pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
+    state.sequence.ensure_audio_tracks_and_ids();
     let total_frames = state.sequence.total_frames().max(1);
     if state.play_range.1 == 0 || state.play_range.1 > total_frames {
         state.play_range.1 = total_frames;
@@ -847,6 +861,20 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                     delete_selected_keys(&mut state.sequence, &state.dope_sheet.selected_keys);
                 state.dope_sheet.selected_keys.clear();
                 seq_doc = SequencerDoc::from_sequence(&state.sequence);
+            }
+            if !state.dope_sheet.selected_audio_clip_ids.is_empty() {
+                let before = state.sequence.audio_clips.len();
+                let sel_ids = state.dope_sheet.selected_audio_clip_ids.clone();
+                state.begin_doc_edit("Delete Audio Clips");
+                state.sequence.audio_clips.retain(|c| !sel_ids.contains(&c.id));
+                if let Selection::AudioClip(id) = state.selection
+                    && sel_ids.contains(&id)
+                {
+                    state.set_single_selection(Selection::WorldStage);
+                }
+                state.dope_sheet.selected_audio_clip_ids.clear();
+                state.commit_doc_edit();
+                removed += before.saturating_sub(state.sequence.audio_clips.len());
             }
             if !state.dope_sheet.selected_event_ids.is_empty() {
                 let before = seq_doc.events.len();
@@ -1012,7 +1040,7 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                     ui.checkbox(&mut state.dope_sheet.show_all_bones, "Show All Bones");
                     ui.separator();
                     ui.label(
-                        egui::RichText::new("WAV Audio Sync")
+                        egui::RichText::new("Audio Clips (WAV / OGG / MP3 / FLAC)")
                             .strong()
                             .size(11.0)
                             .color(theme::TEXT_SECONDARY),
@@ -1020,44 +1048,43 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                     ui.add(
                         egui::TextEdit::singleline(&mut state.audio_path_input)
                             .desired_width(220.0)
-                            .hint_text(".local/demo_beat.wav"),
+                            .hint_text("path/to/audio.wav (.ogg / .mp3 / .flac)"),
                     );
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        if theme::styled_button(ui, "Load WAV", theme::ButtonRole::Primary)
+                        if theme::styled_button(ui, "Add Clip", theme::ButtonRole::Primary)
                             .on_hover_text(
-                                "Load WAV audio waveform for timeline sync & MP4 export",
+                                "Append audio file at current playhead without clearing existing tracks",
                             )
                             .clicked()
                         {
                             let p = PathBuf::from(state.audio_path_input.trim());
-                            match AudioWaveform::load_wav(&p, 256) {
-                                Ok(wf) => {
-                                    let name = p
-                                        .file_name()
-                                        .map(|s| s.to_string_lossy().into_owned())
-                                        .unwrap_or_else(|| "audio.wav".to_string());
-                                    let key = p.display().to_string();
-                                    state.cached_waveforms.insert(key.clone(), wf);
-                                    state.sequence.audio_clips.clear();
-                                    state.sequence.audio_clips.push(AudioTrackClip {
-                                        name: name.clone(),
-                                        path: key,
-                                        start_time: 0.0,
-                                        volume: 1.0,
-                                    });
-                                    state.status_message = format!("Loaded WAV: {name}");
-                                }
-                                Err(e) => state.status_message = format!("WAV error: {e}"),
+                            let name = p
+                                .file_name()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "Audio Clip".to_string());
+                            let key = p.display().to_string();
+                            let track_id = state.sequence.audio_tracks.first().map_or(1, |t| t.id);
+                            let start_t = state.sequence.current_time.max(0.0);
+                            if let Ok(wf) = AudioWaveform::load_wav(&p, 256) {
+                                state.cached_waveforms.insert(key.clone(), wf);
                             }
+                            state.begin_doc_edit("Add Audio Clip");
+                            let clip = AudioTrackClip::new_custom(0, track_id, name.clone(), key, start_t);
+                            let new_id = state.sequence.add_audio_clip(clip);
+                            state.set_single_selection(Selection::AudioClip(new_id));
+                            state.dope_sheet.selected_audio_clip_ids.clear();
+                            state.dope_sheet.selected_audio_clip_ids.insert(new_id);
+                            state.commit_doc_edit();
+                            state.status_message = format!("Added audio clip '{name}' @ {start_t:.2}s");
                             ui.close();
                         }
                         if theme::styled_button(ui, "Demo Beat", theme::ButtonRole::Secondary)
-                            .on_hover_text("Generate a 120 BPM demo WAV (.local/demo_beat.wav)")
+                            .on_hover_text("Generate a 120 BPM demo WAV (.local/demo_beat.wav) on Music track")
                             .clicked()
                         {
                             let p = PathBuf::from(".local/demo_beat.wav");
-                            let dur_s = state.sequence.duration as f32;
+                            let dur_s = state.sequence.duration.clamp(2.0, 15.0) as f32;
                             match generate_demo_wav(&p, dur_s)
                                 .and_then(|()| AudioWaveform::load_wav(&p, 256))
                             {
@@ -1065,21 +1092,40 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                                     let key = p.display().to_string();
                                     state.audio_path_input = key.clone();
                                     state.cached_waveforms.insert(key.clone(), wf);
-                                    state.sequence.audio_clips.clear();
-                                    state.sequence.audio_clips.push(AudioTrackClip {
-                                        name: "demo_beat.wav".to_string(),
-                                        path: key,
-                                        start_time: 0.0,
-                                        volume: 1.0,
-                                    });
+                                    let music_track = state
+                                        .sequence
+                                        .audio_tracks
+                                        .iter()
+                                        .find(|t| t.bus == AudioBus::Music)
+                                        .or_else(|| state.sequence.audio_tracks.first())
+                                        .map_or(1, |t| t.id);
+                                    state.begin_doc_edit("Add Demo Beat WAV");
+                                    let clip = AudioTrackClip::new_custom(
+                                        0,
+                                        music_track,
+                                        "demo_beat.wav",
+                                        key,
+                                        state.sequence.current_time.max(0.0),
+                                    );
+                                    let new_id = state.sequence.add_audio_clip(clip);
+                                    state.set_single_selection(Selection::AudioClip(new_id));
+                                    state.commit_doc_edit();
                                     state.status_message =
-                                        "Demo Beat WAV generated and synced".to_string();
+                                        "Demo Beat WAV generated and added to Music track".to_string();
                                 }
                                 Err(e) => state.status_message = format!("WAV error: {e}"),
                             }
                             ui.close();
                         }
                     });
+                    ui.add_space(4.0);
+                    if ui
+                        .button("Open Audio & MC Sound Browser")
+                        .clicked()
+                    {
+                        state.open_audio_browser_for(AudioBrowserTab::MinecraftSounds, None);
+                        ui.close();
+                    }
                 },
             );
         });
@@ -1129,10 +1175,52 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
         {
             state.add_marker_at_playhead();
         }
+        ui.separator();
+        if ui
+            .small_button("+ Audio File")
+            .on_hover_text("Import a custom .wav / .ogg / .mp3 / .flac clip at the playhead")
+            .clicked()
+        {
+            let track_id = state.sequence.audio_tracks.first().map(|t| t.id);
+            state
+                .pending_commands
+                .push(StudioCommand::BrowseAudioFileForClip {
+                    clip_id: None,
+                    track_id,
+                    start_time: state.sequence.current_time.max(0.0),
+                });
+        }
+        if ui
+            .small_button("+ MC Sound")
+            .on_hover_text("Browse & insert legal sounds from your local Minecraft installation")
+            .clicked()
+        {
+            let track_id = state.sequence.audio_tracks.first().map_or(1, |t| t.id);
+            state.open_audio_browser_for(
+                AudioBrowserTab::MinecraftSounds,
+                Some(AudioPickerTarget::InsertOnTrack {
+                    track_id,
+                    start_time: state.sequence.current_time.max(0.0),
+                }),
+            );
+        }
+        if ui
+            .small_button("+ Track")
+            .on_hover_text("Add a new audio track lane")
+            .clicked()
+        {
+            state.begin_doc_edit("Add Audio Track");
+            let n = state.sequence.audio_tracks.len() + 1;
+            let new_tid = state.sequence.add_audio_track(format!("Audio {n}"), AudioBus::Sfx);
+            state.set_single_selection(Selection::AudioTrack(new_tid));
+            state.commit_doc_edit();
+            state.status_message = format!("Added audio track 'Audio {n}'");
+        }
 
         let sel_total = state.dope_sheet.selected_keys.len()
             + state.dope_sheet.selected_event_ids.len()
-            + state.dope_sheet.selected_cut_ids.len();
+            + state.dope_sheet.selected_cut_ids.len()
+            + state.dope_sheet.selected_audio_clip_ids.len();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
                 egui::RichText::new(format!(
@@ -1365,15 +1453,6 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
 
     ui.separator();
 
-    // Lazy-load waveform cache
-    for clip in &state.sequence.audio_clips {
-        if !state.cached_waveforms.contains_key(&clip.path)
-            && let Ok(wf) = AudioWaveform::load_wav(std::path::Path::new(&clip.path), 256)
-        {
-            state.cached_waveforms.insert(clip.path.clone(), wf);
-        }
-    }
-
     // Build visible rows grouped by collapsible sections
     let fps = state.sequence.fps.max(1.0);
     let mut rows: Vec<DopeRow> = Vec::new();
@@ -1395,7 +1474,27 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
         rows.push(DopeRow::CameraCuts);
     }
 
-    // 2. Events & Subtitles group
+    // 2. Audio Multi-Track Group (placed immediately below Cameras & Cuts so waveforms are visible without scrolling)
+    let audio_collapsed = state
+        .dope_sheet
+        .collapsed_groups
+        .contains(&DopeGroup::Audio);
+    rows.push(DopeRow::GroupHeader {
+        group: DopeGroup::Audio,
+        collapsed: audio_collapsed,
+        badge: format!(
+            "{} tracks · {} clips",
+            state.sequence.audio_tracks.len(),
+            state.sequence.audio_clips.len()
+        ),
+    });
+    if !audio_collapsed {
+        for track in &state.sequence.audio_tracks {
+            rows.push(DopeRow::AudioTrackLane { track_id: track.id });
+        }
+    }
+
+    // 3. Events & Subtitles group
     let evt_collapsed = state
         .dope_sheet
         .collapsed_groups
@@ -1514,27 +1613,6 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                     }
                 }
             }
-        }
-    }
-
-    // 5. Audio group
-    let audio_collapsed = state
-        .dope_sheet
-        .collapsed_groups
-        .contains(&DopeGroup::Audio);
-    rows.push(DopeRow::GroupHeader {
-        group: DopeGroup::Audio,
-        collapsed: audio_collapsed,
-        badge: format!("{} clips", state.sequence.audio_clips.len()),
-    });
-    if !audio_collapsed {
-        for (idx, clip) in state.sequence.audio_clips.iter().enumerate() {
-            rows.push(DopeRow::AudioClipRow {
-                index: idx,
-                name: clip.name.clone(),
-                path: clip.path.clone(),
-                start_time: clip.start_time,
-            });
         }
     }
 
@@ -1745,7 +1823,7 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
     // 2. Scrollable Dope Sheet Rows
     let row_height_of = |row: &DopeRow| -> f32 {
         match row {
-            DopeRow::AudioClipRow { .. } => 30.0,
+            DopeRow::AudioTrackLane { .. } => 34.0,
             _ => row_h,
         }
     };
@@ -1765,6 +1843,11 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
             let mut key_hits: Vec<(DopeKeyRef, Pos2, Color32)> = Vec::new();
             let mut cut_hits: Vec<(u32, Rect)> = Vec::new();
             let mut event_hits: Vec<(u32, Pos2)> = Vec::new();
+            let mut audio_clip_hits: Vec<(u64, Rect, Rect, Rect)> = Vec::new(); // (clip_id, body, left_edge, right_edge)
+            let mut audio_lane_rects: Vec<(u64, Rect)> = Vec::new();
+            let mut audio_mute_toggle: Option<u64> = None;
+            let mut audio_solo_toggle: Option<u64> = None;
+            let mut audio_select_track: Option<u64> = None;
             let mut events_lane_rect: Option<Rect> = None;
             let mut toggle_actor: Option<usize> = None;
             let mut toggle_group: Option<DopeGroup> = None;
@@ -2273,37 +2356,252 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                             ));
                         }
                     }
-                    DopeRow::AudioClipRow {
-                        index,
-                        name,
-                        path,
-                        start_time,
-                    } => {
-                        painter.rect_filled(row_rect, 2.0, Color32::from_rgb(18, 34, 40));
-                        painter.text(
-                            Pos2::new(rect.left() + 14.0, cy),
-                            Align2::LEFT_CENTER,
-                            format!("Audio #{}: {name}", index + 1),
-                            FontId::proportional(10.5),
-                            theme::CYAN,
+                    DopeRow::AudioTrackLane { track_id } => {
+                        audio_lane_rects.push((*track_id, track_rect));
+                        let Some(track) = state.sequence.audio_track_by_id(*track_id).cloned() else {
+                            continue;
+                        };
+                        let audible = state.sequence.is_audio_track_audible(*track_id);
+                        let [br, bg_c, bb] = track.bus.accent_rgb();
+                        let bus_col = Color32::from_rgb(br, bg_c, bb);
+                        let is_track_sel = state.selection == Selection::AudioTrack(*track_id);
+
+                        // Subtle lane background + left bus accent bar
+                        painter.rect_filled(
+                            row_rect,
+                            2.0,
+                            if is_track_sel {
+                                Color32::from_rgb(30, 42, 56)
+                            } else {
+                                Color32::from_rgb(20, 26, 32)
+                            },
                         );
-                        if let Some(wf) = state.cached_waveforms.get(path) {
-                            let clip_x0 = row_time_to_x(*start_time);
-                            let clip_w =
-                                ((wf.duration_secs as f32 / dur as f32) * track_w).min(track_w);
-                            let half_h = (row_rect.height() * 0.42).max(4.0);
-                            let n = wf.peaks.len().max(1);
-                            for (i, &peak) in wf.peaks.iter().enumerate() {
-                                let x = clip_x0 + (i as f32 / n as f32) * clip_w;
-                                if x > row_track_left + track_w {
-                                    break;
+                        painter.rect_filled(
+                            Rect::from_min_size(Pos2::new(rect.left() + 2.0, y0 + 2.0), Vec2::new(3.0, h - 5.0)),
+                            1.0,
+                            if audible { bus_col } else { theme::TEXT_MUTED },
+                        );
+
+                        // Track name + bus tag
+                        painter.text(
+                            Pos2::new(rect.left() + 10.0, cy),
+                            Align2::LEFT_CENTER,
+                            format!("{} [{}]", track.name, track.bus.short_tag()),
+                            FontId::proportional(10.5),
+                            if audible { theme::TEXT_PRIMARY } else { theme::TEXT_MUTED },
+                        );
+
+                        // Compact M (Mute) and S (Solo) pills in right side of label column
+                        let s_rect = Rect::from_min_size(
+                            Pos2::new(row_track_left - 22.0, cy - 8.5),
+                            Vec2::new(17.0, 17.0),
+                        );
+                        let m_rect = Rect::from_min_size(
+                            Pos2::new(row_track_left - 42.0, cy - 8.5),
+                            Vec2::new(17.0, 17.0),
+                        );
+                        painter.rect_filled(
+                            m_rect,
+                            2.5,
+                            if track.muted {
+                                Color32::from_rgb(176, 62, 62)
+                            } else {
+                                Color32::from_rgb(38, 42, 48)
+                            },
+                        );
+                        painter.text(
+                            m_rect.center(),
+                            Align2::CENTER_CENTER,
+                            "M",
+                            FontId::monospace(9.5),
+                            if track.muted { Color32::WHITE } else { theme::TEXT_SECONDARY },
+                        );
+                        painter.rect_filled(
+                            s_rect,
+                            2.5,
+                            if track.solo {
+                                theme::ACCENT_BLUE
+                            } else {
+                                Color32::from_rgb(38, 42, 48)
+                            },
+                        );
+                        painter.text(
+                            s_rect.center(),
+                            Align2::CENTER_CENTER,
+                            "S",
+                            FontId::monospace(9.5),
+                            if track.solo { Color32::WHITE } else { theme::TEXT_SECONDARY },
+                        );
+
+                        if response.clicked_by(egui::PointerButton::Primary)
+                            && let Some(p) = response.interact_pointer_pos()
+                            && label_rect.contains(p)
+                        {
+                            if m_rect.contains(p) {
+                                audio_mute_toggle = Some(*track_id);
+                            } else if s_rect.contains(p) {
+                                audio_solo_toggle = Some(*track_id);
+                            } else {
+                                audio_select_track = Some(*track_id);
+                            }
+                        }
+
+                        // Draw all clips residing on this audio track
+                        let mut track_has_clip = false;
+                        for clip in state.sequence.audio_clips.iter().filter(|c| c.track_id == *track_id) {
+                            track_has_clip = true;
+                            let wf = state.waveform_for_clip(clip);
+                            let decoded_dur = wf.map(|w| w.duration_secs);
+                            let eff_dur = clip.effective_duration(decoded_dur);
+                            let x0 = row_time_to_x(clip.start_time)
+                                .clamp(row_track_left, row_track_left + track_w - 8.0);
+                            let x1 = row_time_to_x(clip.start_time + eff_dur)
+                                .clamp(x0 + 18.0, row_track_left + track_w);
+                            let bar = Rect::from_min_max(
+                                Pos2::new(x0, y0 + 2.0),
+                                Pos2::new(x1, y0 + h - 3.0),
+                            );
+                            let is_sel = state.selection == Selection::AudioClip(clip.id)
+                                || state.dope_sheet.selected_audio_clip_ids.contains(&clip.id);
+                            let src = clip.effective_source();
+                            let base_col = match &src {
+                                AudioSource::CustomFile { .. } => Color32::from_rgb(56, 168, 194),
+                                AudioSource::MinecraftEvent { .. } => Color32::from_rgb(76, 176, 114),
+                                AudioSource::StudioSfx { .. } => Color32::from_rgb(206, 152, 64),
+                            };
+                            let alpha_mul = if !audible || clip.muted { 0.32 } else { 0.85 };
+                            let fill = Color32::from_rgba_unmultiplied(
+                                base_col.r(),
+                                base_col.g(),
+                                base_col.b(),
+                                (62.0 * alpha_mul) as u8,
+                            );
+                            painter.rect_filled(bar, 3.0, fill);
+
+                            // Waveform peaks inside bar (scaled by volume + fade envelope!)
+                            if let Some(wf) = wf {
+                                let n = wf.peaks.len().max(1);
+                                let total_src = wf.duration_secs.max(0.001);
+                                let trim_start_frac = (clip.trim_in / total_src).clamp(0.0, 0.99);
+                                let trim_end_frac = ((total_src - clip.trim_out) / total_src)
+                                    .clamp(trim_start_frac + 0.01, 1.0);
+                                let span_frac = (trim_end_frac - trim_start_frac).max(0.01);
+                                let wave_h = (bar.height() * 0.42).max(4.0);
+                                let wave_cy = bar.center().y + 3.0;
+                                let cols = ((bar.width() / 2.2).ceil() as usize).clamp(4, 240);
+                                let wave_col = Color32::from_rgba_unmultiplied(
+                                    base_col.r(),
+                                    base_col.g(),
+                                    base_col.b(),
+                                    (210.0 * alpha_mul) as u8,
+                                );
+                                for ci in 0..cols {
+                                    let u = (ci as f32 + 0.5) / cols as f32;
+                                    let t_in_clip = f64::from(u) * eff_dur;
+                                    let mut fade_mul = 1.0f32;
+                                    if clip.fade_in_s > 0.001 && t_in_clip < f64::from(clip.fade_in_s) {
+                                        fade_mul *= (t_in_clip / f64::from(clip.fade_in_s)) as f32;
+                                    }
+                                    if clip.fade_out_s > 0.001
+                                        && t_in_clip > eff_dur - f64::from(clip.fade_out_s)
+                                    {
+                                        fade_mul *= ((eff_dur - t_in_clip).max(0.0)
+                                            / f64::from(clip.fade_out_s)) as f32;
+                                    }
+                                    let src_u = if clip.looping {
+                                        let loop_dur = (total_src * span_frac).max(0.05);
+                                        trim_start_frac + ((t_in_clip % loop_dur) / loop_dur) * span_frac
+                                    } else {
+                                        trim_start_frac + f64::from(u) * span_frac
+                                    };
+                                    let bin = ((src_u * n as f64) as usize).min(n - 1);
+                                    let peak = (wf.peaks[bin] * clip.volume.clamp(0.0, 1.5) * fade_mul)
+                                        .clamp(0.0, 1.0);
+                                    let x = bar.left() + u * bar.width();
+                                    let ph = (peak * wave_h).max(1.0);
+                                    painter.line_segment(
+                                        [Pos2::new(x, wave_cy - ph), Pos2::new(x, wave_cy + ph)],
+                                        Stroke::new(1.3, wave_col),
+                                    );
                                 }
-                                let ph = (peak * half_h).max(1.0);
+                            }
+
+                            // Fade-in & fade-out ramp diagonal lines
+                            if clip.fade_in_s > 0.01 {
+                                let fw = ((f64::from(clip.fade_in_s) / eff_dur.max(0.05)) as f32 * bar.width())
+                                    .min(bar.width() * 0.5);
                                 painter.line_segment(
-                                    [Pos2::new(x, cy - ph), Pos2::new(x, cy + ph)],
-                                    Stroke::new(1.3, theme::CYAN),
+                                    [Pos2::new(bar.left(), bar.bottom()), Pos2::new(bar.left() + fw, bar.top())],
+                                    Stroke::new(1.2, Color32::from_rgba_unmultiplied(255, 255, 255, 160)),
                                 );
                             }
+                            if clip.fade_out_s > 0.01 {
+                                let fw = ((f64::from(clip.fade_out_s) / eff_dur.max(0.05)) as f32 * bar.width())
+                                    .min(bar.width() * 0.5);
+                                painter.line_segment(
+                                    [Pos2::new(bar.right() - fw, bar.top()), Pos2::new(bar.right(), bar.bottom())],
+                                    Stroke::new(1.2, Color32::from_rgba_unmultiplied(255, 255, 255, 160)),
+                                );
+                            }
+
+                            // Outer border
+                            painter.rect_stroke(
+                                bar,
+                                3.0,
+                                Stroke::new(
+                                    if is_sel { 1.8 } else { 1.0 },
+                                    if is_sel { theme::ACCENT_BLUE } else { base_col },
+                                ),
+                                egui::StrokeKind::Inside,
+                            );
+
+                            // Clip header badge + title
+                            if bar.width() > 28.0 {
+                                let status_suffix = match state.audio_decode_states.get(&clip.cache_key()) {
+                                    Some(AudioDecodeState::Loading) => " ...",
+                                    Some(AudioDecodeState::Failed(_)) if clip.fallback_sfx.is_some() => " (synth)",
+                                    _ => "",
+                                };
+                                let label = format!(
+                                    "[{}] {}{}",
+                                    src.source_badge(),
+                                    clip.name,
+                                    status_suffix
+                                );
+                                painter.with_clip_rect(bar.shrink(2.0)).text(
+                                    Pos2::new(bar.left() + 4.0, bar.top() + 7.5),
+                                    Align2::LEFT_CENTER,
+                                    label,
+                                    FontId::proportional(9.5),
+                                    if !audible || clip.muted {
+                                        theme::TEXT_MUTED
+                                    } else {
+                                        Color32::WHITE
+                                    },
+                                );
+                            }
+
+                            // Trim edge hit zones (6px on left/right inside bar)
+                            let edge_w = 6.0f32.min(bar.width() * 0.25);
+                            let left_edge = Rect::from_min_max(
+                                bar.left_top(),
+                                Pos2::new(bar.left() + edge_w, bar.bottom()),
+                            );
+                            let right_edge = Rect::from_min_max(
+                                Pos2::new(bar.right() - edge_w, bar.top()),
+                                bar.right_bottom(),
+                            );
+                            audio_clip_hits.push((clip.id, bar, left_edge, right_edge));
+                        }
+
+                        if !track_has_clip && *track_id == state.sequence.audio_tracks.first().map_or(1, |t| t.id) {
+                            painter.text(
+                                Pos2::new(row_track_left + 10.0, cy),
+                                Align2::LEFT_CENTER,
+                                "Drop .wav / .ogg / .mp3 here, or click + Audio File / + MC Sound above",
+                                FontId::proportional(10.0),
+                                theme::TEXT_MUTED,
+                            );
                         }
                     }
                 }
@@ -2318,6 +2616,23 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                 && !state.dope_sheet.collapsed_actors.remove(&a)
             {
                 state.dope_sheet.collapsed_actors.insert(a);
+            }
+            if let Some(tid) = audio_mute_toggle {
+                state.begin_doc_edit("Toggle Audio Track Mute");
+                if let Some(t) = state.sequence.audio_track_by_id_mut(tid) {
+                    t.muted = !t.muted;
+                }
+                state.commit_doc_edit();
+            }
+            if let Some(tid) = audio_solo_toggle {
+                state.begin_doc_edit("Toggle Audio Track Solo");
+                if let Some(t) = state.sequence.audio_track_by_id_mut(tid) {
+                    t.solo = !t.solo;
+                }
+                state.commit_doc_edit();
+            }
+            if let Some(tid) = audio_select_track {
+                state.set_single_selection(Selection::AudioTrack(tid));
             }
 
             // Label / track divider
@@ -2390,9 +2705,106 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                     .find(|(_, r)| r.contains(p))
                     .map(|(id, _)| *id)
             };
+            let find_hit_audio_clip = |p: Pos2| -> Option<(u64, AudioDragMode)> {
+                audio_clip_hits.iter().rev().find_map(|&(id, bar, le, re)| {
+                    if !bar.contains(p) {
+                        return None;
+                    }
+                    let mode = if le.contains(p) {
+                        AudioDragMode::TrimLeft
+                    } else if re.contains(p) {
+                        AudioDragMode::TrimRight
+                    } else {
+                        AudioDragMode::Move
+                    };
+                    Some((id, mode))
+                })
+            };
 
-            // Context menu on the Events lane / track area
+            if response.clicked_by(egui::PointerButton::Secondary)
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                state.dope_sheet.context_audio_clip_id = find_hit_audio_clip(pos).map(|(id, _)| id);
+            }
+
+            // Context menu on Audio Clips or Events lane
             response.context_menu(|ui| {
+                if let Some(clip_id) = state.dope_sheet.context_audio_clip_id
+                    && let Some(clip_snap) = state.sequence.audio_clip_by_id(clip_id).cloned()
+                {
+                    ui.label(
+                        egui::RichText::new(format!("Audio Clip: {}", clip_snap.name))
+                            .strong()
+                            .size(11.0),
+                    );
+                    if ui.button("▶ Play Preview").clicked() {
+                        state.pending_commands.push(StudioCommand::PreviewAudioSource {
+                            source: clip_snap.effective_source(),
+                            volume: clip_snap.volume,
+                            pitch: clip_snap.pitch,
+                        });
+                        ui.close();
+                    }
+                    if ui.button("Replace with Audio File...").clicked() {
+                        state
+                            .pending_commands
+                            .push(StudioCommand::BrowseAudioFileForClip {
+                                clip_id: Some(clip_id),
+                                track_id: Some(clip_snap.track_id),
+                                start_time: clip_snap.start_time,
+                            });
+                        ui.close();
+                    }
+                    if ui.button("Replace with Legal MC Sound...").clicked() {
+                        state.open_audio_browser_for(
+                            AudioBrowserTab::MinecraftSounds,
+                            Some(AudioPickerTarget::ReplaceClip(clip_id)),
+                        );
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Split at Playhead").clicked() {
+                        let dec_dur = state
+                            .waveform_for_clip(&clip_snap)
+                            .map(|w| w.duration_secs);
+                        state.begin_doc_edit("Split Audio Clip");
+                        let t = state.sequence.current_time;
+                        if let Some(new_id) =
+                            state.sequence.split_audio_clip_at(clip_id, t, dec_dur)
+                        {
+                            state.set_single_selection(Selection::AudioClip(new_id));
+                        }
+                        state.commit_doc_edit();
+                        ui.close();
+                    }
+                    if ui.button("Duplicate Clip").clicked() {
+                        state.set_single_selection(Selection::AudioClip(clip_id));
+                        state.duplicate_selected();
+                        ui.close();
+                    }
+                    if ui
+                        .button(if clip_snap.muted { "Unmute Clip" } else { "Mute Clip" })
+                        .clicked()
+                    {
+                        state.begin_doc_edit("Toggle Clip Mute");
+                        if let Some(c) = state.sequence.audio_clip_by_id_mut(clip_id) {
+                            c.muted = !c.muted;
+                        }
+                        state.commit_doc_edit();
+                        ui.close();
+                    }
+                    if ui.button("Delete Clip").clicked() {
+                        state.begin_doc_edit("Delete Audio Clip");
+                        state.sequence.audio_clips.retain(|c| c.id != clip_id);
+                        state.dope_sheet.selected_audio_clip_ids.remove(&clip_id);
+                        if state.selection == Selection::AudioClip(clip_id) {
+                            state.set_single_selection(Selection::WorldStage);
+                        }
+                        state.commit_doc_edit();
+                        ui.close();
+                    }
+                    return;
+                }
                 let target_t = state.sequence.current_time;
                 ui.label(format!("Insert Event @ {:.2}s", target_t));
                 if ui.button("Fire Logic Event").clicked() {
@@ -2494,11 +2906,23 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                     } else if !state.dope_sheet.selected_cut_ids.remove(&cut_id) {
                         state.dope_sheet.selected_cut_ids.insert(cut_id);
                     }
+                } else if let Some((clip_id, _)) = find_hit_audio_clip(pos) {
+                    if !shift {
+                        state.dope_sheet.selected_keys.clear();
+                        state.dope_sheet.selected_event_ids.clear();
+                        state.dope_sheet.selected_cut_ids.clear();
+                        state.dope_sheet.selected_audio_clip_ids.clear();
+                        state.dope_sheet.selected_audio_clip_ids.insert(clip_id);
+                    } else if !state.dope_sheet.selected_audio_clip_ids.remove(&clip_id) {
+                        state.dope_sheet.selected_audio_clip_ids.insert(clip_id);
+                    }
+                    state.set_single_selection(Selection::AudioClip(clip_id));
                 } else {
                     if !shift {
                         state.dope_sheet.selected_keys.clear();
                         state.dope_sheet.selected_cut_ids.clear();
                         state.dope_sheet.selected_event_ids.clear();
+                        state.dope_sheet.selected_audio_clip_ids.clear();
                     }
                     let target_f = x_to_frame(pos.x);
                     state.sequence.current_time =
@@ -2507,7 +2931,7 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                 }
             }
 
-            // Primary drag start: retime keys, retime cuts/events, or box select
+            // Primary drag start: retime keys, retime cuts/events, drag/trim audio clips, or box select
             if response.drag_started_by(egui::PointerButton::Primary)
                 && let Some(pos) = response.interact_pointer_pos()
                 && pos.x >= row_track_left
@@ -2546,12 +2970,36 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                     state.dope_sheet.drag_seq_start_x = Some(pos.x);
                     state.dope_sheet.drag_seq_delta_frames = 0;
                     state.dope_sheet.drag_retime_start_x = None;
+                    state.dope_sheet.drag_audio_clip_id = None;
                     state.dope_sheet.box_select_start = None;
+                } else if let Some((clip_id, mode)) = find_hit_audio_clip(pos) {
+                    if let Some(clip) = state.sequence.audio_clip_by_id(clip_id).cloned() {
+                        let locked = state
+                            .sequence
+                            .audio_track_by_id(clip.track_id)
+                            .is_some_and(|t| t.locked);
+                        if !locked {
+                            state.begin_doc_edit("Edit Timeline Audio Clip");
+                            state.dope_sheet.selected_audio_clip_ids.clear();
+                            state.dope_sheet.selected_audio_clip_ids.insert(clip_id);
+                            state.set_single_selection(Selection::AudioClip(clip_id));
+                            state.dope_sheet.drag_audio_clip_id = Some(clip_id);
+                            state.dope_sheet.drag_audio_mode = mode;
+                            state.dope_sheet.drag_audio_start_x = pos.x;
+                            state.dope_sheet.drag_audio_orig_start_time = clip.start_time;
+                            state.dope_sheet.drag_audio_orig_trim_in = clip.trim_in;
+                            state.dope_sheet.drag_audio_orig_trim_out = clip.trim_out;
+                            state.dope_sheet.drag_retime_start_x = None;
+                            state.dope_sheet.drag_seq_start_x = None;
+                            state.dope_sheet.box_select_start = None;
+                        }
+                    }
                 } else {
                     state.dope_sheet.box_select_start = Some(pos);
                     state.dope_sheet.box_select_current = Some(pos);
                     state.dope_sheet.drag_retime_start_x = None;
                     state.dope_sheet.drag_seq_start_x = None;
+                    state.dope_sheet.drag_audio_clip_id = None;
                 }
             }
 
@@ -2564,12 +3012,61 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                 } else if let Some(start_x) = state.dope_sheet.drag_seq_start_x {
                     state.dope_sheet.drag_seq_delta_frames =
                         ((pos.x - start_x) / px_per_frame.max(0.1)).round() as i32;
+                } else if let Some(clip_id) = state.dope_sheet.drag_audio_clip_id {
+                    let dt = f64::from(pos.x - state.dope_sheet.drag_audio_start_x)
+                        / f64::from(track_w.max(1.0))
+                        * dur;
+                    let dec_dur = state
+                        .sequence
+                        .audio_clip_by_id(clip_id)
+                        .and_then(|c| state.waveform_for_clip(c).map(|w| w.duration_secs));
+                    let hovered_track = audio_lane_rects
+                        .iter()
+                        .find(|(_, r)| pos.y >= r.top() && pos.y <= r.bottom())
+                        .map(|(tid, _)| *tid);
+                    if let Some(clip) = state.sequence.audio_clip_by_id_mut(clip_id) {
+                        let pitch = f64::from(clip.pitch.clamp(0.25, 4.0));
+                        let total_src = dec_dur.or(clip.duration).unwrap_or(2.0).max(0.1);
+                        match state.dope_sheet.drag_audio_mode {
+                            AudioDragMode::Move => {
+                                clip.start_time = (state.dope_sheet.drag_audio_orig_start_time + dt)
+                                    .clamp(0.0, dur);
+                                if let Some(tid) = hovered_track {
+                                    clip.track_id = tid;
+                                }
+                            }
+                            AudioDragMode::TrimLeft => {
+                                let max_trim = (total_src - clip.trim_out - 0.08).max(0.0);
+                                let next_trim = (state.dope_sheet.drag_audio_orig_trim_in + dt * pitch)
+                                    .clamp(0.0, max_trim);
+                                let actual_dt = (next_trim - state.dope_sheet.drag_audio_orig_trim_in) / pitch;
+                                clip.trim_in = next_trim;
+                                clip.start_time = (state.dope_sheet.drag_audio_orig_start_time + actual_dt)
+                                    .clamp(0.0, dur);
+                            }
+                            AudioDragMode::TrimRight => {
+                                if clip.looping {
+                                    let base = clip.duration.unwrap_or(total_src);
+                                    let _ = base;
+                                    let next_len = (clip.effective_duration(dec_dur) + dt).clamp(0.1, dur);
+                                    clip.duration = Some(next_len);
+                                } else {
+                                    let max_trim = (total_src - clip.trim_in - 0.08).max(0.0);
+                                    clip.trim_out = (state.dope_sheet.drag_audio_orig_trim_out - dt * pitch)
+                                        .clamp(0.0, max_trim);
+                                }
+                            }
+                        }
+                    }
                 } else if state.dope_sheet.box_select_start.is_some() {
                     state.dope_sheet.box_select_current = Some(pos);
                 }
             }
 
             if response.drag_stopped() {
+                if state.dope_sheet.drag_audio_clip_id.take().is_some() {
+                    state.commit_doc_edit();
+                }
                 if state.dope_sheet.drag_retime_start_x.take().is_some() {
                     let delta = state.dope_sheet.drag_retime_delta_frames;
                     state.dope_sheet.drag_retime_delta_frames = 0;
@@ -2747,6 +3244,24 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                     let tip = format!(
                         "Camera Cut: {cname}\nRange: {:.2}s .. {:.2}s (blend {:.2}s)",
                         cut.start, cut.end, cut.blend_s
+                    );
+                    let _ = response.on_hover_text_at_pointer(tip);
+                } else if let Some((clip_id, _)) = find_hit_audio_clip(hp)
+                    && let Some(clip) = state.sequence.audio_clip_by_id(clip_id)
+                {
+                    let src = clip.effective_source();
+                    let dur_s = clip.effective_duration(
+                        state.waveform_for_clip(clip).map(|w| w.duration_secs),
+                    );
+                    let tip = format!(
+                        "[{}] {}\nSource: {}\nStart: {:.2}s | Dur: {:.2}s | Vol: {:.0}% | Pitch: {:.2}x\nDrag body to move · Drag edges to trim · Right-click for options",
+                        src.source_badge(),
+                        clip.name,
+                        src.display_label(),
+                        clip.start_time,
+                        dur_s,
+                        clip.volume * 100.0,
+                        clip.pitch
                     );
                     let _ = response.on_hover_text_at_pointer(tip);
                 }

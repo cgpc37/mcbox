@@ -63,6 +63,8 @@ impl PaletteCategory {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaletteAction {
     SwitchWorkspace(Workspace),
+    OpenAiChatWorkspace,
+    OpenUiDesigner,
     ResetWorkspaceLayout,
     FocusPanel(StudioTab),
     OpenShowcaseEditor(StudioShowcaseKind),
@@ -132,18 +134,46 @@ pub struct PaletteItem {
 pub fn build_palette_items(state: &StudioState) -> Vec<PaletteItem> {
     let mut items = Vec::with_capacity(160);
 
-    // 1. Workspaces (ordered cleanly Ctrl+1..Ctrl+5 on empty query)
+    // 1. Workspaces (ordered cleanly Ctrl+1..Ctrl+6 + Ctrl+0 AI Chat on empty query)
     for ws in Workspace::ALL {
+        let extra_kw = match ws {
+            Workspace::Ui => " ui menu hud designer canvas layout widgets minimap",
+            Workspace::AiChat => " ai chat acp spark assistant director prompt bridge",
+            _ => "",
+        };
         items.push(PaletteItem {
             category: PaletteCategory::Workspace,
             title: format!("Switch to {} Workspace", ws.label()),
             subtitle: "Window -> Workspaces".to_string(),
             shortcut: Some(ws.shortcut_hint()),
-            keywords: format!("workspace mode {} switch layout", ws.label().to_ascii_lowercase()),
+            keywords: format!(
+                "workspace mode {} switch layout{extra_kw}",
+                ws.label().to_ascii_lowercase()
+            ),
             base_priority: 100 - ws.index() as i32,
             action: PaletteAction::SwitchWorkspace(ws),
         });
     }
+    items.push(PaletteItem {
+        category: PaletteCategory::Workspace,
+        title: "Open AI Chat Workspace".to_string(),
+        subtitle: "Window -> Unity Spark-style 2-Pane AI Chat & ACP Bridge".to_string(),
+        shortcut: Some("Ctrl+0"),
+        keywords: "open ai chat workspace acp spark director assistant prompt mcp bridge"
+            .to_string(),
+        base_priority: 99,
+        action: PaletteAction::OpenAiChatWorkspace,
+    });
+    items.push(PaletteItem {
+        category: PaletteCategory::Workspace,
+        title: "Open UI Designer".to_string(),
+        subtitle: "Window -> Visual UI & Menu Designer Studio (3-Pane)".to_string(),
+        shortcut: Some("Ctrl+4"),
+        keywords: "open ui designer menu hud layout canvas inspector widgets minimap visual"
+            .to_string(),
+        base_priority: 98,
+        action: PaletteAction::OpenUiDesigner,
+    });
     items.push(PaletteItem {
         category: PaletteCategory::Workspace,
         title: "Reset Current Workspace Layout".to_string(),
@@ -376,7 +406,7 @@ pub fn build_palette_items(state: &StudioState) -> Vec<PaletteItem> {
         });
     }
 
-    // 4. Panels (all 21 dockable non-viewport tabs)
+    // 4. Panels (all 24 dockable non-viewport tabs)
     for &tab in workspace::all_dockable_panels() {
         let label = tab.panel_label();
         items.push(PaletteItem {
@@ -401,14 +431,34 @@ pub fn build_palette_items(state: &StudioState) -> Vec<PaletteItem> {
     });
 
     // 5. Showcases & Templates
+    items.push(PaletteItem {
+        category: PaletteCategory::Showcase,
+        title: "Launch The Sign in the Dark Animation".to_string(),
+        subtitle: "4-shot cinematic Steve animation: sad-face sign zoom, breaking floor & cave fall"
+            .to_string(),
+        shortcut: None,
+        keywords: "launch sign in the dark animation cave fall cave_fall steve sad sign cinema short slowmo spotlight"
+            .to_string(),
+        base_priority: 91,
+        action: PaletteAction::OpenShowcaseEditor(StudioShowcaseKind::CaveFallShort),
+    });
     for kind in StudioShowcaseKind::ALL {
+        let extra_keywords = match kind {
+            StudioShowcaseKind::MinecraftDungeons => {
+                " arpg isometric diablo creeper woods redstone golem loot artifacts"
+            }
+            StudioShowcaseKind::CaveFallShort => {
+                " sign dark cave fall steve sad animation cinema short slowmo spotlight"
+            }
+            _ => "",
+        };
         items.push(PaletteItem {
             category: PaletteCategory::Showcase,
             title: format!("Open Showcase: {}", kind.short_label()),
             subtitle: kind.label().to_string(),
             shortcut: None,
             keywords: format!(
-                "showcase open editor {} {}",
+                "showcase open editor {} {}{extra_keywords}",
                 kind.short_label().to_ascii_lowercase(),
                 kind.cli_slug()
             ),
@@ -421,7 +471,7 @@ pub fn build_palette_items(state: &StudioState) -> Vec<PaletteItem> {
             subtitle: "Launch showcase in a clean Standalone Game Window".to_string(),
             shortcut: None,
             keywords: format!(
-                "showcase play standalone game window {} {}",
+                "showcase play standalone game window {} {}{extra_keywords}",
                 kind.short_label().to_ascii_lowercase(),
                 kind.cli_slug()
             ),
@@ -945,6 +995,18 @@ pub fn execute_palette_action(state: &mut StudioState, action: &PaletteAction, s
         PaletteAction::SwitchWorkspace(ws) => {
             state.forced_workspace = None;
             state.set_workspace(*ws);
+        }
+        PaletteAction::OpenAiChatWorkspace => {
+            state.forced_workspace = None;
+            state.set_workspace(Workspace::AiChat);
+            ensure_tab_open_and_focused(state, StudioTab::AiChat);
+            state.status_message = "Opened AI Chat & ACP Workspace".to_string();
+        }
+        PaletteAction::OpenUiDesigner => {
+            state.forced_workspace = None;
+            state.set_workspace(Workspace::Ui);
+            ensure_tab_open_and_focused(state, StudioTab::UiCanvas);
+            state.status_message = "Opened Visual UI & Menu Designer".to_string();
         }
         PaletteAction::ResetWorkspaceLayout => {
             state.reset_workspace_layout();
@@ -1661,7 +1723,8 @@ pub fn draw_shortcuts_modal(state: &mut StudioState, ctx: &egui::Context) {
                                     &mut cols[0],
                                     "Workspaces & Play",
                                     &[
-                                        ("Ctrl+1 .. 5", "Build / Anim / Logic / Game / Play"),
+                                        ("Ctrl+0", "AI Chat Workspace (ACP)"),
+                                        ("Ctrl+1 .. 6", "Build / Anim / Logic / UI / Game / Play"),
                                         ("F5", "Play in Editor (PIE)"),
                                         ("Shift+F5", "Stop & Return to Editor"),
                                     ],
@@ -1772,6 +1835,17 @@ mod tests {
             PaletteAction::SwitchWorkspace(Workspace::Game)
         );
 
+        // UI Designer & UI workspace queries resolve cleanly
+        let ui_designer_results = rank_palette_items(&items, "open ui designer");
+        assert!(!ui_designer_results.is_empty());
+        assert_eq!(ui_designer_results[0].action, PaletteAction::OpenUiDesigner);
+        let ui_ws_results = rank_palette_items(&items, "switch ui");
+        assert!(
+            ui_ws_results
+                .iter()
+                .any(|it| it.action == PaletteAction::SwitchWorkspace(Workspace::Ui))
+        );
+
         // Panel lookup ranks Lighting & FX first
         let fx_results = rank_palette_items(&items, "lighting fx");
         assert!(!fx_results.is_empty());
@@ -1780,12 +1854,40 @@ mod tests {
             PaletteAction::FocusPanel(StudioTab::CinematicsFx)
         );
 
-        // Showcase lookup ranks Emerald Vale RPG
+        // Showcase lookup ranks Emerald Vale RPG & Minecraft Dungeons
         let rpg_results = rank_palette_items(&items, "emerald vale");
         assert!(rpg_results.iter().any(|it| matches!(
             it.action,
             PaletteAction::OpenShowcaseEditor(StudioShowcaseKind::EmeraldValeRpg)
         )));
+
+        let dungeons_results = rank_palette_items(&items, "minecraft dungeons");
+        assert!(dungeons_results.iter().any(|it| {
+            it.title == "Open Showcase: Minecraft Dungeons"
+                && it.action
+                    == PaletteAction::OpenShowcaseEditor(StudioShowcaseKind::MinecraftDungeons)
+        }));
+        assert!(dungeons_results.iter().any(|it| {
+            it.title == "Play Standalone: Minecraft Dungeons"
+                && it.action
+                    == PaletteAction::PlayShowcaseStandalone(StudioShowcaseKind::MinecraftDungeons)
+        }));
+        let arpg_results = rank_palette_items(&items, "isometric arpg");
+        assert!(arpg_results.iter().any(|it| {
+            it.action == PaletteAction::OpenShowcaseEditor(StudioShowcaseKind::MinecraftDungeons)
+        }));
+
+        // AI Chat Workspace & The Sign in the Dark Animation resolve cleanly
+        let ai_chat_results = rank_palette_items(&items, "open ai chat");
+        assert!(!ai_chat_results.is_empty());
+        assert_eq!(ai_chat_results[0].action, PaletteAction::OpenAiChatWorkspace);
+
+        let cave_fall_results = rank_palette_items(&items, "sign in the dark");
+        assert!(cave_fall_results.iter().any(|it| {
+            it.title == "Launch The Sign in the Dark Animation"
+                && it.action
+                    == PaletteAction::OpenShowcaseEditor(StudioShowcaseKind::CaveFallShort)
+        }));
 
         // Entity lookup finds Warden summon
         let warden_results = rank_palette_items(&items, "summon warden");
@@ -1811,7 +1913,24 @@ mod tests {
         let mut state = StudioState::default();
         let center = Pos2::new(640.0, 380.0);
 
-        // 1. Workspace switch
+        // 1. Workspace switch, Open AI Chat Workspace & Open UI Designer
+        execute_palette_action(
+            &mut state,
+            &PaletteAction::OpenAiChatWorkspace,
+            center,
+        );
+        assert_eq!(state.workspace, Workspace::AiChat);
+        assert!(state.dock_state.find_tab(&StudioTab::AiChat).is_some());
+
+        execute_palette_action(
+            &mut state,
+            &PaletteAction::OpenUiDesigner,
+            center,
+        );
+        assert_eq!(state.workspace, Workspace::Ui);
+        assert!(state.dock_state.find_tab(&StudioTab::UiCanvas).is_some());
+        assert!(state.dock_state.find_tab(&StudioTab::UiInspector).is_some());
+
         execute_palette_action(
             &mut state,
             &PaletteAction::SwitchWorkspace(Workspace::Logic),
@@ -1840,6 +1959,16 @@ mod tests {
             &PaletteAction::PlayShowcaseStandalone(StudioShowcaseKind::DoomcraftFps),
             center,
         );
+        execute_palette_action(
+            &mut state,
+            &PaletteAction::OpenShowcaseEditor(StudioShowcaseKind::MinecraftDungeons),
+            center,
+        );
+        execute_palette_action(
+            &mut state,
+            &PaletteAction::PlayShowcaseStandalone(StudioShowcaseKind::MinecraftDungeons),
+            center,
+        );
         let cmds = state.take_commands();
         assert!(cmds.iter().any(|c| matches!(
             c,
@@ -1848,6 +1977,14 @@ mod tests {
         assert!(cmds.iter().any(|c| matches!(
             c,
             StudioCommand::LaunchStandaloneWindow(Some(StudioShowcaseKind::DoomcraftFps))
+        )));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            StudioCommand::LaunchShowcase(StudioShowcaseKind::MinecraftDungeons)
+        )));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            StudioCommand::LaunchStandaloneWindow(Some(StudioShowcaseKind::MinecraftDungeons))
         )));
 
         // 4. Scene & Entity insertion (actor, light, and ENTITY_LIBRARY mob)

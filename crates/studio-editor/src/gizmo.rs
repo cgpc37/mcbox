@@ -379,6 +379,21 @@ pub fn draw_and_interact_gizmos_ex(
     vp_id: ViewportId,
     allow_click_pick: bool,
 ) -> bool {
+    draw_and_interact_gizmos_with_helpers(state, ui, rect, response, vp_id, allow_click_pick, true)
+}
+
+/// Full entry point separating **3D Selection + Active Transform Gizmo** (always interactive in
+/// Editor Mode!) from **Scene Helper Markers** (`show_scene_helpers`: light diamonds, emitter
+/// orbs, trigger dots when not selected).
+pub fn draw_and_interact_gizmos_with_helpers(
+    state: &mut StudioState,
+    ui: &egui::Ui,
+    rect: Rect,
+    response: &egui::Response,
+    vp_id: ViewportId,
+    allow_click_pick: bool,
+    show_scene_helpers: bool,
+) -> bool {
     let aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
     let t = state.sequence.current_time;
 
@@ -394,7 +409,13 @@ pub fn draw_and_interact_gizmos_ex(
     let painter = ui.painter().with_clip_rect(rect);
 
     // 1. Draw clickable 3D markers for IK targets, Dynamic Lights, Particle Emitters & Triggers
-    let ik_handles = draw_scene_handles(state, &painter, view_proj, rect, t);
+    //    (decorative world helpers respect `show_scene_helpers`, while 3D click picking & the
+    //    active selected object's transform gizmo ALWAYS stay interactive!)
+    let ik_handles = if show_scene_helpers {
+        draw_scene_handles(state, &painter, view_proj, rect, t)
+    } else {
+        Vec::new()
+    };
 
     // 2. Determine active gizmo pivot & supported mode for current Selection
     let Some((pivot_world, allowed_modes, current_value)) =
@@ -685,10 +706,16 @@ pub fn draw_and_interact_gizmos_ex(
                         closest_point_on_axis(drag.origin_world, drag.axis_world, ro, rd)
                     {
                         let raw_delta = cur_t - drag.start_axis_t;
-                        let delta = state.snap_step.snap_val(raw_delta);
+                        let delta = if matches!(state.selection, Selection::WorldBlock(_)) {
+                            raw_delta.round()
+                        } else {
+                            state.snap_step.snap_val(raw_delta)
+                        };
                         let mut new_pos = drag.start_value + drag.axis_world * delta;
                         let mut snapped_surface = false;
-                        if state.gizmo.surface_snap_enabled && state.last_raycast_world_pos.is_some()
+                        if state.gizmo.surface_snap_enabled
+                            && !matches!(state.selection, Selection::WorldBlock(_))
+                            && state.last_raycast_world_pos.is_some()
                         {
                             let normal = state
                                 .voxel
@@ -703,6 +730,8 @@ pub fn draw_and_interact_gizmos_ex(
                         apply_gizmo_value(state, t, GizmoMode::Translate, new_pos);
                         drag.last_delta_display = if snapped_surface {
                             format!("{}: {:+.2} blk [Snap]", drag.axis.label(), delta)
+                        } else if matches!(state.selection, Selection::WorldBlock(_)) {
+                            format!("{}: {:+.0} blk", drag.axis.label(), delta)
                         } else {
                             format!("{}: {:+.2} blk", drag.axis.label(), delta)
                         };
@@ -1113,6 +1142,13 @@ fn gizmo_drag_label(state: &StudioState, mode: GizmoMode) -> String {
             .get(actor)
             .map(|r| format!("{} {}", r.name, bone.label()))
             .unwrap_or_else(|| bone.label().to_string()),
+        Selection::WorldBlock(pos) => format!("Block ({}, {}, {})", pos.x, pos.y, pos.z),
+        Selection::AudioClip(id) => state
+            .sequence
+            .audio_clip_by_id(id)
+            .map(|c| format!("Audio {}", c.name))
+            .unwrap_or_else(|| format!("Audio #{id}")),
+        Selection::AudioTrack(id) => format!("Audio Track #{id}"),
     };
     format!("{verb} {target}")
 }
@@ -1365,7 +1401,7 @@ pub fn pick_in_viewport(
             if part.is_overlay {
                 continue;
             }
-            if let Some(dist) = intersect_ray_obb(ro, rd, part.world_matrix, part.size)
+            if let Some(dist) = intersect_ray_obb(ro, rd, part.world_matrix, part.size * 1.12)
                 && best_hit.as_ref().is_none_or(|(d, _, _)| dist < *d)
             {
                 best_hit = Some((
@@ -1386,7 +1422,7 @@ pub fn pick_in_viewport(
             .model
             .evaluate(placed.position, placed.rotation_deg, &no_ov)
         {
-            if let Some(dist) = intersect_ray_obb(ro, rd, cube.world_matrix, cube.size)
+            if let Some(dist) = intersect_ray_obb(ro, rd, cube.world_matrix, cube.size * 1.08)
                 && best_hit.as_ref().is_none_or(|(d, _, _)| dist < *d)
             {
                 best_hit = Some((
@@ -1400,7 +1436,7 @@ pub fn pick_in_viewport(
 
     for ent in &state.telemetry.entities {
         let box_mat = Mat4::from_translation(ent.pos + Vec3::new(0.0, 0.9, 0.0));
-        if let Some(dist) = intersect_ray_obb(ro, rd, box_mat, Vec3::new(0.8, 1.8, 0.8))
+        if let Some(dist) = intersect_ray_obb(ro, rd, box_mat, Vec3::new(0.95, 1.9, 0.95))
             && best_hit.as_ref().is_none_or(|(d, _, _)| dist < *d)
         {
             let label = ent
@@ -1418,6 +1454,8 @@ pub fn pick_in_viewport(
 
     if let Some((_, sel, label)) = best_hit {
         state.selection = sel;
+        state.selection_set.set_only(sel);
+        state.selected_block_id = None;
         match sel {
             Selection::LiveEntity(id) => {
                 state.telemetry.selected_entity_id = Some(id);
@@ -1448,7 +1486,21 @@ pub fn pick_in_viewport(
                 state.gizmo_mode = GizmoMode::Scale;
             }
         }
-        state.status_message = format!("Selected in 3D: {label}");
+        state.status_message = format!(
+            "Selected in 3D: {label} — drag RGB gizmo ({}) or press G Move / R Rotate / T Scale",
+            state.gizmo_mode.label()
+        );
+        Some(sel)
+    } else if let Some(hit) = state.hovered_world_block {
+        // Fallback: clicking any real Minecraft block selects it for 3D gizmo movement & inspection!
+        let sel = Selection::WorldBlock(hit.block);
+        state.selection = sel;
+        state.selection_set.set_only(sel);
+        state.gizmo_mode = GizmoMode::Translate;
+        state.status_message = format!(
+            "Selected Block ({}, {}, {}) — drag X/Y/Z arrows to move, Del to break",
+            hit.block.x, hit.block.y, hit.block.z
+        );
         Some(sel)
     } else {
         None
@@ -1510,6 +1562,13 @@ pub fn allowed_modes_for_selection(state: &StudioState) -> (bool, bool, bool) {
         Selection::LiveEntity(_) => AllowedModes::TRANSLATE_ROTATE,
         Selection::IkTarget { .. } => AllowedModes::TRANSLATE_ONLY,
         Selection::ActorBone { .. } => AllowedModes::ALL,
+        Selection::WorldBlock(_) => AllowedModes::TRANSLATE_ONLY,
+        Selection::AudioClip(_) => AllowedModes::TRANSLATE_ONLY,
+        Selection::AudioTrack(_) => AllowedModes {
+            translate: false,
+            rotate: false,
+            scale: false,
+        },
     };
     (modes.translate, modes.rotate, modes.scale)
 }
@@ -1672,59 +1731,46 @@ fn active_gizmo_target(
             };
             Some((eval.world_pivot, AllowedModes::ALL, val))
         }
+        Selection::WorldBlock(pos) => {
+            let center = pos.as_vec3() + Vec3::splat(0.5);
+            Some((center, AllowedModes::TRANSLATE_ONLY, pos.as_vec3()))
+        }
+        Selection::AudioClip(id) => {
+            let pos = state.sequence.audio_clip_by_id(id)?.spatial_pos?;
+            let v = Vec3::from(pos);
+            Some((v, AllowedModes::TRANSLATE_ONLY, v))
+        }
+        Selection::AudioTrack(_) => None,
     }
 }
 
 pub fn apply_gizmo_value(state: &mut StudioState, t: f64, mode: GizmoMode, value: Vec3) {
     let interp = state.active_interpolation;
-    let eps = 0.5 / state.sequence.fps.max(1.0);
-    let can_key = |has_existing: bool| state.auto_key || has_existing;
 
     match state.selection {
-        Selection::DirectorCamera => {
-            let has_key = state
-                .sequence
-                .camera
-                .position
-                .key_times()
-                .iter()
-                .any(|&kt| (kt - t).abs() <= eps);
-            match mode {
-                GizmoMode::Translate => {
-                    if can_key(has_key) {
-                        let mut pose = state.sequence.camera.sample(t);
-                        pose.position = value;
-                        state.sequence.camera.set_key(t, pose, interp);
-                    } else {
-                        state.status_message =
-                            "Auto-Key OFF — enable Auto-Key or press I to insert camera key"
-                                .to_string();
-                    }
-                }
-                GizmoMode::Rotate => {
-                    if can_key(has_key) {
-                        let mut pose = state.sequence.camera.sample(t);
-                        let dist = (pose.target - pose.position).length().max(1.0);
-                        let pitch = value.x.clamp(-88.0, 88.0).to_radians();
-                        let yaw = value.y.to_radians();
-                        let dir = Vec3::new(
-                            pitch.cos() * yaw.sin(),
-                            pitch.sin(),
-                            pitch.cos() * yaw.cos(),
-                        )
-                        .normalize_or(Vec3::NEG_Z);
-                        pose.target = pose.position + dir * dist;
-                        pose.roll_degrees = value.z.clamp(-180.0, 180.0);
-                        state.sequence.camera.set_key(t, pose, interp);
-                    } else {
-                        state.status_message =
-                            "Auto-Key OFF — enable Auto-Key or press I to insert camera key"
-                                .to_string();
-                    }
-                }
-                GizmoMode::Scale => {}
+        Selection::DirectorCamera => match mode {
+            GizmoMode::Translate => {
+                let mut pose = state.sequence.camera.sample(t);
+                pose.position = value;
+                state.sequence.camera.set_key(t, pose, interp);
             }
-        }
+            GizmoMode::Rotate => {
+                let mut pose = state.sequence.camera.sample(t);
+                let dist = (pose.target - pose.position).length().max(1.0);
+                let pitch = value.x.clamp(-88.0, 88.0).to_radians();
+                let yaw = value.y.to_radians();
+                let dir = Vec3::new(
+                    pitch.cos() * yaw.sin(),
+                    pitch.sin(),
+                    pitch.cos() * yaw.cos(),
+                )
+                .normalize_or(Vec3::NEG_Z);
+                pose.target = pose.position + dir * dist;
+                pose.roll_degrees = value.z.clamp(-180.0, 180.0);
+                state.sequence.camera.set_key(t, pose, interp);
+            }
+            GizmoMode::Scale => {}
+        },
         Selection::TriggerZone => match mode {
             GizmoMode::Translate => state.sequence.trigger.center = value,
             GizmoMode::Scale => {
@@ -1865,16 +1911,7 @@ pub fn apply_gizmo_value(state: &mut StudioState, t: f64, mode: GizmoMode, value
             if mode == GizmoMode::Translate
                 && let Some(rig) = state.sequence.actors.get_mut(actor)
             {
-                let has_key = rig
-                    .ik_targets
-                    .get(&bone)
-                    .is_some_and(|tr| tr.key_times().iter().any(|&kt| (kt - t).abs() <= eps));
-                if can_key(has_key) {
-                    rig.set_ik_target(bone, t, value, interp);
-                } else {
-                    state.status_message =
-                        "Auto-Key OFF — enable Auto-Key or press I to insert IK key".to_string();
-                }
+                rig.set_ik_target(bone, t, value, interp);
             }
         }
         Selection::ActorBone { actor, bone } => {
@@ -1899,37 +1936,51 @@ pub fn apply_gizmo_value(state: &mut StudioState, t: f64, mode: GizmoMode, value
             } else if let Some(rig) = state.sequence.actors.get_mut(actor) {
                 match mode {
                     GizmoMode::Translate => {
-                        let has_key = rig
-                            .root_position
-                            .key_times()
-                            .iter()
-                            .any(|&kt| (kt - t).abs() <= eps);
-                        if can_key(has_key) {
-                            rig.root_position.set_key(t, value, interp);
-                        } else {
-                            state.status_message =
-                                "Auto-Key OFF — enable Auto-Key or press I to insert root key"
-                                    .to_string();
-                        }
+                        rig.root_position.set_key(t, value, interp);
                     }
                     GizmoMode::Rotate => {
-                        let has_key = rig
-                            .bone_rotations_deg
-                            .get(&bone)
-                            .is_some_and(|tr| tr.key_times().iter().any(|&kt| (kt - t).abs() <= eps));
-                        if can_key(has_key) {
-                            rig.set_bone_rotation(bone, t, value, interp);
-                        } else {
-                            state.status_message =
-                                "Auto-Key OFF — enable Auto-Key or press I to insert bone key"
-                                    .to_string();
-                        }
+                        rig.set_bone_rotation(bone, t, value, interp);
                     }
                     GizmoMode::Scale => {}
                 }
             }
         }
-        Selection::WorldStage => {}
+        Selection::WorldBlock(cur_pos) => {
+            if mode == GizmoMode::Translate {
+                let next_pos = glam::IVec3::new(
+                    value.x.round() as i32,
+                    value.y.round() as i32,
+                    value.z.round() as i32,
+                );
+                if next_pos != cur_pos {
+                    let fallback_block_id = state
+                        .selected_block_id
+                        .clone()
+                        .filter(|b| !b.is_empty() && b != "minecraft:air")
+                        .unwrap_or_else(|| state.active_block_spec().id.clone());
+                    state.pending_commands.push(StudioCommand::MoveBlock {
+                        from: cur_pos,
+                        to: next_pos,
+                        fallback_block_id,
+                    });
+                    let next_sel = Selection::WorldBlock(next_pos);
+                    state.selection = next_sel;
+                    state.selection_set.set_only(next_sel);
+                    state.status_message = format!(
+                        "Moved block ({}, {}, {}) -> ({}, {}, {})",
+                        cur_pos.x, cur_pos.y, cur_pos.z, next_pos.x, next_pos.y, next_pos.z
+                    );
+                }
+            }
+        }
+        Selection::AudioClip(id) => {
+            if mode == GizmoMode::Translate
+                && let Some(clip) = state.sequence.audio_clip_by_id_mut(id)
+            {
+                clip.spatial_pos = Some(value.to_array());
+            }
+        }
+        Selection::AudioTrack(_) | Selection::WorldStage => {}
     }
 }
 
@@ -2293,5 +2344,97 @@ mod tests {
         assert_eq!(state.gizmo.axis_lock, Some(GizmoAxis::Y));
         state.gizmo.toggle_axis_lock(GizmoAxis::Y);
         assert_eq!(state.gizmo.axis_lock, None);
+    }
+
+    #[test]
+    fn world_block_pick_move_and_direct_animation_edit_work() {
+        use crate::showcase_experiences::build_cave_fall_animation_experience;
+        use crate::voxel_edit::VoxelHit;
+        use glam::IVec3;
+
+        // 1. Pre-made Cave Fall animation: picking Steve in DirectorTimeline works and dragging
+        //    an actor bone edits the animation keyframe immediately even when auto_key == false.
+        let mut state = StudioState::default();
+        state.sequence = build_cave_fall_animation_experience();
+        state.sequence.current_time = 1.2;
+        state.auto_key = false;
+        state.selection = Selection::WorldStage;
+        state.primary_viewport_mut().camera_binding = ViewportCameraBinding::DirectorTimeline;
+        state.primary_viewport_mut().show_gizmos = false;
+
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let (vp, _) = state
+            .primary_viewport()
+            .view_proj(&state.sequence, &state.telemetry, 1280.0 / 720.0);
+        let steve_torso = state.sequence.actors[0]
+            .root_position
+            .sample(1.2, Vec3::ZERO)
+            + Vec3::new(0.0, 1.15, 0.0);
+        let click_steve =
+            project_world_to_screen(vp, rect, steve_torso).expect("Steve projects onto viewport");
+        let picked = pick_in_viewport(&mut state, rect, vp, click_steve, true);
+        assert!(
+            matches!(picked, Some(Selection::ActorBone { actor: 0, .. })),
+            "clicking Steve in DirectorTimeline must select Steve: got {picked:?}"
+        );
+        assert!(state.selection_set.contains(state.selection));
+
+        // Direct gizmo edit must mutate the animation at t=1.2 even with auto_key = false
+        let root_before = state.sequence.actors[0].root_position.sample(1.2, Vec3::ZERO);
+        assert!(drag_gizmo_axis_delta(
+            &mut state,
+            1.2,
+            GizmoAxis::X,
+            GizmoMode::Translate,
+            1.5
+        ));
+        let root_after = state.sequence.actors[0].root_position.sample(1.2, Vec3::ZERO);
+        assert!(
+            (root_after.x - (root_before.x + 1.5)).abs() < 1e-3,
+            "direct gizmo translate must update Steve's timeline keyframe"
+        );
+
+        // 2. Clicking a real Minecraft block (when no actor/entity is under the ray) selects
+        //    Selection::WorldBlock(pos), and translating it along +Y emits StudioCommand::MoveBlock!
+        let target_cell = IVec3::new(10, 63, 10);
+        state.hovered_world_block = Some(VoxelHit {
+            block: target_cell,
+            normal: IVec3::Y,
+            adjacent: target_cell + IVec3::Y,
+        });
+        state.selected_block_id = Some("minecraft:stone_bricks".to_string());
+        // Click top-left corner away from Steve so picking falls back to hovered_world_block
+        let picked_block = pick_in_viewport(&mut state, rect, vp, Pos2::new(8.0, 8.0), true);
+        assert_eq!(picked_block, Some(Selection::WorldBlock(target_cell)));
+        assert_eq!(state.selection, Selection::WorldBlock(target_cell));
+        assert_eq!(state.gizmo_mode, GizmoMode::Translate);
+
+        state.pending_commands.clear();
+        assert!(drag_gizmo_axis_delta(
+            &mut state,
+            1.2,
+            GizmoAxis::Y,
+            GizmoMode::Translate,
+            2.0
+        ));
+        let moved_cell = target_cell + IVec3::new(0, 2, 0);
+        assert_eq!(state.selection, Selection::WorldBlock(moved_cell));
+        assert!(
+            state.pending_commands.iter().any(|cmd| matches!(
+                cmd,
+                StudioCommand::MoveBlock { from, to, .. } if *from == target_cell && *to == moved_cell
+            )),
+            "dragging WorldBlock along +Y must emit StudioCommand::MoveBlock"
+        );
+
+        // 3. EditorCamera::sync_from_look_at preserves Director pose on smooth detach
+        let pose = state.sequence.camera.sample(1.2);
+        let mut cam = crate::camera::EditorCamera::default();
+        cam.sync_from_look_at(pose.position, pose.target, pose.fov_degrees);
+        assert!(
+            (cam.eye_position() - pose.position).length() < 0.02,
+            "sync_from_look_at must match Director eye position"
+        );
+        assert!((cam.target - pose.target).length() < 1e-4);
     }
 }

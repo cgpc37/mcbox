@@ -19,17 +19,19 @@ pub enum PlayerControllerMode {
     LaneRunner3D,
     ClassicDoomFps,
     OverTheShoulderFishing,
+    IsometricArpg,
     LockedCinematic,
 }
 
 impl PlayerControllerMode {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::VanillaMinecraft,
         Self::TopDownRpg,
         Self::SideScroller2D,
         Self::LaneRunner3D,
         Self::ClassicDoomFps,
         Self::OverTheShoulderFishing,
+        Self::IsometricArpg,
         Self::LockedCinematic,
     ];
 
@@ -41,6 +43,7 @@ impl PlayerControllerMode {
             Self::LaneRunner3D => "Lane Runner 3D",
             Self::ClassicDoomFps => "Classic DOOM FPS",
             Self::OverTheShoulderFishing => "Over-Shoulder Fishing",
+            Self::IsometricArpg => "Isometric ARPG (Dungeons)",
             Self::LockedCinematic => "Locked Cinematic",
         }
     }
@@ -64,6 +67,9 @@ impl PlayerControllerMode {
             }
             Self::OverTheShoulderFishing => {
                 "Cozy third-person over-the-shoulder fishing controls with cast & reel actions."
+            }
+            Self::IsometricArpg => {
+                "Diablo / Minecraft Dungeons 3/4 isometric ARPG with click-to-move, WASD, dodge roll, combat, and artifacts."
             }
             Self::LockedCinematic => {
                 "Player input locked while cutscene cameras or story dialogues play."
@@ -90,6 +96,9 @@ impl PlayerControllerMode {
             }
             "fishing" | "overshoulderfishing" | "overtheshoulderfishing" | "riverfrontfishing"
             | "stardewfishing" => Some(Self::OverTheShoulderFishing),
+            "isometricarpg" | "arpg" | "dungeons" | "minecraftdungeons" | "diablo" => {
+                Some(Self::IsometricArpg)
+            }
             "locked" | "lockedcinematic" | "cinematic" | "cutscene" => Some(Self::LockedCinematic),
             _ => None,
         }
@@ -262,7 +271,49 @@ pub fn compute_mode_camera_override(
             let target = player_pos + forward * 12.5 + Vec3::new(0.0, 0.45, 0.0);
             Some(ModeCameraOverride::look_at(position, target, 62.0))
         }
+        PlayerControllerMode::IsometricArpg => Some(compute_isometric_arpg_camera(
+            player_pos + Vec3::new(0.0, 1.0, 0.0),
+            -135.0,
+            40.0,
+            15.5,
+            36.0,
+            Vec3::ZERO,
+            0.0,
+        )),
     }
+}
+
+/// Computes an authorable 3/4 isometric ARPG camera pose (Minecraft Dungeons style).
+pub fn compute_isometric_arpg_camera(
+    focus: Vec3,
+    yaw_deg: f32,
+    pitch_deg: f32,
+    distance: f32,
+    fov_deg: f32,
+    lookahead_dir: Vec3,
+    lookahead: f32,
+) -> ModeCameraOverride {
+    let yaw_r = yaw_deg.to_radians();
+    let pitch_r = pitch_deg.clamp(15.0, 75.0).to_radians();
+    let dist = distance.clamp(6.0, 36.0);
+    let forward = Vec3::new(
+        -yaw_r.sin() * pitch_r.cos(),
+        -pitch_r.sin(),
+        yaw_r.cos() * pitch_r.cos(),
+    )
+    .normalize_or(Vec3::NEG_Y);
+    let flat_ahead = Vec3::new(lookahead_dir.x, 0.0, lookahead_dir.z);
+    let len = flat_ahead.length();
+    let offset = if len > 1e-4 {
+        // Scale smoothly with magnitude in [0, 1] so small velocities never step-jump,
+        // while unit vectors (len == 1.0) keep identical full lookahead!
+        (flat_ahead / len) * (len.min(1.0) * lookahead.clamp(0.0, 6.0))
+    } else {
+        Vec3::ZERO
+    };
+    let target = focus + offset;
+    let position = target - forward * dist;
+    ModeCameraOverride::look_at(position, target, fov_deg.clamp(22.0, 68.0))
 }
 
 /// Remapped movement inputs ready to feed into Horizon's `Hooks::movement_input`.
@@ -345,6 +396,24 @@ pub fn remap_wasd_for_mode(
             sprint,
             sneak: false,
         },
+        PlayerControllerMode::IsometricArpg => {
+            // Isometric camera-aligned WASD (default yaw = -135 deg: W moves up-screen, D moves right-screen).
+            let cam_yaw = (-135.0_f32).to_radians();
+            let cam_fwd_x = -cam_yaw.sin();
+            let cam_fwd_z = cam_yaw.cos();
+            let cam_right_x = -cam_yaw.cos();
+            let cam_right_z = -cam_yaw.sin();
+            let desired_x = cam_fwd_x * raw_forward + cam_right_x * raw_strafe;
+            let desired_z = cam_fwd_z * raw_forward + cam_right_z * raw_strafe;
+            let (fwd, strf) = project_world_xz_onto_player_yaw(desired_x, desired_z, player_yaw_deg);
+            RemappedMoveInput {
+                forward: fwd,
+                strafe: strf,
+                jump: false,
+                sprint,
+                sneak: false,
+            }
+        }
         PlayerControllerMode::OverTheShoulderFishing | PlayerControllerMode::LockedCinematic => {
             RemappedMoveInput::default()
         }
@@ -364,4 +433,71 @@ fn project_world_xz_onto_player_yaw(world_x: f32, world_z: f32, player_yaw_deg: 
     let local_fwd = (world_x * fwd_x + world_z * fwd_z).clamp(-1.0, 1.0);
     let local_right = (world_x * right_x + world_z * right_z).clamp(-1.0, 1.0);
     (local_fwd, local_right)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isometric_arpg_camera_lookahead_ramps_smoothly_without_jump() {
+        let focus = Vec3::new(10.0, 65.0, -4.0);
+        let lookahead = 1.6;
+        let dir = Vec3::new(3.0, 0.0, 4.0).normalize();
+        let magnitudes = [0.0_f32, 0.05, 0.2, 0.5, 1.0];
+
+        let poses: Vec<ModeCameraOverride> = magnitudes
+            .iter()
+            .map(|&m| {
+                compute_isometric_arpg_camera(
+                    focus,
+                    -135.0,
+                    40.0,
+                    15.5,
+                    36.0,
+                    dir * m,
+                    lookahead,
+                )
+            })
+            .collect();
+
+        // At magnitude 0.0, target equals focus exactly.
+        assert!((poses[0].target - focus).length() < 1e-5);
+
+        // Each ramp step produces proportional offset along `dir` with no step discontinuity.
+        let mut prev_dist = -1.0_f32;
+        for (&mag, pose) in magnitudes.iter().zip(poses.iter()) {
+            let delta = pose.target - focus;
+            let expected = dir * (mag * lookahead);
+            assert!(
+                (delta - expected).length() < 1e-4,
+                "magnitude {mag}: expected offset {expected:?}, got {delta:?}"
+            );
+            assert!(
+                delta.length() >= prev_dist,
+                "offset magnitude must increase monotonically"
+            );
+            prev_dist = delta.length();
+        }
+
+        // Small transition from 0.0 -> 0.05 must stay tiny (~0.08 blocks), never jumping to 1.6.
+        let tiny_step = (poses[1].position - poses[0].position).length();
+        assert!(
+            tiny_step < 0.12,
+            "camera jumped {tiny_step} blocks on tiny 0.05 lookahead velocity"
+        );
+
+        // Magnitude > 1.0 clamps cleanly to the same full lookahead as unit magnitude 1.0.
+        let over_unit = compute_isometric_arpg_camera(
+            focus,
+            -135.0,
+            40.0,
+            15.5,
+            36.0,
+            dir * 3.5 + Vec3::Y * 10.0,
+            lookahead,
+        );
+        assert!((over_unit.target - poses[4].target).length() < 1e-4);
+        assert!((over_unit.position - poses[4].position).length() < 1e-4);
+    }
 }

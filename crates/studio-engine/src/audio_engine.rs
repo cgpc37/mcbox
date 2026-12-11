@@ -25,6 +25,44 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 /// Maximum number of simultaneously playing one-shot SFX voices.
 pub const MAX_VOICES: usize = 24;
 
+/// Maximum number of simultaneously playing decoded PCM voices (timeline clips, previews, custom SFX).
+pub const MAX_DECODED_VOICES: usize = 16;
+
+/// Voice tag reserved for untagged one-shot decoded playback.
+pub const AUDIO_TAG_ONESHOT: u64 = 0;
+
+/// Voice tag reserved for Browser / Inspector audition previews (replaces previous preview cleanly).
+pub const AUDIO_TAG_PREVIEW: u64 = 1;
+
+/// Base tag for active Timeline clips (`AUDIO_TAG_TIMELINE_BASE + clip.id`).
+pub const AUDIO_TAG_TIMELINE_BASE: u64 = 100;
+
+/// Pre-decoded immutable stereo PCM clip shared lock-free with the real-time audio callback.
+#[derive(Clone, Debug)]
+pub struct DecodedClip {
+    pub samples: Vec<[f32; 2]>,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub duration_s: f64,
+    pub peaks: Vec<f32>,
+}
+
+/// Playback parameters for triggering a decoded clip on the real-time mixer.
+#[derive(Clone, Debug)]
+pub struct DecodedPlaySpec {
+    pub clip: Arc<DecodedClip>,
+    pub tag: u64,
+    pub start_offset_s: f64,
+    pub trim_in_s: f64,
+    pub trim_end_s: f64,
+    pub fade_in_s: f32,
+    pub fade_out_s: f32,
+    pub gain_l: f32,
+    pub gain_r: f32,
+    pub pitch: f32,
+    pub looping: bool,
+}
+
 /// Default master output volume (`0.0..=1.0`).
 pub const DEFAULT_VOLUME: f32 = 0.75;
 
@@ -211,6 +249,131 @@ impl StudioSfx {
             Self::WardenRoar | Self::DoomBfg | Self::DoomWardenRoar | Self::TypewriterTick => 0.02,
         }
     }
+
+    /// Canonical snake_case lookup key for serialization and override registries.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::UiClick => "ui_click",
+            Self::BlockPlace => "block_place",
+            Self::BlockBreak => "block_break",
+            Self::TriggerChime => "trigger_chime",
+            Self::DialogueBlip => "dialogue_blip",
+            Self::DialogueConfirm => "dialogue_confirm",
+            Self::CoinPickup => "coin_pickup",
+            Self::LaneSwipe => "lane_swipe",
+            Self::Jump => "jump",
+            Self::DuckSlide => "duck_slide",
+            Self::WardenRoar => "warden_roar",
+            Self::StartleSting => "startle_sting",
+            Self::StumbleCrash => "stumble_crash",
+            Self::BustedAlarm => "busted_alarm",
+            Self::DoomChainsaw => "doom_chainsaw",
+            Self::DoomShotgun => "doom_shotgun",
+            Self::DoomPlasma => "doom_plasma",
+            Self::DoomBfg => "doom_bfg",
+            Self::DoomEnemyHit => "doom_enemy_hit",
+            Self::DoomZombieDie => "doom_zombie_die",
+            Self::DoomSkeletonDie => "doom_skeleton_die",
+            Self::DoomCreeperHiss => "doom_creeper_hiss",
+            Self::DoomCreeperExplode => "doom_creeper_explode",
+            Self::DoomWardenRoar => "doom_warden_roar",
+            Self::DoomPickup => "doom_pickup",
+            Self::DoomPlayerHurt => "doom_player_hurt",
+            Self::DoomPlayerDie => "doom_player_die",
+            Self::DoomVictory => "doom_victory",
+            Self::TypewriterTick => "typewriter_tick",
+            Self::FishCast => "fish_cast",
+            Self::WaterSplash => "water_splash",
+            Self::FishBite => "fish_bite",
+            Self::ReelClick => "reel_click",
+            Self::CatchFanfare => "catch_fanfare",
+            Self::FishEscaped => "fish_escaped",
+            Self::RowOar => "row_oar",
+            Self::PhysicsThud => "physics_thud",
+        }
+    }
+
+    /// Human-readable display name shown in the Timeline, Inspector, and Sound Browser.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::UiClick => "UI Click",
+            Self::BlockPlace => "Block Place",
+            Self::BlockBreak => "Block Break",
+            Self::TriggerChime => "Trigger Chime",
+            Self::DialogueBlip => "Dialogue Blip",
+            Self::DialogueConfirm => "Dialogue Confirm",
+            Self::CoinPickup => "Coin Pickup",
+            Self::LaneSwipe => "Whoosh / Swipe",
+            Self::Jump => "Jump",
+            Self::DuckSlide => "Slide",
+            Self::WardenRoar => "Warden Roar",
+            Self::StartleSting => "Startle Sting",
+            Self::StumbleCrash => "Stumble Crash",
+            Self::BustedAlarm => "Alarm",
+            Self::DoomChainsaw => "Chainsaw",
+            Self::DoomShotgun => "Heavy Shatter / Shotgun",
+            Self::DoomPlasma => "Plasma Blast",
+            Self::DoomBfg => "BFG Surge",
+            Self::DoomEnemyHit => "Enemy Hit",
+            Self::DoomZombieDie => "Zombie Defeat",
+            Self::DoomSkeletonDie => "Skeleton Rattle",
+            Self::DoomCreeperHiss => "Creeper Hiss",
+            Self::DoomCreeperExplode => "Explosion",
+            Self::DoomWardenRoar => "Deep Warden Roar",
+            Self::DoomPickup => "Item Pickup",
+            Self::DoomPlayerHurt => "Player Hurt",
+            Self::DoomPlayerDie => "Player Defeat",
+            Self::DoomVictory => "Victory Fanfare",
+            Self::TypewriterTick => "Typewriter Tick",
+            Self::FishCast => "Bow / Cast",
+            Self::WaterSplash => "Water Splash",
+            Self::FishBite => "Fish Bite",
+            Self::ReelClick => "Reel Click",
+            Self::CatchFanfare => "Catch Fanfare",
+            Self::FishEscaped => "Fish Escaped",
+            Self::RowOar => "Row Oar",
+            Self::PhysicsThud => "Physics Thud",
+        }
+    }
+
+    /// Resolves any canonical snake_case key or common legacy alias to a [`StudioSfx`].
+    pub fn by_key(key: &str) -> Option<Self> {
+        let lower = key.trim().to_ascii_lowercase();
+        let normalized = lower.strip_prefix("sfx:").unwrap_or(&lower);
+        for sfx in Self::ALL {
+            if sfx.key() == normalized {
+                return Some(sfx);
+            }
+        }
+        match normalized {
+            "cave_fall.floor_break" | "cave_floor_break" | "shatter" | "shotgun" => {
+                Some(Self::DoomShotgun)
+            }
+            "cave_fall.whoosh" | "cave_fall_whoosh" | "whoosh" | "swipe" => Some(Self::LaneSwipe),
+            "cave_fall.impact" | "cave_impact" | "thud" | "land" | "fall" => {
+                Some(Self::PhysicsThud)
+            }
+            "voxel.place" | "place" => Some(Self::BlockPlace),
+            "voxel.break" | "break" => Some(Self::BlockBreak),
+            "ui.click" | "click" => Some(Self::UiClick),
+            "dialogue.typewriter" | "typewriter" => Some(Self::TypewriterTick),
+            "dialogue.confirm" | "confirm" => Some(Self::DialogueConfirm),
+            "trigger.chime" | "chime" | "bell" => Some(Self::TriggerChime),
+            "gameplay.coin" | "coin" | "pickup" => Some(Self::CoinPickup),
+            "gameplay.jump" => Some(Self::Jump),
+            "gameplay.explosion" | "explode" | "explosion" | "cave_rumble" => {
+                Some(Self::DoomCreeperExplode)
+            }
+            "gameplay.warden_roar" | "roar" => Some(Self::WardenRoar),
+            "gameplay.fanfare" | "fanfare" | "quest_complete" | "victory" => {
+                Some(Self::CatchFanfare)
+            }
+            "hit" | "damage" => Some(Self::DoomEnemyHit),
+            "splash" | "water" => Some(Self::WaterSplash),
+            "bow" | "cast" => Some(Self::FishCast),
+            _ => None,
+        }
+    }
 }
 
 /// Real-time procedural background music modes (100% original MIT compositions).
@@ -265,10 +428,20 @@ impl MusicMode {
 }
 
 /// Lock-free commands dispatched from gameplay/UI threads into the audio callback.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum AudioCommand {
     Play { sfx: StudioSfx, gain: f32 },
     SetMusic(MusicMode),
+    PlayDecoded(DecodedPlaySpec),
+    UpdateDecodedTag {
+        tag: u64,
+        gain_l: f32,
+        gain_r: f32,
+        pitch: f32,
+    },
+    StopTag(u64),
+    StopAllTimeline,
+    StopPreview,
 }
 
 /// Main real-time stereo audio engine owned by the Studio host.
@@ -277,6 +450,8 @@ pub struct StudioAudioEngine {
     _stream: Option<cpal::Stream>,
     /// Bounded non-blocking command channel into the audio callback.
     cmd_tx: Option<SyncSender<AudioCommand>>,
+    /// Active hardware output sample rate (default `48_000` when silent/headless).
+    device_sample_rate: u32,
     /// Atomic f32 bit-representation of master volume in `0.0..=1.0`.
     volume_bits: Arc<AtomicU32>,
     /// Atomic master mute flag.
@@ -306,9 +481,10 @@ impl StudioAudioEngine {
             Arc::clone(&muted),
             Arc::clone(&music_mode),
         ) {
-            Ok((stream, cmd_tx)) => Self {
+            Ok((stream, cmd_tx, device_sample_rate)) => Self {
                 _stream: Some(stream),
                 cmd_tx: Some(cmd_tx),
+                device_sample_rate,
                 volume_bits,
                 muted,
                 music_mode,
@@ -318,12 +494,18 @@ impl StudioAudioEngine {
                 Self {
                     _stream: None,
                     cmd_tx: None,
+                    device_sample_rate: 48_000,
                     volume_bits,
                     muted,
                     music_mode,
                 }
             }
         }
+    }
+
+    /// Returns the active output sample rate in Hz (`48_000` when running headless/silent).
+    pub fn sample_rate(&self) -> u32 {
+        self.device_sample_rate
     }
 
     /// Returns `true` when an active hardware audio output stream is open and running.
@@ -351,6 +533,54 @@ impl StudioAudioEngine {
                 sfx,
                 gain: sanitized_gain,
             });
+        }
+    }
+
+    /// Starts (or replaces if `tag != 0`) a decoded stereo PCM voice (custom audio, legal MC sound,
+    /// or timeline clip) with exact trim, fade, pan, gain, pitch, and looping parameters.
+    pub fn play_decoded(&self, spec: DecodedPlaySpec) {
+        if spec.clip.samples.is_empty() {
+            return;
+        }
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.try_send(AudioCommand::PlayDecoded(spec));
+        }
+    }
+
+    /// Smoothly updates gain/pan/pitch on an active tagged decoded voice (e.g. 3D spatial tracking
+    /// or live timeline `time_scale` / track mute changes) without restarting playback.
+    pub fn update_decoded_tag(&self, tag: u64, gain_l: f32, gain_r: f32, pitch: f32) {
+        if tag == AUDIO_TAG_ONESHOT {
+            return;
+        }
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.try_send(AudioCommand::UpdateDecodedTag {
+                tag,
+                gain_l,
+                gain_r,
+                pitch,
+            });
+        }
+    }
+
+    /// Stops any active decoded voice with `tag`.
+    pub fn stop_tag(&self, tag: u64) {
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.try_send(AudioCommand::StopTag(tag));
+        }
+    }
+
+    /// Immediately stops all timeline clip voices (`tag >= AUDIO_TAG_TIMELINE_BASE`).
+    pub fn stop_all_timeline(&self) {
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.try_send(AudioCommand::StopAllTimeline);
+        }
+    }
+
+    /// Stops any currently playing Browser/Inspector audition preview (`AUDIO_TAG_PREVIEW`).
+    pub fn stop_preview(&self) {
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.try_send(AudioCommand::StopPreview);
         }
     }
 
@@ -408,6 +638,15 @@ pub fn render_sfx_preview(sfx: StudioSfx, sample_rate: u32) -> Vec<f32> {
         .collect()
 }
 
+/// Pure offline stereo synthesis returning `[L, R]` `f32` frames for any [`StudioSfx`] (used for
+/// timeline waveform generation and pitch/trim-capable playback).
+pub fn render_sfx_stereo(sfx: StudioSfx, sample_rate: u32) -> Vec<[f32; 2]> {
+    if sample_rate == 0 {
+        return Vec::new();
+    }
+    synthesize_sfx_stereo(sfx, sample_rate)
+}
+
 // ============================================================================
 // Device Opening & Multi-Format / Multi-Channel cpal Stream Wiring
 // ============================================================================
@@ -416,7 +655,7 @@ fn open_default_audio_stream(
     volume_bits: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
     music_mode: Arc<AtomicU8>,
-) -> Result<(cpal::Stream, SyncSender<AudioCommand>), String> {
+) -> Result<(cpal::Stream, SyncSender<AudioCommand>, u32), String> {
     let host = cpal::default_host();
     let device = host
         .default_output_device()
@@ -449,7 +688,7 @@ fn open_default_audio_stream(
         .play()
         .map_err(|e| format!("failed to start audio output stream: {e}"))?;
 
-    Ok((stream, tx))
+    Ok((stream, tx, sample_rate))
 }
 
 /// Builds an output stream matching the hardware's native sample format, preferring low-latency
@@ -706,10 +945,49 @@ impl Voice {
     }
 }
 
-/// Real-time stereo mixer state combining up to [`MAX_VOICES`] SFX voices and the live music bus.
+/// Single active decoded stereo PCM voice (custom audio file, legal MC sound, or timeline clip).
+#[derive(Clone, Debug)]
+struct DecodedVoice {
+    clip: Option<Arc<DecodedClip>>,
+    tag: u64,
+    pos: f64,
+    step: f64,
+    trim_start: f64,
+    trim_end: f64,
+    fade_in_frames: f64,
+    fade_out_frames: f64,
+    gain_l: f32,
+    gain_r: f32,
+    looping: bool,
+    age: u64,
+}
+
+impl DecodedVoice {
+    fn inactive() -> Self {
+        Self {
+            clip: None,
+            tag: AUDIO_TAG_ONESHOT,
+            pos: 0.0,
+            step: 1.0,
+            trim_start: 0.0,
+            trim_end: 0.0,
+            fade_in_frames: 0.0,
+            fade_out_frames: 0.0,
+            gain_l: 0.0,
+            gain_r: 0.0,
+            looping: false,
+            age: 0,
+        }
+    }
+}
+
+/// Real-time stereo mixer state combining up to [`MAX_VOICES`] SFX voices, [`MAX_DECODED_VOICES`]
+/// decoded PCM voices, and the live music bus.
 pub(crate) struct AudioMixerState {
+    sample_rate: f64,
     bank: Arc<SfxBank>,
     voices: [Voice; MAX_VOICES],
+    decoded_voices: [DecodedVoice; MAX_DECODED_VOICES],
     voice_counter: u64,
     music: MusicSequencer,
     current_gain: f32,
@@ -724,8 +1002,10 @@ impl AudioMixerState {
         // ~8 ms single-pole zipper-free volume/mute smoother.
         let gain_smooth_coeff = 1.0 - (-1.0 / (0.008 * sr)).exp();
         Self {
+            sample_rate: f64::from(sr),
             bank,
             voices: [Voice::inactive(); MAX_VOICES],
+            decoded_voices: std::array::from_fn(|_| DecodedVoice::inactive()),
             voice_counter: 0,
             music: MusicSequencer::new(sr),
             current_gain: DEFAULT_VOLUME,
@@ -752,7 +1032,116 @@ impl AudioMixerState {
         match cmd {
             AudioCommand::Play { sfx, gain } => self.trigger_sfx(sfx, gain),
             AudioCommand::SetMusic(mode) => self.set_music(mode),
+            AudioCommand::PlayDecoded(spec) => self.trigger_decoded(spec),
+            AudioCommand::UpdateDecodedTag {
+                tag,
+                gain_l,
+                gain_r,
+                pitch,
+            } => {
+                let p = f64::from(if pitch.is_finite() {
+                    pitch.clamp(0.1, 4.0)
+                } else {
+                    1.0
+                });
+                for v in &mut self.decoded_voices {
+                    if v.tag == tag
+                        && let Some(clip) = &v.clip
+                    {
+                        v.gain_l = gain_l.clamp(0.0, 2.5);
+                        v.gain_r = gain_r.clamp(0.0, 2.5);
+                        v.step = (f64::from(clip.sample_rate.max(8_000)) / self.sample_rate) * p;
+                    }
+                }
+            }
+            AudioCommand::StopTag(tag) => {
+                for v in &mut self.decoded_voices {
+                    if v.tag == tag {
+                        v.clip = None;
+                    }
+                }
+            }
+            AudioCommand::StopAllTimeline => {
+                for v in &mut self.decoded_voices {
+                    if v.tag >= AUDIO_TAG_TIMELINE_BASE {
+                        v.clip = None;
+                    }
+                }
+            }
+            AudioCommand::StopPreview => {
+                for v in &mut self.decoded_voices {
+                    if v.tag == AUDIO_TAG_PREVIEW {
+                        v.clip = None;
+                    }
+                }
+            }
         }
+    }
+
+    fn trigger_decoded(&mut self, spec: DecodedPlaySpec) {
+        let total_frames = spec.clip.samples.len() as f64;
+        if total_frames < 1.0 {
+            return;
+        }
+        let clip_sr = f64::from(spec.clip.sample_rate.max(8_000));
+        let trim_start = (spec.trim_in_s.max(0.0) * clip_sr).clamp(0.0, total_frames - 1.0);
+        let trim_end = if spec.trim_end_s > 0.0 {
+            (spec.trim_end_s * clip_sr).clamp(trim_start + 1.0, total_frames)
+        } else {
+            total_frames
+        };
+        let active_len = (trim_end - trim_start).max(1.0);
+        let mut start_pos = trim_start + spec.start_offset_s.max(0.0) * clip_sr;
+        if spec.looping {
+            let rel = (start_pos - trim_start).rem_euclid(active_len);
+            start_pos = trim_start + rel;
+        } else if start_pos >= trim_end {
+            return;
+        }
+
+        let pitch = f64::from(if spec.pitch.is_finite() {
+            spec.pitch.clamp(0.1, 4.0)
+        } else {
+            1.0
+        });
+        let step = (clip_sr / self.sample_rate) * pitch;
+        let fade_in_frames = (f64::from(spec.fade_in_s.max(0.0)) * clip_sr).min(active_len * 0.5);
+        let fade_out_frames = (f64::from(spec.fade_out_s.max(0.0)) * clip_sr).min(active_len * 0.5);
+
+        // Reuse matching non-zero tag slot, else pick free slot or oldest voice.
+        let mut slot: Option<usize> = None;
+        if spec.tag != AUDIO_TAG_ONESHOT {
+            slot = self
+                .decoded_voices
+                .iter()
+                .position(|v| v.clip.is_some() && v.tag == spec.tag);
+        }
+        if slot.is_none() {
+            slot = self.decoded_voices.iter().position(|v| v.clip.is_none());
+        }
+        let slot = slot.unwrap_or_else(|| {
+            self.decoded_voices
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, v)| v.age)
+                .map_or(0, |(i, _)| i)
+        });
+
+        self.voice_counter = self.voice_counter.wrapping_add(1);
+        self.decoded_voices[slot] = DecodedVoice {
+            clip: Some(spec.clip),
+            tag: spec.tag,
+            pos: start_pos,
+            step,
+            trim_start,
+            trim_end,
+            fade_in_frames,
+            fade_out_frames,
+            gain_l: spec.gain_l.clamp(0.0, 2.5),
+            gain_r: spec.gain_r.clamp(0.0, 2.5),
+            looping: spec.looping,
+            age: self.voice_counter,
+        };
     }
 
     fn trigger_sfx(&mut self, sfx: StudioSfx, gain: f32) {
@@ -861,6 +1250,60 @@ impl AudioMixerState {
             voice.pos += voice.step;
             if (voice.pos as usize) >= clip.len() {
                 voice.active = false;
+            }
+        }
+
+        // Mix decoded PCM voices (custom audio files, legal local MC sounds, timeline clips).
+        for dv in &mut self.decoded_voices {
+            let Some(clip) = &dv.clip else {
+                continue;
+            };
+            let samples = &clip.samples;
+            if samples.is_empty() || dv.pos >= dv.trim_end {
+                if dv.looping && dv.trim_end > dv.trim_start {
+                    let span = dv.trim_end - dv.trim_start;
+                    dv.pos = dv.trim_start + (dv.pos - dv.trim_start).rem_euclid(span);
+                } else {
+                    dv.clip = None;
+                    continue;
+                }
+            }
+            let idx = (dv.pos as usize).min(samples.len().saturating_sub(1));
+            let frac = (dv.pos - idx as f64) as f32;
+            let s0 = samples[idx];
+            let s1 = if idx + 1 < samples.len() {
+                samples[idx + 1]
+            } else {
+                s0
+            };
+            let sample_l = s0[0] + (s1[0] - s0[0]) * frac;
+            let sample_r = s0[1] + (s1[1] - s0[1]) * frac;
+
+            let mut env = 1.0_f32;
+            if dv.fade_in_frames > 0.0 {
+                let into = (dv.pos - dv.trim_start).max(0.0);
+                if into < dv.fade_in_frames {
+                    env *= (into / dv.fade_in_frames) as f32;
+                }
+            }
+            if dv.fade_out_frames > 0.0 && !dv.looping {
+                let rem = (dv.trim_end - dv.pos).max(0.0);
+                if rem < dv.fade_out_frames {
+                    env *= (rem / dv.fade_out_frames) as f32;
+                }
+            }
+
+            mix_l += sample_l * dv.gain_l * env;
+            mix_r += sample_r * dv.gain_r * env;
+
+            dv.pos += dv.step;
+            if dv.pos >= dv.trim_end {
+                if dv.looping && dv.trim_end > dv.trim_start {
+                    let span = dv.trim_end - dv.trim_start;
+                    dv.pos = dv.trim_start + (dv.pos - dv.trim_start).rem_euclid(span);
+                } else {
+                    dv.clip = None;
+                }
             }
         }
 

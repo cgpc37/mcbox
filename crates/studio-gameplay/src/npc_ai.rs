@@ -388,6 +388,26 @@ pub enum TriggerAction {
         #[serde(default)]
         sequence_name: String,
     },
+    /// First-class modular audio playback (supports `minecraft:*` legal local events,
+    /// custom `.wav`/`.ogg`/`.mp3`/`.flac` paths, `StudioSfx` keys, and project overrides).
+    PlaySound {
+        #[serde(default)]
+        sound: String,
+        #[serde(default = "default_sound_volume")]
+        volume: f32,
+        #[serde(default = "default_sound_pitch")]
+        pitch: f32,
+        #[serde(default)]
+        spatial_pos: Option<[f32; 3]>,
+    },
+}
+
+fn default_sound_volume() -> f32 {
+    1.0
+}
+
+fn default_sound_pitch() -> f32 {
+    1.0
 }
 
 impl TriggerAction {
@@ -408,6 +428,7 @@ impl TriggerAction {
             Self::TriggerPhysicsImpulse { .. } => "Physics Impulse",
             Self::PasteSchematic { .. } => "Paste Schematic",
             Self::PlayAnimation { .. } => "Play Animation",
+            Self::PlaySound { .. } => "Play Sound",
         }
     }
 }

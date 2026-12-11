@@ -1573,8 +1573,17 @@ fn compact_node_summary(kind: &NodeKind) -> String {
         NodeKind::WorldSpeechBubble { speaker, text, .. } => {
             format!("{speaker}: {}", truncate_label(text, 22))
         }
-        NodeKind::PlaySound { sound, volume } => {
-            format!("SFX: {} ({:.0}%)", truncate_label(sound, 16), volume * 100.0)
+        NodeKind::PlaySound {
+            sound,
+            volume,
+            pitch,
+        } => {
+            format!(
+                "SFX: {} ({:.0}% · {:.2}x)",
+                truncate_label(sound, 15),
+                volume * 100.0,
+                pitch
+            )
         }
         NodeKind::RunMcCommand { command } => format!("/{}", truncate_label(command, 22)),
         NodeKind::SetBlock { pos, block_state } => format!(
@@ -2034,14 +2043,27 @@ fn draw_kind_fields(ui: &mut Ui, kind: &mut NodeKind, compact: bool) -> bool {
                     .changed();
             });
         }
-        NodeKind::PlaySound { sound, volume } => {
+        NodeKind::PlaySound {
+            sound,
+            volume,
+            pitch,
+        } => {
             changed |= labeled_text(ui, "Sound", sound);
             ui.horizontal(|ui| {
                 ui.label("Vol");
                 changed |= ui
                     .add(egui::DragValue::new(volume).speed(0.02).range(0.0..=2.0))
                     .changed();
+                ui.label("Pitch");
+                changed |= ui
+                    .add(egui::DragValue::new(pitch).speed(0.02).range(0.25..=2.5))
+                    .changed();
             });
+            ui.label(
+                egui::RichText::new("Accepts minecraft:* event, custom path, or SFX override key")
+                    .size(9.5)
+                    .color(egui::Color32::from_rgb(138, 146, 160)),
+            );
         }
         NodeKind::RunMcCommand { command } => {
             changed |= labeled_text(ui, "Cmd /", command);

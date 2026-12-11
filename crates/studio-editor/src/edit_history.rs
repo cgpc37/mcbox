@@ -8,7 +8,8 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use studio_timeline::{
-    AudioTrackClip, CameraTrack, NamedSequence, NarrativeTrigger, RigTrack, Sequence,
+    AudioSource, AudioTrack, AudioTrackClip, CameraTrack, NamedSequence, NarrativeTrigger,
+    RigTrack, Sequence,
 };
 
 /// Default maximum number of entries kept in [`EditHistory`].
@@ -109,7 +110,9 @@ struct SequenceSnapshotRef<'a> {
     camera: &'a CameraTrack,
     actors: &'a [RigTrack],
     trigger: &'a NarrativeTrigger,
+    audio_tracks: &'a [AudioTrack],
     audio_clips: &'a [AudioTrackClip],
+    audio_overrides: &'a BTreeMap<String, AudioSource>,
     extra_sequences: &'a [NamedSequence],
     extensions: &'a BTreeMap<String, serde_json::Value>,
 }
@@ -127,7 +130,9 @@ pub fn snapshot_doc(doc: &Sequence) -> Result<String, serde_json::Error> {
         camera: &doc.camera,
         actors: &doc.actors,
         trigger: &doc.trigger,
+        audio_tracks: &doc.audio_tracks,
         audio_clips: &doc.audio_clips,
+        audio_overrides: &doc.audio_overrides,
         extra_sequences: &doc.extra_sequences,
         extensions: &doc.extensions,
     };

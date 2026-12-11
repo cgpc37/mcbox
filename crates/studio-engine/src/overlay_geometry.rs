@@ -10,7 +10,10 @@
 use glam::{Mat3, Mat4, Quat, Vec3};
 use horizon_client_render::mesher::Vertex;
 use studio_cinematics::{ActorVisualFx, LightKind, ParticleEmitter, ParticleKind, SceneLight};
-use studio_rigging::{PosedCube, skin::SkinAtlas};
+use studio_rigging::{
+    PosedCube,
+    skin::{SkinAtlas, SkinPart},
+};
 use studio_timeline::{BoneId, CameraPose, EvaluatedBone, EvaluatedMeshPart, Sequence};
 
 /// Full bright lightmap value `(sky = 15, block = 15)` in Horizon's 16x fixed-point encoding.
@@ -56,7 +59,79 @@ pub fn build_skinned_actor_vertices(
         .map(|p| p.world_matrix.w_axis.truncate())
         .unwrap_or(Vec3::ZERO);
 
-    for (idx, part) in parts.iter().enumerate() {
+    let mut idx = 0usize;
+    while idx < parts.len() {
+        // Pair bendable Upper+Lower limb segments into one seamless curved mesh (zero block gap!)
+        if let Some((full_skin, lower_idx)) = find_bent_limb_pair(parts, idx) {
+            let upper = &parts[idx];
+            let lower = &parts[lower_idx];
+            let (u_mat, u_size) = apply_actor_fx_xform(upper, anchor, scale, jitter, time_s, idx);
+            let (l_mat, l_size) =
+                apply_actor_fx_xform(lower, anchor, scale, jitter, time_s, lower_idx);
+
+            let px_uvs = full_skin.face_uvs();
+            let mut has_skin = true;
+            let face_uvs = px_uvs.faces.map(|rect| {
+                atlas.map_skin_uv(skin_name, rect).unwrap_or_else(|| {
+                    has_skin = false;
+                    white_uv
+                })
+            });
+            let base_rgb = if has_skin {
+                [1.0, 1.0, 1.0]
+            } else {
+                upper.fallback_color
+            };
+            let boost = 1.0 + emissive * 0.35;
+            let color = pack_rgba8(
+                (base_rgb[0] * tint[0] * boost).min(1.0),
+                (base_rgb[1] * tint[1] * boost).min(1.0),
+                (base_rgb[2] * tint[2] * boost).min(1.0),
+                opacity,
+            );
+            push_smooth_bent_limb_uv(
+                out,
+                u_mat,
+                u_size,
+                l_mat,
+                l_size,
+                cam_pos,
+                face_uvs,
+                color,
+                FULL_BRIGHT_LIGHT,
+            );
+            if emissive > 0.35 && !upper.is_overlay {
+                let em_col = pack_rgba8(tint[0], tint[1], tint[2], (emissive * 0.45).min(0.9));
+                push_smooth_bent_limb_uv(
+                    glowing_out,
+                    u_mat,
+                    u_size * 1.03,
+                    l_mat,
+                    l_size * 1.03,
+                    cam_pos,
+                    [white_uv; 6],
+                    em_col,
+                    FULL_BRIGHT_LIGHT,
+                );
+            }
+            if selected_bone == Some(upper.bone) && !upper.is_overlay {
+                push_smooth_bent_limb_uv(
+                    glowing_out,
+                    u_mat,
+                    u_size,
+                    l_mat,
+                    l_size,
+                    cam_pos,
+                    [white_uv; 6],
+                    gold_rgba,
+                    FULL_BRIGHT_LIGHT,
+                );
+            }
+            idx = lower_idx + 1;
+            continue;
+        }
+
+        let part = &parts[idx];
         let px_uvs = part.skin_part.face_uvs();
         let mut has_skin = true;
         let face_uvs = px_uvs.faces.map(|rect| {
@@ -77,23 +152,7 @@ pub fn build_skinned_actor_vertices(
             (base_rgb[2] * tint[2] * boost).min(1.0),
             opacity,
         );
-        let mut mat = part.world_matrix;
-        let mut size = part.size;
-        if (scale - 1.0).abs() > 1e-3 {
-            let offset = mat.w_axis.truncate() - anchor;
-            let scaled_pos = anchor + offset * scale;
-            mat.w_axis = scaled_pos.extend(1.0);
-            size *= scale;
-        }
-        if jitter > 1e-3 {
-            let phase = time_s * 37.0 + idx as f32 * 5.7;
-            let j = Vec3::new(
-                phase.sin(),
-                (phase * 1.37).cos() * 0.4,
-                (phase * 0.83).sin(),
-            ) * (jitter * 0.14);
-            mat.w_axis = (mat.w_axis.truncate() + j).extend(1.0);
-        }
+        let (mat, size) = apply_actor_fx_xform(part, anchor, scale, jitter, time_s, idx);
 
         push_entity_box_uv(
             out,
@@ -129,6 +188,7 @@ pub fn build_skinned_actor_vertices(
                 FULL_BRIGHT_LIGHT,
             );
         }
+        idx += 1;
     }
 }
 
@@ -163,6 +223,203 @@ pub fn push_posed_cubes(
             FULL_BRIGHT_LIGHT,
         );
     }
+}
+
+/// Returns `(full_skin_part, lower_idx)` when `parts[idx]` and `parts[idx + 1]` form a matching
+/// bendable limb segment pair (`Upper` + `Lower` on the same arm or leg bone).
+fn find_bent_limb_pair(parts: &[EvaluatedMeshPart], idx: usize) -> Option<(SkinPart, usize)> {
+    let upper = parts.get(idx)?;
+    let lower = parts.get(idx + 1)?;
+    if upper.bone != lower.bone || upper.is_overlay || lower.is_overlay {
+        return None;
+    }
+    let full = match (upper.skin_part, lower.skin_part) {
+        (SkinPart::RightArmUpper, SkinPart::RightArmLower) => SkinPart::RightArmFull,
+        (SkinPart::LeftArmUpper, SkinPart::LeftArmLower) => SkinPart::LeftArmFull,
+        (SkinPart::RightLegUpper, SkinPart::RightLegLower) => SkinPart::RightLegFull,
+        (SkinPart::LeftLegUpper, SkinPart::LeftLegLower) => SkinPart::LeftLegFull,
+        _ => return None,
+    };
+    Some((full, idx + 1))
+}
+
+fn apply_actor_fx_xform(
+    part: &EvaluatedMeshPart,
+    anchor: Vec3,
+    scale: f32,
+    jitter: f32,
+    time_s: f32,
+    idx: usize,
+) -> (Mat4, Vec3) {
+    let mut mat = part.world_matrix;
+    let mut size = part.size;
+    if (scale - 1.0).abs() > 1e-3 {
+        let offset = mat.w_axis.truncate() - anchor;
+        let scaled_pos = anchor + offset * scale;
+        mat.w_axis = scaled_pos.extend(1.0);
+        size *= scale;
+    }
+    if jitter > 1e-3 {
+        let phase = time_s * 37.0 + idx as f32 * 5.7;
+        let j = Vec3::new(
+            phase.sin(),
+            (phase * 1.37).cos() * 0.4,
+            (phase * 0.83).sin(),
+        ) * (jitter * 0.14);
+        mat.w_axis = (mat.w_axis.truncate() + j).extend(1.0);
+    }
+    (mat, size)
+}
+
+/// Appends a single continuous, watertight, smoothly bent Minecraft limb mesh (arms & legs)
+/// from its evaluated `upper` and `lower` segment transforms.
+///
+/// Instead of two detached rigid boxes that crack open into a V-gap at elbows and knees, this
+/// sweeps a multi-ring square cross-section along a $C^1$-continuous quadratic Bézier curve
+/// through the elbow/knee joint with SLERP-blended ring orientations and seamless Minecraft
+/// 64×64 skin UV interpolation along the full 12-pixel limb length (Mine-imator / Blender Rig style).
+#[allow(clippy::too_many_arguments)]
+pub fn push_smooth_bent_limb_uv(
+    out: &mut Vec<Vertex>,
+    upper_mat: Mat4,
+    upper_size: Vec3,
+    lower_mat: Mat4,
+    lower_size: Vec3,
+    cam_pos: Vec3,
+    face_uvs: [[f32; 4]; 6],
+    color: u32,
+    light: u32,
+) {
+    let seg_up = upper_size.y.max(0.05);
+    let seg_lo = lower_size.y.max(0.05);
+    let hx = upper_size.x.max(0.02) * 0.5;
+    let hz = upper_size.z.max(0.02) * 0.5;
+
+    let q_up = Quat::from_mat4(&upper_mat).normalize();
+    let mut q_lo = Quat::from_mat4(&lower_mat).normalize();
+    if q_up.dot(q_lo) < 0.0 {
+        q_lo = -q_lo;
+    }
+
+    let shoulder = upper_mat.transform_point3(Vec3::new(0.0, seg_up * 0.5, 0.0));
+    let elbow = upper_mat.transform_point3(Vec3::new(0.0, -seg_up * 0.5, 0.0));
+    let hand = lower_mat.transform_point3(Vec3::new(0.0, -seg_lo * 0.5, 0.0));
+
+    let bend_rad = (q_up.inverse() * q_lo)
+        .normalize()
+        .to_axis_angle()
+        .1
+        .min(std::f32::consts::PI * 0.88);
+
+    // Local ring corner order matching `push_entity_box_uv`:
+    // 0: (-hx, +hz) Front-Right, 1: (+hx, +hz) Front-Left, 2: (+hx, -hz) Back-Left, 3: (-hx, -hz) Back-Right
+    let local_corners = [
+        Vec3::new(-hx, 0.0, hz),
+        Vec3::new(hx, 0.0, hz),
+        Vec3::new(hx, 0.0, -hz),
+        Vec3::new(-hx, 0.0, -hz),
+    ];
+
+    let make_ring = |center: Vec3, rot: Quat| -> [Vec3; 4] {
+        [
+            center + rot * local_corners[0],
+            center + rot * local_corners[1],
+            center + rot * local_corners[2],
+            center + rot * local_corners[3],
+        ]
+    };
+
+    // Build `(s_norm_0_to_1, ring_corners)` samples from shoulder (0.0) to hand/foot (1.0).
+    let mut rings: Vec<(f32, [Vec3; 4])> = Vec::with_capacity(9);
+    if bend_rad < 0.015 {
+        rings.push((0.0, make_ring(shoulder, q_up)));
+        rings.push((1.0, make_ring(hand, q_lo)));
+    } else {
+        // Widen the curved transition slightly at large bends so the curvature radius stays
+        // strictly above `hz` (preventing inner-crease self-intersection even past 100°!).
+        let bend_factor = (bend_rad / std::f32::consts::FRAC_PI_2).clamp(0.0, 1.35);
+        let half_span = (0.18 + 0.16 * bend_factor).clamp(0.18, 0.36);
+        let p0 = shoulder.lerp(elbow, (1.0 - half_span * 2.0).clamp(0.05, 0.95));
+        let p2 = elbow.lerp(hand, (half_span * 2.0).clamp(0.05, 0.95));
+
+        rings.push((0.0, make_ring(shoulder, q_up)));
+        const CURVE_STEPS: usize = 6;
+        for step in 0..=CURVE_STEPS {
+            let u = step as f32 / CURVE_STEPS as f32;
+            let inv = 1.0 - u;
+            let s = (0.5 - half_span) + u * (2.0 * half_span);
+            let center = p0 * (inv * inv) + elbow * (2.0 * inv * u) + p2 * (u * u);
+            let rot = q_up.slerp(q_lo, u).normalize();
+            rings.push((s, make_ring(center, rot)));
+        }
+        rings.push((1.0, make_ring(hand, q_lo)));
+    }
+
+    let push_quad = |out: &mut Vec<Vertex>, pts: [Vec3; 4], uvs: [[f32; 2]; 4]| {
+        let wn = (pts[1] - pts[0])
+            .cross(pts[3] - pts[0])
+            .normalize_or_zero();
+        let norm_snorm = [
+            (wn.x * 127.0).round() as i8,
+            (wn.y * 127.0).round() as i8,
+            (wn.z * 127.0).round() as i8,
+            -127,
+        ];
+        for (p, uv) in pts.into_iter().zip(uvs) {
+            out.push(Vertex {
+                pos: (p - cam_pos).to_array(),
+                uv,
+                layer: 0,
+                color,
+                light,
+                normal: norm_snorm,
+                glint_uv: [0.0, 0.0],
+            });
+        }
+    };
+
+    // 4 continuous side faces along each ring band (sharing exact corner positions across bands!)
+    // Face index -> (left corner idx, right corner idx) matching `push_entity_box_uv`:
+    //   0 (+Z Front): (0, 1) | 1 (-Z Back): (2, 3) | 2 (+X Left): (1, 2) | 3 (-X Right): (3, 0)
+    const SIDE_EDGES: [(usize, usize, usize); 4] = [
+        (0, 0, 1),
+        (1, 2, 3),
+        (2, 1, 2),
+        (3, 3, 0),
+    ];
+
+    for band in rings.windows(2) {
+        let (s_top, top) = band[0];
+        let (s_bot, bot) = band[1];
+        for &(face_idx, c_left, c_right) in &SIDE_EDGES {
+            let [u0, v0, u1, v1] = face_uvs[face_idx];
+            let vt = v0 + (v1 - v0) * s_top;
+            let vb = v0 + (v1 - v0) * s_bot;
+            push_quad(
+                out,
+                [bot[c_left], bot[c_right], top[c_right], top[c_left]],
+                [[u0, vb], [u1, vb], [u1, vt], [u0, vt]],
+            );
+        }
+    }
+
+    // Top cap (+Y at ring 0 — shoulder/hip)
+    let r0 = rings[0].1;
+    let [tu0, tv0, tu1, tv1] = face_uvs[4];
+    push_quad(
+        out,
+        [r0[0], r0[1], r0[2], r0[3]],
+        [[tu0, tv1], [tu1, tv1], [tu1, tv0], [tu0, tv0]],
+    );
+
+    // Bottom cap (-Y at last ring — hand/foot)
+    let rn = rings[rings.len() - 1].1;
+    let [bu0, bv0, bu1, bv1] = face_uvs[5];
+    push_quad(
+        out,
+        [rn[3], rn[2], rn[1], rn[0]],
+        [[bu0, bv1], [bu1, bv1], [bu1, bv0], [bu0, bv0]],
+    );
 }
 
 /// Appends a single UV-mapped oriented cuboid (6 faces = 24 vertices) in camera-relative coordinates.
@@ -317,14 +574,17 @@ pub fn push_volumetric_spot_cone(
     let right = fwd.cross(up_hint).normalize_or_zero();
     let up = right.cross(fwd).normalize_or_zero();
 
-    let cone_len = length.clamp(2.5, 18.0);
+    if opacity <= 1e-4 {
+        return;
+    }
+    let cone_len = length.clamp(2.5, 48.0);
     let base_radius = cone_len * outer_angle_deg.to_radians().tan().clamp(0.12, 1.4);
     let apex_radius = 0.14;
     let base_center = apex + fwd * cone_len;
     let segments = 12usize;
 
-    let top_col = pack_rgba8(rgb[0], rgb[1], rgb[2], (opacity * 0.55).clamp(0.02, 0.55));
-    let bot_col = pack_rgba8(rgb[0], rgb[1], rgb[2], (opacity * 0.05).clamp(0.01, 0.12));
+    let top_col = pack_rgba8(rgb[0], rgb[1], rgb[2], (opacity * 0.55).clamp(0.0, 0.55));
+    let bot_col = pack_rgba8(rgb[0], rgb[1], rgb[2], (opacity * 0.05).clamp(0.0, 0.12));
     let [u0, v0, u1, v1] = white_uv;
 
     for i in 0..segments {
@@ -896,28 +1156,72 @@ pub fn push_stylized_timeline_actor(
         .map(|p| p.world_matrix.w_axis.truncate())
         .unwrap_or(Vec3::ZERO);
 
-    for (idx, part) in parts.iter().enumerate() {
-        // Skip outer overlay shell boxes when untextured so the layered crafted details stay crisp
-        if part.is_overlay {
+    let mut idx = 0usize;
+    while idx < parts.len() {
+        // Pair bendable Upper+Lower limb segments into a single seamless curved mesh!
+        if let Some((_full_skin, lower_idx)) = find_bent_limb_pair(parts, idx) {
+            let upper = &parts[idx];
+            let lower = &parts[lower_idx];
+            let (u_mat, u_size) = apply_actor_fx_xform(upper, anchor, scale, jitter, time_s, idx);
+            let (l_mat, l_size) =
+                apply_actor_fx_xform(lower, anchor, scale, jitter, time_s, lower_idx);
+            let boost = 1.0 + emissive * 0.35;
+            let rgb = [
+                (upper.fallback_color[0] * tint[0] * boost).min(1.0),
+                (upper.fallback_color[1] * tint[1] * boost).min(1.0),
+                (upper.fallback_color[2] * tint[2] * boost).min(1.0),
+            ];
+            let color = pack_rgba8(rgb[0], rgb[1], rgb[2], opacity);
+            push_smooth_bent_limb_uv(
+                out,
+                u_mat,
+                u_size,
+                l_mat,
+                l_size,
+                cam_pos,
+                [white_uv; 6],
+                color,
+                FULL_BRIGHT_LIGHT,
+            );
+            if emissive > 0.35 {
+                let em_col = pack_rgba8(tint[0], tint[1], tint[2], (emissive * 0.45).min(0.9));
+                push_smooth_bent_limb_uv(
+                    additive_out,
+                    u_mat,
+                    u_size * 1.03,
+                    l_mat,
+                    l_size * 1.03,
+                    cam_pos,
+                    [white_uv; 6],
+                    em_col,
+                    FULL_BRIGHT_LIGHT,
+                );
+            }
+            if selected_bone == Some(upper.bone) {
+                let glow = pack_rgba8(1.0, 0.85, 0.2, 0.32);
+                push_smooth_bent_limb_uv(
+                    additive_out,
+                    u_mat,
+                    u_size * 1.06,
+                    l_mat,
+                    l_size * 1.06,
+                    cam_pos,
+                    [white_uv; 6],
+                    glow,
+                    FULL_BRIGHT_LIGHT,
+                );
+            }
+            idx = lower_idx + 1;
             continue;
         }
-        let mut mat = part.world_matrix;
-        let mut size = part.size;
-        if (scale - 1.0).abs() > 1e-3 {
-            let offset = mat.w_axis.truncate() - anchor;
-            let scaled_pos = anchor + offset * scale;
-            mat.w_axis = scaled_pos.extend(1.0);
-            size *= scale;
+
+        let part = &parts[idx];
+        // Skip outer overlay shell boxes when untextured so the layered crafted details stay crisp
+        if part.is_overlay {
+            idx += 1;
+            continue;
         }
-        if jitter > 1e-3 {
-            let phase = time_s * 37.0 + idx as f32 * 5.7;
-            let j = Vec3::new(
-                phase.sin(),
-                (phase * 1.37).cos() * 0.4,
-                (phase * 0.83).sin(),
-            ) * (jitter * 0.14);
-            mat.w_axis = (mat.w_axis.truncate() + j).extend(1.0);
-        }
+        let (mat, size) = apply_actor_fx_xform(part, anchor, scale, jitter, time_s, idx);
 
         let boost = 1.0 + emissive * 0.35;
         let rgb = [
@@ -1086,6 +1390,166 @@ pub fn push_stylized_timeline_actor(
                 FULL_BRIGHT_LIGHT,
             );
         }
+        idx += 1;
+    }
+}
+
+/// Appends real textured 3D Minecraft character meshes for an evaluated timeline actor directly
+/// into Horizon's live `extra_entity_verts` buffer by mapping each [`EvaluatedMeshPart`]'s
+/// 64×64 Minecraft skin UV layout into Horizon's entity atlas sprite rect `skin_uv_rect`.
+///
+/// When `skin_uv_rect` is `None`, seamlessly delegates to [`push_stylized_timeline_actor`].
+#[allow(clippy::too_many_arguments)]
+pub fn push_textured_timeline_actor(
+    out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    parts: &[EvaluatedMeshPart],
+    skin_uv_rect: Option<[f32; 4]>,
+    white_uv: [f32; 4],
+    selected_bone: Option<BoneId>,
+    cam_pos: Vec3,
+    fx: Option<&ActorVisualFx>,
+    time_s: f32,
+) {
+    let Some(skin_rect) = skin_uv_rect else {
+        push_stylized_timeline_actor(
+            out,
+            additive_out,
+            parts,
+            white_uv,
+            selected_bone,
+            cam_pos,
+            fx,
+            time_s,
+        );
+        return;
+    };
+
+    let (tint, opacity, scale, jitter, emissive) = if let Some(f) = fx {
+        (
+            f.tint_rgb,
+            f.opacity.clamp(0.05, 1.0),
+            f.scale.clamp(0.2, 4.0),
+            f.glitch_jitter.clamp(0.0, 1.0),
+            f.emissive_boost.clamp(0.0, 2.0),
+        )
+    } else {
+        ([1.0, 1.0, 1.0], 1.0, 1.0, 0.0, 0.0)
+    };
+    let anchor = parts
+        .first()
+        .map(|p| p.world_matrix.w_axis.truncate())
+        .unwrap_or(Vec3::ZERO);
+
+    let mut idx = 0usize;
+    while idx < parts.len() {
+        // Pair bendable Upper+Lower limb segments into a single seamless curved mesh with
+        // continuous Minecraft 64×64 skin UVs (Mine-imator / Blender Minecraft Rig style!).
+        if let Some((full_skin, lower_idx)) = find_bent_limb_pair(parts, idx) {
+            let upper = &parts[idx];
+            let lower = &parts[lower_idx];
+            let (u_mat, u_size) = apply_actor_fx_xform(upper, anchor, scale, jitter, time_s, idx);
+            let (l_mat, l_size) =
+                apply_actor_fx_xform(lower, anchor, scale, jitter, time_s, lower_idx);
+            let boost = 1.0 + emissive * 0.35;
+            let color = pack_rgba8(
+                (tint[0] * boost).min(1.0),
+                (tint[1] * boost).min(1.0),
+                (tint[2] * boost).min(1.0),
+                opacity,
+            );
+            let face_uvs = map_mc_skin_face_uvs(full_skin, skin_rect);
+            push_smooth_bent_limb_uv(
+                out,
+                u_mat,
+                u_size,
+                l_mat,
+                l_size,
+                cam_pos,
+                face_uvs,
+                color,
+                FULL_BRIGHT_LIGHT,
+            );
+            if emissive > 0.35 {
+                let em_col = pack_rgba8(tint[0], tint[1], tint[2], (emissive * 0.45).min(0.9));
+                push_smooth_bent_limb_uv(
+                    additive_out,
+                    u_mat,
+                    u_size * 1.03,
+                    l_mat,
+                    l_size * 1.03,
+                    cam_pos,
+                    [white_uv; 6],
+                    em_col,
+                    FULL_BRIGHT_LIGHT,
+                );
+            }
+            if selected_bone == Some(upper.bone) {
+                let glow = pack_rgba8(1.0, 0.85, 0.2, 0.32);
+                push_smooth_bent_limb_uv(
+                    additive_out,
+                    u_mat,
+                    u_size * 1.06,
+                    l_mat,
+                    l_size * 1.06,
+                    cam_pos,
+                    [white_uv; 6],
+                    glow,
+                    FULL_BRIGHT_LIGHT,
+                );
+            }
+            idx = lower_idx + 1;
+            continue;
+        }
+
+        let part = &parts[idx];
+        let (mat, size) = apply_actor_fx_xform(part, anchor, scale, jitter, time_s, idx);
+
+        let boost = 1.0 + emissive * 0.35;
+        let color = pack_rgba8(
+            (tint[0] * boost).min(1.0),
+            (tint[1] * boost).min(1.0),
+            (tint[2] * boost).min(1.0),
+            opacity,
+        );
+        let face_uvs = map_mc_skin_face_uvs(part.skin_part, skin_rect);
+
+        push_entity_box_uv(
+            out,
+            mat,
+            size,
+            cam_pos,
+            face_uvs,
+            color,
+            FULL_BRIGHT_LIGHT,
+        );
+
+        if emissive > 0.35 && !part.is_overlay {
+            let em_col = pack_rgba8(tint[0], tint[1], tint[2], (emissive * 0.45).min(0.9));
+            push_entity_box_uv(
+                additive_out,
+                mat,
+                size * 1.03,
+                cam_pos,
+                [white_uv; 6],
+                em_col,
+                FULL_BRIGHT_LIGHT,
+            );
+        }
+
+        if selected_bone == Some(part.bone) && !part.is_overlay {
+            let glow = pack_rgba8(1.0, 0.85, 0.2, 0.32);
+            push_entity_box_uv(
+                additive_out,
+                mat,
+                size * 1.06,
+                cam_pos,
+                [white_uv; 6],
+                glow,
+                FULL_BRIGHT_LIGHT,
+            );
+        }
+        idx += 1;
     }
 }
 
@@ -2916,5 +3380,6131 @@ pub fn push_agent_health_bar(
             fill_col,
             FULL_BRIGHT_LIGHT,
         );
+    }
+}
+
+// ============================================================================
+// Minecraft Dungeons — Isometric ARPG 3D Combat, Telegraph & Loot VFX
+// ============================================================================
+
+/// Appends a crisp glowing ground ring (with optional expanding inner fill progress disc)
+/// for Click-to-Move markers, Creeper fuse danger zones, Boss Seismic Slam / Ember Ring
+/// telegraphs, Shock Powder shockwaves, and Harvester blasts.
+#[allow(clippy::too_many_arguments)]
+pub fn push_dungeons_ground_ring(
+    additive_out: &mut Vec<Vertex>,
+    debug_lines: &mut Vec<[f32; 8]>,
+    center: Vec3,
+    radius: f32,
+    progress: f32,
+    rgb: [f32; 3],
+    alpha: f32,
+    fill_progress: bool,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) {
+    let r = radius.max(0.2);
+    let y = center.y + 0.065;
+    let segs = 28usize;
+    let ring_w = (r * 0.11).clamp(0.10, 0.34);
+    let r_in = (r - ring_w).max(0.05);
+    let outer_col = pack_rgba8(rgb[0], rgb[1], rgb[2], alpha.clamp(0.05, 0.95));
+    let line_alpha = (alpha.clamp(0.15, 1.0) * 255.0).round() as u32;
+    let line_argb = (line_alpha << 24)
+        | (((rgb[0].clamp(0.0, 1.0) * 255.0) as u32) << 16)
+        | (((rgb[1].clamp(0.0, 1.0) * 255.0) as u32) << 8)
+        | ((rgb[2].clamp(0.0, 1.0) * 255.0) as u32);
+
+    let prog = progress.clamp(0.0, 1.0);
+    let fill_r = if fill_progress { (r * prog).max(0.12) } else { 0.0 };
+    let fill_col = pack_rgba8(
+        (rgb[0] * 1.1).min(1.0),
+        (rgb[1] * 1.1).min(1.0),
+        (rgb[2] * 1.1).min(1.0),
+        (alpha * (0.22 + 0.36 * prog)).clamp(0.06, 0.62),
+    );
+    let fill_edge_col = pack_rgba8(
+        (rgb[0] * 1.15).min(1.0),
+        (rgb[1] * 1.15).min(1.0),
+        (rgb[2] * 1.15).min(1.0),
+        (alpha * 0.78).clamp(0.12, 0.88),
+    );
+
+    for i in 0..segs {
+        let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let a1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+        let d0 = Vec3::new(a0.cos(), 0.0, a0.sin());
+        let d1 = Vec3::new(a1.cos(), 0.0, a1.sin());
+
+        let o0 = Vec3::new(center.x + d0.x * r, y, center.z + d0.z * r);
+        let o1 = Vec3::new(center.x + d1.x * r, y, center.z + d1.z * r);
+        let i0 = Vec3::new(center.x + d0.x * r_in, y, center.z + d0.z * r_in);
+        let i1 = Vec3::new(center.x + d1.x * r_in, y, center.z + d1.z * r_in);
+
+        // CCW facing +Y (visible from overhead isometric camera)
+        push_additive_quad(additive_out, i0, i1, o1, o0, cam_pos, white_uv, outer_col);
+        push_line(debug_lines, o0, o1, cam_pos, line_argb, 2.2);
+
+        if fill_progress && fill_r > 0.14 {
+            let f_in = 0.05;
+            let fi0 = Vec3::new(center.x + d0.x * f_in, y + 0.015, center.z + d0.z * f_in);
+            let fi1 = Vec3::new(center.x + d1.x * f_in, y + 0.015, center.z + d1.z * f_in);
+            let fo0 = Vec3::new(center.x + d0.x * fill_r, y + 0.015, center.z + d0.z * fill_r);
+            let fo1 = Vec3::new(center.x + d1.x * fill_r, y + 0.015, center.z + d1.z * fill_r);
+            push_additive_quad(additive_out, fi0, fi1, fo1, fo0, cam_pos, white_uv, fill_col);
+
+            let rim_in = (fill_r - 0.16).max(0.06);
+            let ri0 = Vec3::new(center.x + d0.x * rim_in, y + 0.025, center.z + d0.z * rim_in);
+            let ri1 = Vec3::new(center.x + d1.x * rim_in, y + 0.025, center.z + d1.z * rim_in);
+            push_additive_quad(
+                additive_out,
+                ri0,
+                ri1,
+                fo1 + Vec3::Y * 0.01,
+                fo0 + Vec3::Y * 0.01,
+                cam_pos,
+                white_uv,
+                fill_edge_col,
+            );
+        }
+    }
+}
+
+/// Packs normalized `0.0..=1.0` RGBA floats into `0xAARRGGBB` (`ARGB8`) for `push_line`.
+#[inline]
+fn pack_argb8(r: f32, g: f32, b: f32, a: f32) -> u32 {
+    let f = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (f(a) << 24) | (f(r) << 16) | (f(g) << 8) | f(b)
+}
+
+/// Appends a single additive quad with per-vertex RGBA8 colors in camera-relative coordinates,
+/// automatically oriented CCW toward `cam_pos` so volumetric ribbons & arcs never backface-cull.
+#[allow(clippy::too_many_arguments)]
+fn push_additive_quad_grad(
+    out: &mut Vec<Vertex>,
+    p0: Vec3,
+    c0: u32,
+    p1: Vec3,
+    c1: u32,
+    p2: Vec3,
+    c2: u32,
+    p3: Vec3,
+    c3: u32,
+    cam_pos: Vec3,
+    uv_rect: [f32; 4],
+) {
+    let [u0, v0, u1, v1] = uv_rect;
+    let front_facing = (p1 - p0).cross(p3 - p0).dot(cam_pos - p0) >= 0.0;
+    let verts = if front_facing {
+        [
+            (p0, [u0, v1], c0),
+            (p1, [u1, v1], c1),
+            (p2, [u1, v0], c2),
+            (p3, [u0, v0], c3),
+        ]
+    } else {
+        [
+            (p0, [u0, v1], c0),
+            (p3, [u0, v0], c3),
+            (p2, [u1, v0], c2),
+            (p1, [u1, v1], c1),
+        ]
+    };
+    for (p, uv, color) in verts {
+        out.push(Vertex {
+            pos: (p - cam_pos).to_array(),
+            uv,
+            layer: 0,
+            color,
+            light: FULL_BRIGHT_LIGHT,
+            normal: [0, 127, 0, -127],
+            glint_uv: [0.0, 0.0],
+        });
+    }
+}
+
+/// Appends a camera-facing additive billboard square centered at `center`.
+#[allow(clippy::too_many_arguments)]
+fn push_additive_billboard(
+    out: &mut Vec<Vertex>,
+    center: Vec3,
+    half_size: f32,
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+    uv_rect: [f32; 4],
+    color: u32,
+) {
+    let rx = cam_right * half_size;
+    let uy = cam_up * half_size;
+    push_additive_quad(
+        out,
+        center - rx - uy,
+        center + rx - uy,
+        center + rx + uy,
+        center - rx + uy,
+        cam_pos,
+        uv_rect,
+        color,
+    );
+}
+
+/// Appends a horizontal additive quad automatically wound CCW facing `+Y` for overhead visibility.
+#[allow(clippy::too_many_arguments)]
+fn push_ground_quad_up(
+    out: &mut Vec<Vertex>,
+    p0: Vec3,
+    p1: Vec3,
+    p2: Vec3,
+    p3: Vec3,
+    cam_pos: Vec3,
+    uv_rect: [f32; 4],
+    color: u32,
+) {
+    if (p1 - p0).cross(p3 - p0).y >= 0.0 {
+        push_additive_quad(out, p0, p1, p2, p3, cam_pos, uv_rect, color);
+    } else {
+        push_additive_quad(out, p0, p3, p2, p1, cam_pos, uv_rect, color);
+    }
+}
+
+/// Appends a glowing curved 3D blade sweep ribbon for Melee Combo 1, 2, and full 360° Swirling Combo 3.
+#[allow(clippy::too_many_arguments)]
+pub fn push_dungeons_slash_arc(
+    additive_out: &mut Vec<Vertex>,
+    debug_lines: &mut Vec<[f32; 8]>,
+    arc: &studio_gameplay::DungeonsSlashArc,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) {
+    let prog = (arc.elapsed_s / arc.duration_s.max(0.05)).clamp(0.0, 1.0);
+    let fade = (1.0 - prog).powf(0.62);
+    if fade <= 0.02 {
+        return;
+    }
+    let ease = 1.0 - (1.0 - prog).powi(3);
+
+    let yr = arc.yaw_deg.to_radians();
+    let fwd = Vec3::new(-yr.sin(), 0.0, yr.cos()).normalize_or(Vec3::Z);
+    let base_ang = fwd.z.atan2(fwd.x);
+    let total_rad = arc.arc_deg.to_radians().clamp(0.45, std::f32::consts::TAU);
+    let is_full_spin = arc.arc_deg >= 350.0 || arc.combo_step >= 3;
+
+    let (outer_rgb, core_rgb, shock_rgb) = if is_full_spin && arc.swirling {
+        ([0.32, 0.86, 1.0], [0.92, 0.68, 1.0], [0.58, 0.34, 1.0])
+    } else if is_full_spin {
+        ([1.0, 0.52, 0.14], [1.0, 0.94, 0.62], [1.0, 0.34, 0.10])
+    } else {
+        match arc.combo_step {
+            // Hit 1: Forehand Diagonal Cleave — crisp steel-cyan-white leading crescent
+            1 => ([0.44, 0.88, 1.0], [0.95, 0.99, 1.0], [0.22, 0.64, 0.98]),
+            // Hit 2: Reverse Backhand Slash — fiery gold-amber leading core
+            2 => ([1.0, 0.72, 0.20], [1.0, 0.96, 0.74], [0.98, 0.44, 0.14]),
+            _ => ([1.0, 0.56, 0.18], [1.0, 0.94, 0.60], [1.0, 0.36, 0.12]),
+        }
+    };
+
+    if is_full_spin {
+        // ── Hit 3: 360° Whirlwind Finisher (Double-Tiered Circular Vortex + Ground Shock Ring) ──
+        let segs: usize = 28;
+        let spin_phase = base_ang - prog * std::f32::consts::TAU * 0.85;
+        let active_span = std::f32::consts::TAU * (0.62 + 0.38 * ease).min(1.0);
+        let r_outer = arc.radius * (0.84 + 0.24 * ease);
+        let r_inner = (r_outer * 0.46).max(0.45);
+        let r_core = r_outer * 0.84;
+
+        let line_outer_argb = pack_argb8(outer_rgb[0], outer_rgb[1], outer_rgb[2], fade * 0.94);
+        let line_core_argb = pack_argb8(core_rgb[0], core_rgb[1], core_rgb[2], fade);
+
+        // Tier 1: Upper waist-level 360° swirling blade ribbon with energy undulation
+        for i in 0..segs {
+            let u0 = i as f32 / segs as f32;
+            let u1 = (i + 1) as f32 / segs as f32;
+            let a0 = spin_phase - active_span * u0;
+            let a1 = spin_phase - active_span * u1;
+
+            let wave0 = (a0 * 2.0 + prog * std::f32::consts::TAU * 1.5).sin() * 0.15;
+            let wave1 = (a1 * 2.0 + prog * std::f32::consts::TAU * 1.5).sin() * 0.15;
+            let y0 = arc.center.y + wave0;
+            let y1 = arc.center.y + wave1;
+
+            let trail0 = (0.18 + u0.powf(0.75) * 0.82).clamp(0.15, 1.0);
+            let trail1 = (0.18 + u1.powf(0.75) * 0.82).clamp(0.15, 1.0);
+            let a_mid = fade * ((trail0 + trail1) * 0.5);
+
+            let d0 = Vec3::new(a0.cos(), 0.0, a0.sin());
+            let d1 = Vec3::new(a1.cos(), 0.0, a1.sin());
+            let ri0 = r_outer - (r_outer - r_inner) * trail0;
+            let ri1 = r_outer - (r_outer - r_inner) * trail1;
+
+            let p_in0 = Vec3::new(arc.center.x + d0.x * ri0, y0, arc.center.z + d0.z * ri0);
+            let p_in1 = Vec3::new(arc.center.x + d1.x * ri1, y1, arc.center.z + d1.z * ri1);
+            let p_out0 = Vec3::new(arc.center.x + d0.x * r_outer, y0, arc.center.z + d0.z * r_outer);
+            let p_out1 = Vec3::new(arc.center.x + d1.x * r_outer, y1, arc.center.z + d1.z * r_outer);
+
+            let col_in = pack_rgba8(shock_rgb[0], shock_rgb[1], shock_rgb[2], (a_mid * 0.14).min(0.32));
+            let col_out = pack_rgba8(outer_rgb[0], outer_rgb[1], outer_rgb[2], (a_mid * 0.78).min(0.92));
+            // a1 < a0 => (in1, in0, out0, out1) faces +Y
+            push_additive_quad_grad(
+                additive_out,
+                p_in1,
+                col_in,
+                p_in0,
+                col_in,
+                p_out0,
+                col_out,
+                p_out1,
+                col_out,
+                cam_pos,
+                white_uv,
+            );
+
+            // Blazing outer leading crescent core
+            let rc_out = r_outer * 1.03;
+            let c_in0 = Vec3::new(arc.center.x + d0.x * r_core, y0 + 0.04, arc.center.z + d0.z * r_core);
+            let c_in1 = Vec3::new(arc.center.x + d1.x * r_core, y1 + 0.04, arc.center.z + d1.z * r_core);
+            let c_out0 = Vec3::new(arc.center.x + d0.x * rc_out, y0 + 0.04, arc.center.z + d0.z * rc_out);
+            let c_out1 = Vec3::new(arc.center.x + d1.x * rc_out, y1 + 0.04, arc.center.z + d1.z * rc_out);
+            let core_in = pack_rgba8(outer_rgb[0], outer_rgb[1], outer_rgb[2], (a_mid * 0.35).min(0.55));
+            let core_out = pack_rgba8(core_rgb[0], core_rgb[1], core_rgb[2], (a_mid * 1.15).min(0.98));
+            push_additive_quad_grad(
+                additive_out,
+                c_in1,
+                core_in,
+                c_in0,
+                core_in,
+                c_out0,
+                core_out,
+                c_out1,
+                core_out,
+                cam_pos,
+                white_uv,
+            );
+
+            let lw = if u1 > 0.55 { 3.2 } else { 2.2 };
+            push_line(debug_lines, p_out0, p_out1, cam_pos, line_outer_argb, lw);
+            if u1 > 0.45 {
+                push_line(debug_lines, c_out0, c_out1, cam_pos, line_core_argb, 2.2);
+            }
+        }
+
+        // Tier 2: Lower ground shockwave ring expanding across the floor
+        let y_ground = arc.center.y - 0.92;
+        let r_shock_out = arc.radius * (0.48 + 0.68 * ease);
+        let r_shock_in = (r_shock_out * 0.62).max(0.28);
+        let shock_segs = 28usize;
+        let shock_in_col = pack_rgba8(shock_rgb[0], shock_rgb[1], shock_rgb[2], (fade * 0.08).min(0.22));
+        let shock_out_col = pack_rgba8(outer_rgb[0], outer_rgb[1], outer_rgb[2], (fade * 0.64).min(0.84));
+        let shock_line_argb = pack_argb8(core_rgb[0], core_rgb[1], core_rgb[2], fade * 0.82);
+
+        for i in 0..shock_segs {
+            let a0 = (i as f32 / shock_segs as f32) * std::f32::consts::TAU;
+            let a1 = ((i + 1) as f32 / shock_segs as f32) * std::f32::consts::TAU;
+            let d0 = Vec3::new(a0.cos(), 0.0, a0.sin());
+            let d1 = Vec3::new(a1.cos(), 0.0, a1.sin());
+            let gi0 = Vec3::new(arc.center.x + d0.x * r_shock_in, y_ground, arc.center.z + d0.z * r_shock_in);
+            let gi1 = Vec3::new(arc.center.x + d1.x * r_shock_in, y_ground, arc.center.z + d1.z * r_shock_in);
+            let go0 = Vec3::new(arc.center.x + d0.x * r_shock_out, y_ground, arc.center.z + d0.z * r_shock_out);
+            let go1 = Vec3::new(arc.center.x + d1.x * r_shock_out, y_ground, arc.center.z + d1.z * r_shock_out);
+            push_additive_quad_grad(
+                additive_out,
+                gi0,
+                shock_in_col,
+                gi1,
+                shock_in_col,
+                go1,
+                shock_out_col,
+                go0,
+                shock_out_col,
+                cam_pos,
+                white_uv,
+            );
+            push_line(debug_lines, go0, go1, cam_pos, shock_line_argb, 2.2);
+        }
+
+        // Tangential vortex energy flare sparks radiating off the whirlwind
+        let spark_col = pack_rgba8(core_rgb[0], core_rgb[1], core_rgb[2], (fade * 0.90).min(0.96));
+        let spark_line = pack_argb8(core_rgb[0], core_rgb[1], core_rgb[2], fade * 0.92);
+        for k in 0..8 {
+            let ang = spin_phase - (k as f32 / 8.0) * std::f32::consts::TAU;
+            let rad = Vec3::new(ang.cos(), 0.0, ang.sin());
+            let tan = Vec3::new(ang.sin(), 0.0, -ang.cos());
+            let sp_base = Vec3::new(
+                arc.center.x + rad.x * (r_outer * (0.94 + 0.10 * ease)),
+                arc.center.y + ((k % 3) as f32 - 1.0) * 0.16,
+                arc.center.z + rad.z * (r_outer * (0.94 + 0.10 * ease)),
+            );
+            let sp_tip = sp_base + (tan * 0.42 + rad * 0.24) * (0.65 + 0.35 * prog);
+            let w = rad * 0.055;
+            push_ground_quad_up(
+                additive_out,
+                sp_base - w,
+                sp_base + w,
+                sp_tip + w * 0.25,
+                sp_tip - w * 0.25,
+                cam_pos,
+                white_uv,
+                spark_col,
+            );
+            push_line(debug_lines, sp_base, sp_tip, cam_pos, spark_line, 2.0);
+        }
+        return;
+    }
+
+    // ── Hit 1 (Forehand Diagonal Downward-Left) & Hit 2 (Reverse Backhand Upward-Right) ──
+    let sweep_dir = if arc.combo_step == 2 { -1.0f32 } else { 1.0f32 };
+    let tilt_amp = if arc.combo_step == 2 { 0.36f32 } else { 0.42f32 };
+    // Hit 1 (sweep_dir = +1): starts high-right (base_ang + half) -> sweeps downward-left (base_ang - half)
+    // Hit 2 (sweep_dir = -1): starts low-left (base_ang - half) -> sweeps upward-right (base_ang + half)
+    let start_ang = base_ang + sweep_dir * (total_rad * 0.54);
+    let active_span = total_rad * (0.44 + 0.60 * ease).min(1.06);
+
+    let segs: usize = 18;
+    let r_outer = arc.radius * (0.86 + 0.22 * ease);
+    let r_inner = (r_outer * 0.42).max(0.42);
+    let r_core = r_outer * 0.81;
+
+    let line_outer_argb = pack_argb8(outer_rgb[0], outer_rgb[1], outer_rgb[2], fade * 0.92);
+    let line_core_argb = pack_argb8(core_rgb[0], core_rgb[1], core_rgb[2], fade);
+
+    for i in 0..segs {
+        let u0 = i as f32 / segs as f32;
+        let u1 = (i + 1) as f32 / segs as f32;
+        let a0 = start_ang - sweep_dir * active_span * u0;
+        let a1 = start_ang - sweep_dir * active_span * u1;
+
+        // Crescent blade width profile: razor-thin tail, fat glowing belly, pointed leading tip
+        let width_env = |u: f32| -> f32 {
+            let lead_taper = if u > 0.88 {
+                (1.0 - (u - 0.88) / 0.12 * 0.32).max(0.55)
+            } else {
+                1.0
+            };
+            (u.powf(0.72) * lead_taper).clamp(0.08, 1.0)
+        };
+        let w0 = width_env(u0);
+        let w1 = width_env(u1);
+        let trail0 = (u0 * 1.18).clamp(0.10, 1.0);
+        let trail1 = (u1 * 1.18).clamp(0.10, 1.0);
+        let seg_alpha = fade * ((trail0 + trail1) * 0.5);
+
+        // Hit 1 (sweep_dir = +1): y descends +0.5*tilt -> -0.5*tilt (downward-left cleave)
+        // Hit 2 (sweep_dir = -1): y ascends -0.5*tilt -> +0.5*tilt (upward-right backhand)
+        let y0 = arc.center.y + (0.5 - u0) * tilt_amp * sweep_dir;
+        let y1 = arc.center.y + (0.5 - u1) * tilt_amp * sweep_dir;
+
+        let d0 = Vec3::new(a0.cos(), 0.0, a0.sin());
+        let d1 = Vec3::new(a1.cos(), 0.0, a1.sin());
+
+        let ri0 = r_outer - (r_outer - r_inner) * w0;
+        let ri1 = r_outer - (r_outer - r_inner) * w1;
+
+        let p_in0 = Vec3::new(arc.center.x + d0.x * ri0, y0, arc.center.z + d0.z * ri0);
+        let p_in1 = Vec3::new(arc.center.x + d1.x * ri1, y1, arc.center.z + d1.z * ri1);
+        let p_out0 = Vec3::new(arc.center.x + d0.x * r_outer, y0, arc.center.z + d0.z * r_outer);
+        let p_out1 = Vec3::new(arc.center.x + d1.x * r_outer, y1, arc.center.z + d1.z * r_outer);
+
+        let col_in = pack_rgba8(shock_rgb[0], shock_rgb[1], shock_rgb[2], (seg_alpha * 0.10).min(0.28));
+        let col_out = pack_rgba8(outer_rgb[0], outer_rgb[1], outer_rgb[2], (seg_alpha * 0.78).min(0.92));
+
+        if a1 >= a0 {
+            push_additive_quad_grad(
+                additive_out,
+                p_in0,
+                col_in,
+                p_in1,
+                col_in,
+                p_out1,
+                col_out,
+                p_out0,
+                col_out,
+                cam_pos,
+                white_uv,
+            );
+        } else {
+            push_additive_quad_grad(
+                additive_out,
+                p_in1,
+                col_in,
+                p_in0,
+                col_in,
+                p_out0,
+                col_out,
+                p_out1,
+                col_out,
+                cam_pos,
+                white_uv,
+            );
+        }
+
+        // Blazing leading crescent core ribbon
+        let rc0 = r_outer - (r_outer - r_core) * w0;
+        let rc1 = r_outer - (r_outer - r_core) * w1;
+        let r_tip = r_outer * 1.035;
+        let c_in0 = Vec3::new(arc.center.x + d0.x * rc0, y0 + 0.035, arc.center.z + d0.z * rc0);
+        let c_in1 = Vec3::new(arc.center.x + d1.x * rc1, y1 + 0.035, arc.center.z + d1.z * rc1);
+        let c_out0 = Vec3::new(arc.center.x + d0.x * r_tip, y0 + 0.035, arc.center.z + d0.z * r_tip);
+        let c_out1 = Vec3::new(arc.center.x + d1.x * r_tip, y1 + 0.035, arc.center.z + d1.z * r_tip);
+
+        let core_in = pack_rgba8(outer_rgb[0], outer_rgb[1], outer_rgb[2], (seg_alpha * 0.36).min(0.60));
+        let core_out = pack_rgba8(core_rgb[0], core_rgb[1], core_rgb[2], (seg_alpha * 1.25).min(0.98));
+
+        if a1 >= a0 {
+            push_additive_quad_grad(
+                additive_out,
+                c_in0,
+                core_in,
+                c_in1,
+                core_in,
+                c_out1,
+                core_out,
+                c_out0,
+                core_out,
+                cam_pos,
+                white_uv,
+            );
+        } else {
+            push_additive_quad_grad(
+                additive_out,
+                c_in1,
+                core_in,
+                c_in0,
+                core_in,
+                c_out0,
+                core_out,
+                c_out1,
+                core_out,
+                cam_pos,
+                white_uv,
+            );
+        }
+
+        let lw = if u1 > 0.55 { 3.0 } else { 2.1 };
+        push_line(debug_lines, p_out0, p_out1, cam_pos, line_outer_argb, lw);
+        if u1 > 0.50 {
+            push_line(debug_lines, c_out0, c_out1, cam_pos, line_core_argb, 2.2);
+        }
+    }
+
+    // Subtle trailing spark flecks along the leading crescent edge
+    let fleck_col = pack_rgba8(core_rgb[0], core_rgb[1], core_rgb[2], (fade * 0.92).min(0.98));
+    let fleck_line = pack_argb8(core_rgb[0], core_rgb[1], core_rgb[2], fade * 0.90);
+    for (idx, u_frac) in [0.96f32, 0.86, 0.75, 0.64].into_iter().enumerate() {
+        let a = start_ang - sweep_dir * active_span * u_frac;
+        let rad = Vec3::new(a.cos(), 0.0, a.sin());
+        // Tangent pointing backward against sweep motion so flecks trail kinetically
+        let trail_tan = Vec3::new(-a.sin(), 0.0, a.cos()) * sweep_dir;
+        let radial_jitter = 1.02 + (idx as f32 * 0.045) + prog * 0.08;
+        let y_f = arc.center.y
+            + (0.5 - u_frac) * tilt_amp * sweep_dir
+            + ((idx as f32 - 1.5) * 0.07);
+        let head = Vec3::new(
+            arc.center.x + rad.x * r_outer * radial_jitter,
+            y_f,
+            arc.center.z + rad.z * r_outer * radial_jitter,
+        );
+        let tail = head + trail_tan * (0.28 + 0.14 * prog) + rad * 0.08;
+        let half_w = rad * 0.042;
+        push_ground_quad_up(
+            additive_out,
+            head - half_w,
+            head + half_w,
+            tail + half_w * 0.25,
+            tail - half_w * 0.25,
+            cam_pos,
+            white_uv,
+            fleck_col,
+        );
+        push_line(debug_lines, head, tail, cam_pos, fleck_line, 1.9);
+    }
+}
+
+/// Appends a jagged glowing electric-cyan vertical lightning pillar from sky to `center`
+/// for the `Lightning Rod` artifact!
+#[allow(clippy::too_many_arguments)]
+pub fn push_dungeons_lightning_bolt(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    debug_lines: &mut Vec<[f32; 8]>,
+    center: Vec3,
+    bolt_id: u32,
+    progress: f32,
+    time_s: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    let fade = (1.0 - progress.clamp(0.0, 1.0)).powf(0.55);
+    if fade <= 0.02 {
+        return;
+    }
+
+    let sky_height = 17.5f32;
+    let segs = 10usize;
+    let jitter_step = (time_s * 24.0).floor();
+    let mut pts = Vec::with_capacity(segs + 1);
+    for i in 0..=segs {
+        let u = i as f32 / segs as f32;
+        let y = center.y + 0.1 + sky_height * u;
+        let (jx, jz) = if i == 0 || i == segs {
+            (0.0, 0.0)
+        } else {
+            let s = bolt_id as f32 * 19.3 + i as f32 * 7.13 + jitter_step * 3.7;
+            let amp = 0.65 * (1.0 - (u - 0.5).abs()).max(0.3);
+            ((s * 12.9898).sin() * amp, (s * 78.233).cos() * amp)
+        };
+        pts.push(Vec3::new(center.x + jx, y, center.z + jz));
+    }
+
+    let core_col = pack_rgba8(0.88, 0.99, 1.0, fade.min(1.0));
+    let glow_col = pack_rgba8(0.24, 0.88, 1.0, (fade * 0.68).clamp(0.05, 0.82));
+    let halo_col = pack_rgba8(0.45, 0.94, 1.0, (fade * 0.42).clamp(0.04, 0.55));
+    let line_col = (((fade * 255.0) as u32) << 24) | 0x00A8_F8FF;
+
+    let half_glow = 0.34 * (0.6 + 0.4 * fade);
+    let half_halo = 0.72 * (0.6 + 0.4 * fade);
+
+    for seg in pts.windows(2) {
+        let a = seg[0];
+        let b = seg[1];
+        let delta = b - a;
+        let len = delta.length();
+        if len < 1e-4 {
+            continue;
+        }
+        let dir = delta / len;
+        let rot = Quat::from_rotation_arc(Vec3::Y, dir);
+        // Blazing white-cyan solid inner bolt core
+        push_entity_box_uv(
+            entity_out,
+            Mat4::from_translation(a + delta * 0.5) * Mat4::from_quat(rot),
+            Vec3::new(0.14 * fade.max(0.45), len + 0.08, 0.14 * fade.max(0.45)),
+            cam_pos,
+            [white_uv; 6],
+            core_col,
+            FULL_BRIGHT_LIGHT,
+        );
+        // Camera-facing electric-cyan outer glow ribbon & wide plasma halo
+        push_additive_quad(
+            additive_out,
+            a - cam_right * half_glow,
+            a + cam_right * half_glow,
+            b + cam_right * half_glow,
+            b - cam_right * half_glow,
+            cam_pos,
+            white_uv,
+            glow_col,
+        );
+        push_additive_quad(
+            additive_out,
+            a - cam_right * half_halo,
+            a + cam_right * half_halo,
+            b + cam_right * half_halo,
+            b - cam_right * half_halo,
+            cam_pos,
+            white_uv,
+            halo_col,
+        );
+        push_line(debug_lines, a, b, cam_pos, line_col, 3.0);
+    }
+
+    // Two crackling forked tendrils branching off mid-bolt
+    for (idx, side) in [(4usize, 1.0f32), (6usize, -1.0f32)] {
+        if let Some(&root) = pts.get(idx) {
+            let mid = root + Vec3::new(side * 1.15, -1.4, -side * 0.85);
+            let tip = mid + Vec3::new(side * 0.95, -1.7, side * 0.65);
+            for (p0, p1) in [(root, mid), (mid, tip)] {
+                let w = 0.14 * fade;
+                push_additive_quad(
+                    additive_out,
+                    p0 - cam_right * w,
+                    p0 + cam_right * w,
+                    p1 + cam_right * w,
+                    p1 - cam_right * w,
+                    cam_pos,
+                    white_uv,
+                    glow_col,
+                );
+                push_line(debug_lines, p0, p1, cam_pos, line_col, 2.0);
+            }
+        }
+    }
+
+    // Impact flash flare at strike point
+    let flare = 1.85 * (0.4 + 0.6 * fade);
+    let flash_pos = center + Vec3::Y * 0.55;
+    push_additive_quad(
+        additive_out,
+        flash_pos - cam_right * flare - cam_up * flare,
+        flash_pos + cam_right * flare - cam_up * flare,
+        flash_pos + cam_right * flare + cam_up * flare,
+        flash_pos - cam_right * flare + cam_up * flare,
+        cam_pos,
+        white_uv,
+        pack_rgba8(0.65, 0.96, 1.0, (fade * 0.72).clamp(0.05, 0.80)),
+    );
+}
+
+/// Appends a spinning 3D Dungeons loot drop (Emerald, Arrow, Bread, Soul Orb, or Gear Item)
+/// plus a towering Diablo-style vertical rarity light beam for Rare & Unique gear!
+#[allow(clippy::too_many_arguments)]
+pub fn push_dungeons_loot_drop(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    drop: &studio_gameplay::DungeonsLootDrop,
+    time_s: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    use studio_gameplay::{DungeonsLootKind, ItemRarity};
+
+    let bob = (time_s * 3.6 + drop.id as f32 * 1.37).sin() * 0.11;
+    let spin = time_s * 2.8 + drop.id as f32 * 0.91;
+    let pos = drop.pos + Vec3::new(0.0, 0.28 + bob, 0.0);
+    let rot = Mat4::from_translation(pos) * Mat4::from_rotation_y(spin);
+
+    match &drop.kind {
+        DungeonsLootKind::Emeralds(_) => {
+            // Faceted glowing emerald gem
+            push_entity_box_uv(
+                entity_out,
+                rot * Mat4::from_rotation_z(0.22),
+                Vec3::new(0.24, 0.36, 0.14),
+                cam_pos,
+                [white_uv; 6],
+                pack_rgba8(0.18, 0.86, 0.42, 1.0),
+                FULL_BRIGHT_LIGHT,
+            );
+            push_entity_box_uv(
+                entity_out,
+                rot,
+                Vec3::new(0.14, 0.22, 0.18),
+                cam_pos,
+                [white_uv; 6],
+                pack_rgba8(0.62, 1.0, 0.74, 1.0),
+                FULL_BRIGHT_LIGHT,
+            );
+            let s = 0.36;
+            push_additive_quad(
+                additive_out,
+                pos - cam_right * s - cam_up * s,
+                pos + cam_right * s - cam_up * s,
+                pos + cam_right * s + cam_up * s,
+                pos - cam_right * s + cam_up * s,
+                cam_pos,
+                white_uv,
+                pack_rgba8(0.22, 0.92, 0.46, 0.36),
+            );
+        }
+        DungeonsLootKind::Arrows(_) => {
+            let tilted = rot * Mat4::from_rotation_z(0.62);
+            push_entity_box_uv(
+                entity_out,
+                tilted,
+                Vec3::new(0.08, 0.52, 0.08),
+                cam_pos,
+                [white_uv; 6],
+                pack_rgba8(0.62, 0.46, 0.26, 1.0),
+                FULL_BRIGHT_LIGHT,
+            );
+            push_entity_box_uv(
+                entity_out,
+                tilted * Mat4::from_translation(Vec3::new(0.0, 0.26, 0.0)),
+                Vec3::new(0.14, 0.14, 0.14),
+                cam_pos,
+                [white_uv; 6],
+                pack_rgba8(0.84, 0.88, 0.92, 1.0),
+                FULL_BRIGHT_LIGHT,
+            );
+            push_entity_box_uv(
+                entity_out,
+                tilted * Mat4::from_translation(Vec3::new(0.0, -0.22, 0.0)),
+                Vec3::new(0.18, 0.12, 0.06),
+                cam_pos,
+                [white_uv; 6],
+                pack_rgba8(0.96, 0.96, 0.98, 1.0),
+                FULL_BRIGHT_LIGHT,
+            );
+        }
+        DungeonsLootKind::FoodBread(_) => {
+            push_entity_box_uv(
+                entity_out,
+                rot,
+                Vec3::new(0.42, 0.22, 0.24),
+                cam_pos,
+                [white_uv; 6],
+                pack_rgba8(0.82, 0.56, 0.24, 1.0),
+                FULL_BRIGHT_LIGHT,
+            );
+            push_entity_box_uv(
+                entity_out,
+                rot * Mat4::from_translation(Vec3::new(0.0, 0.09, 0.0)),
+                Vec3::new(0.36, 0.08, 0.20),
+                cam_pos,
+                [white_uv; 6],
+                pack_rgba8(0.94, 0.72, 0.36, 1.0),
+                FULL_BRIGHT_LIGHT,
+            );
+        }
+        DungeonsLootKind::SoulOrb(_) => {
+            let pulse = 0.88 + 0.18 * (time_s * 6.5 + drop.id as f32).sin();
+            push_entity_box_uv(
+                entity_out,
+                rot * Mat4::from_rotation_x(spin * 0.7),
+                Vec3::splat(0.24 * pulse),
+                cam_pos,
+                [white_uv; 6],
+                pack_rgba8(0.32, 0.92, 1.0, 1.0),
+                FULL_BRIGHT_LIGHT,
+            );
+            let s = 0.48 * pulse;
+            push_additive_quad(
+                additive_out,
+                pos - cam_right * s - cam_up * s,
+                pos + cam_right * s - cam_up * s,
+                pos + cam_right * s + cam_up * s,
+                pos - cam_right * s + cam_up * s,
+                cam_pos,
+                white_uv,
+                pack_rgba8(0.26, 0.88, 1.0, 0.55),
+            );
+        }
+        DungeonsLootKind::GearItem(item) => {
+            let rgb = item.rarity.beam_rgb();
+            let main_col = pack_rgba8(rgb[0], rgb[1], rgb[2], 1.0);
+            let trim_col = pack_rgba8(
+                (rgb[0] * 0.45 + 0.55).min(1.0),
+                (rgb[1] * 0.45 + 0.55).min(1.0),
+                (rgb[2] * 0.45 + 0.55).min(1.0),
+                1.0,
+            );
+            // Spinning stylized loot chest/relic box
+            push_entity_box_uv(
+                entity_out,
+                rot,
+                Vec3::new(0.42, 0.34, 0.42),
+                cam_pos,
+                [white_uv; 6],
+                main_col,
+                FULL_BRIGHT_LIGHT,
+            );
+            push_entity_box_uv(
+                entity_out,
+                rot * Mat4::from_translation(Vec3::new(0.0, 0.04, 0.0)),
+                Vec3::new(0.46, 0.10, 0.46),
+                cam_pos,
+                [white_uv; 6],
+                trim_col,
+                FULL_BRIGHT_LIGHT,
+            );
+
+            // Tall Diablo-style vertical rarity light beam!
+            let (beam_h, beam_w, beam_alpha) = match item.rarity {
+                ItemRarity::Unique => (9.5f32, 0.42f32, 0.52f32),
+                ItemRarity::Rare => (6.4f32, 0.28f32, 0.38f32),
+                ItemRarity::Common => (2.8f32, 0.16f32, 0.22f32),
+            };
+            let base = Vec3::new(drop.pos.x, drop.pos.y + 0.05, drop.pos.z);
+            let top = base + Vec3::Y * beam_h;
+            let bot_col = pack_rgba8(rgb[0], rgb[1], rgb[2], beam_alpha);
+            let mid_col = pack_rgba8(rgb[0], rgb[1], rgb[2], beam_alpha * 0.55);
+            let top_col = pack_rgba8(rgb[0], rgb[1], rgb[2], 0.02);
+            let mid = base + Vec3::Y * (beam_h * 0.42);
+
+            // Camera-aligned vertical pillar + perpendicular cross sheet
+            for axis in [cam_right, Vec3::X, Vec3::Z] {
+                let flat_axis = Vec3::new(axis.x, 0.0, axis.z).normalize_or(Vec3::X);
+                let w_bot = flat_axis * beam_w;
+                let w_mid = flat_axis * (beam_w * 0.72);
+                let w_top = flat_axis * (beam_w * 0.25);
+
+                // Lower intense half
+                let [u0, v0, u1, v1] = white_uv;
+                for (p, uv, color) in [
+                    (base - w_bot, [u0, v1], bot_col),
+                    (base + w_bot, [u1, v1], bot_col),
+                    (mid + w_mid, [u1, v0], mid_col),
+                    (mid - w_mid, [u0, v0], mid_col),
+                ] {
+                    additive_out.push(Vertex {
+                        pos: (p - cam_pos).to_array(),
+                        uv,
+                        layer: 0,
+                        color,
+                        light: FULL_BRIGHT_LIGHT,
+                        normal: [0, 127, 0, -127],
+                        glint_uv: [0.0, 0.0],
+                    });
+                }
+                // Upper fading sky shaft
+                for (p, uv, color) in [
+                    (mid - w_mid, [u0, v1], mid_col),
+                    (mid + w_mid, [u1, v1], mid_col),
+                    (top + w_top, [u1, v0], top_col),
+                    (top - w_top, [u0, v0], top_col),
+                ] {
+                    additive_out.push(Vertex {
+                        pos: (p - cam_pos).to_array(),
+                        uv,
+                        layer: 0,
+                        color,
+                        light: FULL_BRIGHT_LIGHT,
+                        normal: [0, 127, 0, -127],
+                        glint_uv: [0.0, 0.0],
+                    });
+                }
+            }
+
+            // Radiant rising sparkles for Unique & Rare gear drops
+            let spark_count = match item.rarity {
+                ItemRarity::Unique => 6,
+                ItemRarity::Rare => 3,
+                ItemRarity::Common => 0,
+            };
+            for k in 0..spark_count {
+                let phase = ((time_s * 0.75) + k as f32 / spark_count.max(1) as f32).fract();
+                let ang = time_s * 2.2 + k as f32 * 2.1;
+                let sr = 0.35 + (1.0 - phase) * 0.25;
+                let sp = base + Vec3::new(ang.cos() * sr, 0.2 + phase * beam_h * 0.62, ang.sin() * sr);
+                let sz = 0.14 * (1.0 - phase * 0.5);
+                let sc = pack_rgba8(rgb[0], rgb[1], rgb[2], (1.0 - phase) * 0.85);
+                push_additive_quad(
+                    additive_out,
+                    sp - cam_right * sz - cam_up * sz,
+                    sp + cam_right * sz - cam_up * sz,
+                    sp + cam_right * sz + cam_up * sz,
+                    sp - cam_right * sz + cam_up * sz,
+                    cam_pos,
+                    white_uv,
+                    sc,
+                );
+            }
+        }
+    }
+}
+
+/// Appends a rich articulated, back-hinged 3D Minecraft Treasure Chest (Wooden / Fancy Gold /
+/// Obsidian Boss) with a hollow-top cavity, rear-hinged opening lid, lid-parented front clasp,
+/// dynamic opening sunburst shafts & sparkles, and pre-open beacon/lock aura.
+#[allow(clippy::too_many_arguments)]
+pub fn push_dungeons_chest(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    chest: &studio_gameplay::DungeonsChest,
+    boss_defeated: bool,
+    time_s: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    use studio_gameplay::DungeonsChestKind;
+
+    let locked = chest.locked_until_boss && !boss_defeated;
+    let pulse = 0.72 + 0.28 * (time_s * 3.4 + chest.id as f32).sin();
+
+    let (body_rgb, trim_rgb, clasp_rgb, interior_rgb, glow_rgb): (
+        [f32; 3],
+        [f32; 3],
+        [f32; 3],
+        [f32; 3],
+        [f32; 3],
+    ) = match chest.kind {
+        DungeonsChestKind::Wooden => (
+            [0.58, 0.38, 0.18],
+            [0.26, 0.28, 0.32],
+            [0.98, 0.84, 0.26],
+            [0.22, 0.13, 0.07],
+            [1.0, 0.82, 0.28],
+        ),
+        DungeonsChestKind::FancyGold => (
+            [0.92, 0.74, 0.20],
+            [0.32, 0.22, 0.14],
+            [0.18, 0.90, 0.44],
+            [0.28, 0.08, 0.12],
+            [0.24, 0.96, 0.50],
+        ),
+        DungeonsChestKind::ObsidianBoss => (
+            [0.14, 0.10, 0.22],
+            [0.72, 0.32, 1.0],
+            [1.0, 0.72, 0.18],
+            [0.18, 0.06, 0.26],
+            [0.80, 0.38, 1.0],
+        ),
+    };
+    let aura_rgb = if locked {
+        [0.95, 0.24, 0.26]
+    } else {
+        chest.kind.beam_rgb()
+    };
+
+    // Chest root transform: sits at chest.pos + rattle_offset(), rotated by -yaw_deg
+    // (+Z = chest front with clasp, -Z = chest rear with hinge)
+    let base_mat = Mat4::from_translation(chest.pos + chest.rattle_offset())
+        * Mat4::from_rotation_y(-chest.yaw_deg.to_radians());
+
+    // ── 1. Hollow-Top Chest Base (0.88 x 0.56 x 0.88, bottom at y = 0.0 to y = 0.56) ──
+    // Bottom plate
+    push_shaded_voxel_box(
+        entity_out,
+        base_mat * Mat4::from_translation(Vec3::new(0.0, 0.06, 0.0)),
+        Vec3::new(0.88, 0.12, 0.88),
+        cam_pos,
+        white_uv,
+        body_rgb,
+        1.0,
+    );
+    // Dark velvet/gold recessed interior floor visible inside the cavity
+    push_shaded_voxel_box(
+        entity_out,
+        base_mat * Mat4::from_translation(Vec3::new(0.0, 0.135, 0.0)),
+        Vec3::new(0.68, 0.04, 0.68),
+        cam_pos,
+        white_uv,
+        interior_rgb,
+        1.0,
+    );
+    // 4 perimeter walls (front +Z, back -Z, left +X, right -X) leaving a crisp 0.68x0.44x0.68 cavity
+    push_shaded_voxel_box(
+        entity_out,
+        base_mat * Mat4::from_translation(Vec3::new(0.0, 0.34, 0.39)),
+        Vec3::new(0.88, 0.44, 0.10),
+        cam_pos,
+        white_uv,
+        body_rgb,
+        1.0,
+    );
+    push_shaded_voxel_box(
+        entity_out,
+        base_mat * Mat4::from_translation(Vec3::new(0.0, 0.34, -0.39)),
+        Vec3::new(0.88, 0.44, 0.10),
+        cam_pos,
+        white_uv,
+        body_rgb,
+        1.0,
+    );
+    push_shaded_voxel_box(
+        entity_out,
+        base_mat * Mat4::from_translation(Vec3::new(0.39, 0.34, 0.0)),
+        Vec3::new(0.10, 0.44, 0.68),
+        cam_pos,
+        white_uv,
+        body_rgb,
+        1.0,
+    );
+    push_shaded_voxel_box(
+        entity_out,
+        base_mat * Mat4::from_translation(Vec3::new(-0.39, 0.34, 0.0)),
+        Vec3::new(0.10, 0.44, 0.68),
+        cam_pos,
+        white_uv,
+        body_rgb,
+        1.0,
+    );
+
+    // Metallic/amethyst bottom plinth, 4 vertical corner reinforcement bands & hollow top rim
+    push_shaded_voxel_box(
+        entity_out,
+        base_mat * Mat4::from_translation(Vec3::new(0.0, 0.04, 0.0)),
+        Vec3::new(0.92, 0.08, 0.92),
+        cam_pos,
+        white_uv,
+        trim_rgb,
+        1.0,
+    );
+    for sx in [-0.425f32, 0.425f32] {
+        for sz in [-0.425f32, 0.425f32] {
+            push_shaded_voxel_box(
+                entity_out,
+                base_mat * Mat4::from_translation(Vec3::new(sx, 0.28, sz)),
+                Vec3::new(0.08, 0.56, 0.08),
+                cam_pos,
+                white_uv,
+                trim_rgb,
+                1.0,
+            );
+        }
+    }
+    // 4 perimeter upper lip trim rails (keep cavity 100% open!)
+    for sz in [-0.43f32, 0.43f32] {
+        push_shaded_voxel_box(
+            entity_out,
+            base_mat * Mat4::from_translation(Vec3::new(0.0, 0.525, sz)),
+            Vec3::new(0.92, 0.07, 0.06),
+            cam_pos,
+            white_uv,
+            trim_rgb,
+            1.0,
+        );
+    }
+    for sx in [-0.43f32, 0.43f32] {
+        push_shaded_voxel_box(
+            entity_out,
+            base_mat * Mat4::from_translation(Vec3::new(sx, 0.525, 0.0)),
+            Vec3::new(0.06, 0.07, 0.80),
+            cam_pos,
+            white_uv,
+            trim_rgb,
+            1.0,
+        );
+    }
+    // Front keyhole lock plate on base front wall
+    push_shaded_voxel_box(
+        entity_out,
+        base_mat * Mat4::from_translation(Vec3::new(0.0, 0.45, 0.455)),
+        Vec3::new(0.18, 0.14, 0.04),
+        cam_pos,
+        white_uv,
+        trim_rgb,
+        1.0,
+    );
+
+    // ── 2. Glowing Interior Treasure Light Core When Lid Opens (> 0.08 rad) ──
+    let lid_angle = chest.lid_angle_rad();
+    let mouth_world = base_mat.transform_point3(Vec3::new(0.0, 0.56, 0.0));
+    if lid_angle > 0.08 {
+        let open_frac = ((lid_angle - 0.08) / 1.45).clamp(0.0, 1.0);
+        let core_col = pack_rgba8(
+            (glow_rgb[0] * 0.65 + 0.35).min(1.0),
+            (glow_rgb[1] * 0.65 + 0.35).min(1.0),
+            (glow_rgb[2] * 0.65 + 0.35).min(1.0),
+            1.0,
+        );
+        // Gleaming recessed treasure core & gold/gem nuggets inside cavity
+        push_entity_box_uv(
+            entity_out,
+            base_mat * Mat4::from_translation(Vec3::new(0.0, 0.23, 0.0)),
+            Vec3::new(0.54, 0.14 * (0.4 + 0.6 * open_frac), 0.54),
+            cam_pos,
+            [white_uv; 6],
+            core_col,
+            FULL_BRIGHT_LIGHT,
+        );
+        for (gx, gz, rot_y) in [(-0.16f32, 0.12f32, 0.4f32), (0.17, -0.08, -0.5), (0.04, 0.16, 0.9)] {
+            push_entity_box_uv(
+                entity_out,
+                base_mat
+                    * Mat4::from_translation(Vec3::new(gx, 0.30, gz))
+                    * Mat4::from_rotation_y(rot_y),
+                Vec3::new(0.16, 0.11, 0.14),
+                cam_pos,
+                [white_uv; 6],
+                pack_rgba8(clasp_rgb[0], clasp_rgb[1], clasp_rgb[2], 1.0),
+                FULL_BRIGHT_LIGHT,
+            );
+        }
+        // Soft inner treasure glow billowing at the chest mouth
+        let glow_intensity = if chest.opening { 0.68 } else { 0.32 } * open_frac * pulse;
+        push_additive_billboard(
+            additive_out,
+            mouth_world + Vec3::Y * 0.06,
+            0.52 * (0.65 + 0.35 * open_frac),
+            cam_pos,
+            cam_right,
+            cam_up,
+            white_uv,
+            pack_rgba8(glow_rgb[0], glow_rgb[1], glow_rgb[2], glow_intensity.clamp(0.05, 0.85)),
+        );
+    }
+
+    // ── 3. Real Back-Hinged 3D Lid (0.88 x 0.28 x 0.88) ──
+    // Pivots strictly around rear top hinge edge (0.0, 0.56, -0.44) via -lid_angle_rad()
+    let lid_mat = base_mat
+        * Mat4::from_translation(Vec3::new(0.0, 0.56, -0.44))
+        * Mat4::from_rotation_x(-lid_angle);
+
+    // Main lid slab
+    push_shaded_voxel_box(
+        entity_out,
+        lid_mat * Mat4::from_translation(Vec3::new(0.0, 0.14, 0.44)),
+        Vec3::new(0.88, 0.28, 0.88),
+        cam_pos,
+        white_uv,
+        body_rgb,
+        1.0,
+    );
+    // Lower rim lip wrapping the lid edge
+    push_shaded_voxel_box(
+        entity_out,
+        lid_mat * Mat4::from_translation(Vec3::new(0.0, 0.035, 0.44)),
+        Vec3::new(0.92, 0.07, 0.92),
+        cam_pos,
+        white_uv,
+        trim_rgb,
+        1.0,
+    );
+    // Twin forged over-the-top reinforcement straps
+    for sx in [-0.30f32, 0.30f32] {
+        push_shaded_voxel_box(
+            entity_out,
+            lid_mat * Mat4::from_translation(Vec3::new(sx, 0.15, 0.44)),
+            Vec3::new(0.09, 0.30, 0.90),
+            cam_pos,
+            white_uv,
+            trim_rgb,
+            1.0,
+        );
+    }
+    // Twin rear hinge knuckles seated right along the hinge edge (z = 0.0 in lid space)
+    for sx in [-0.26f32, 0.26f32] {
+        push_shaded_voxel_box(
+            entity_out,
+            lid_mat * Mat4::from_translation(Vec3::new(sx, 0.0, -0.01)),
+            Vec3::new(0.14, 0.08, 0.08),
+            cam_pos,
+            white_uv,
+            trim_rgb,
+            1.0,
+        );
+    }
+    // Crown emerald / fiery-gold top crest inlay on FancyGold & ObsidianBoss chests
+    if chest.kind != DungeonsChestKind::Wooden {
+        push_shaded_voxel_box(
+            entity_out,
+            lid_mat * Mat4::from_translation(Vec3::new(0.0, 0.285, 0.44)),
+            Vec3::new(0.28, 0.04, 0.28),
+            cam_pos,
+            white_uv,
+            clasp_rgb,
+            1.0,
+        );
+    }
+    // Front metallic latch clasp (0.16 x 0.22 x 0.10) parented directly to the front edge of the lid!
+    push_shaded_voxel_box(
+        entity_out,
+        lid_mat * Mat4::from_translation(Vec3::new(0.0, 0.02, 0.89)),
+        Vec3::new(0.16, 0.22, 0.10),
+        cam_pos,
+        white_uv,
+        clasp_rgb,
+        1.0,
+    );
+
+    // ── 4. Dynamic Opening Sunburst VFX (0.15 < open_anim_s < 1.15) ──
+    if chest.open_anim_s > 0.15 && chest.open_anim_s < 1.15 {
+        let burst_u = ((chest.open_anim_s - 0.15) / 1.0).clamp(0.0, 1.0);
+        let burst_env = (burst_u * 4.5).min(1.0) * (1.0 - burst_u).powf(0.65);
+
+        // 3 upward glowing golden/emerald/amethyst sunburst light shafts bursting out of chest mouth
+        let shaft_h = 2.4 + burst_u * 1.45;
+        let base_c = pack_rgba8(
+            (glow_rgb[0] * 0.4 + 0.6).min(1.0),
+            (glow_rgb[1] * 0.4 + 0.6).min(1.0),
+            (glow_rgb[2] * 0.4 + 0.6).min(1.0),
+            (burst_env * 0.72).clamp(0.04, 0.88),
+        );
+        let top_c = pack_rgba8(glow_rgb[0], glow_rgb[1], glow_rgb[2], 0.02);
+        let fwd_chest = (base_mat.z_axis.truncate()).normalize_or(Vec3::Z);
+        let right_chest = (base_mat.x_axis.truncate()).normalize_or(Vec3::X);
+
+        for (tilt_r, tilt_f, width_b, width_t) in [
+            (0.0f32, 0.0f32, 0.30f32, 0.62f32),
+            (0.24, 0.10, 0.20, 0.46),
+            (-0.24, 0.10, 0.20, 0.46),
+        ] {
+            let dir = (Vec3::Y + right_chest * tilt_r + fwd_chest * tilt_f).normalize_or(Vec3::Y);
+            let side = dir.cross((cam_pos - mouth_world).normalize_or(Vec3::Z)).normalize_or(cam_right);
+            let p_bot = mouth_world + Vec3::Y * 0.04;
+            let p_top = p_bot + dir * shaft_h;
+            push_additive_quad_grad(
+                additive_out,
+                p_bot - side * width_b,
+                base_c,
+                p_bot + side * width_b,
+                base_c,
+                p_top + side * width_t,
+                top_c,
+                p_top - side * width_t,
+                top_c,
+                cam_pos,
+                white_uv,
+            );
+        }
+
+        // Blazing burst core flare right at the chest mouth
+        push_additive_billboard(
+            additive_out,
+            mouth_world + Vec3::Y * 0.18,
+            0.78 * (0.55 + 0.45 * burst_env),
+            cam_pos,
+            cam_right,
+            cam_up,
+            white_uv,
+            pack_rgba8(1.0, 0.97, 0.84, (burst_env * 0.88).clamp(0.04, 0.95)),
+        );
+
+        // 6 rising sparkle quads bursting straight UP out of the open chest mouth
+        for k in 0..6 {
+            let seed = chest.id as f32 * 3.1 + k as f32 * 1.618_034;
+            let ang = (k as f32 / 6.0) * std::f32::consts::TAU + burst_u * 2.4 + seed;
+            let radial = (0.14 + burst_u * 0.56) * (0.65 + 0.35 * (seed * 7.3).sin().abs());
+            let rise = 0.20 + burst_u * (2.25 + 0.75 * (seed * 11.7).cos().abs());
+            let sp = mouth_world + Vec3::new(ang.cos() * radial, rise, ang.sin() * radial);
+            let sz = (0.16 + 0.06 * (k % 2) as f32) * (1.0 - burst_u * 0.48);
+            let col = if k % 2 == 0 {
+                pack_rgba8(1.0, 0.96, 0.78, (burst_env * 0.95).clamp(0.05, 1.0))
+            } else {
+                pack_rgba8(glow_rgb[0], glow_rgb[1], glow_rgb[2], (burst_env * 0.90).clamp(0.05, 0.96))
+            };
+            push_additive_billboard(
+                additive_out,
+                sp,
+                sz,
+                cam_pos,
+                cam_right,
+                cam_up,
+                white_uv,
+                col,
+            );
+        }
+    }
+
+    // ── 5. Pre-Opening Beacon Shimmer / Red Boss Lock Aura ──
+    if !chest.opened && !chest.opening {
+        let glow_pos = mouth_world + Vec3::Y * 0.44;
+        let sz = 0.64 * pulse;
+        push_additive_billboard(
+            additive_out,
+            glow_pos,
+            sz,
+            cam_pos,
+            cam_right,
+            cam_up,
+            white_uv,
+            pack_rgba8(
+                aura_rgb[0],
+                aura_rgb[1],
+                aura_rgb[2],
+                if locked { 0.34 } else { 0.44 } * pulse,
+            ),
+        );
+
+        if locked {
+            // Pulsing crimson lock halo around locked boss chest
+            let lock_col = pack_rgba8(1.0, 0.22, 0.24, 0.55 * pulse);
+            let diag_a = (cam_right + cam_up).normalize_or(cam_right) * 0.46;
+            let diag_b = (cam_right - cam_up).normalize_or(cam_up) * 0.06;
+            push_additive_quad(
+                additive_out,
+                glow_pos - diag_a - diag_b,
+                glow_pos + diag_a - diag_b,
+                glow_pos + diag_a + diag_b,
+                glow_pos - diag_a + diag_b,
+                cam_pos,
+                white_uv,
+                lock_col,
+            );
+            let diag_c = (cam_right - cam_up).normalize_or(cam_up) * 0.46;
+            let diag_d = (cam_right + cam_up).normalize_or(cam_right) * 0.06;
+            push_additive_quad(
+                additive_out,
+                glow_pos - diag_c - diag_d,
+                glow_pos + diag_c - diag_d,
+                glow_pos + diag_c + diag_d,
+                glow_pos - diag_c + diag_d,
+                cam_pos,
+                white_uv,
+                lock_col,
+            );
+        } else if chest.kind != DungeonsChestKind::Wooden {
+            // Inviting rising light shaft on unlocked Fancy Gold & Obsidian Boss chests
+            let h = if chest.kind == DungeonsChestKind::ObsidianBoss {
+                4.8
+            } else {
+                3.2
+            };
+            let base = mouth_world + Vec3::Y * 0.28;
+            let top = base + Vec3::Y * h;
+            let w = cam_right * 0.36;
+            push_additive_quad_grad(
+                additive_out,
+                base - w,
+                pack_rgba8(aura_rgb[0], aura_rgb[1], aura_rgb[2], 0.28 * pulse),
+                base + w,
+                pack_rgba8(aura_rgb[0], aura_rgb[1], aura_rgb[2], 0.28 * pulse),
+                top + w * 0.32,
+                pack_rgba8(aura_rgb[0], aura_rgb[1], aura_rgb[2], 0.02),
+                top - w * 0.32,
+                pack_rgba8(aura_rgb[0], aura_rgb[1], aura_rgb[2], 0.02),
+                cam_pos,
+                white_uv,
+            );
+        }
+    }
+}
+
+/// Appends orbiting luminous shimmer rings & sparks around Enchanted mobs, Bosses, or a
+/// Hero buffed by `Death Cap Mushroom` / `Iron Hide Amulet`.
+#[allow(clippy::too_many_arguments)]
+pub fn push_dungeons_enchanted_aura(
+    additive_out: &mut Vec<Vertex>,
+    debug_lines: &mut Vec<[f32; 8]>,
+    center: Vec3,
+    radius: f32,
+    height: f32,
+    rgb: [f32; 3],
+    time_s: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    let segs = 18usize;
+    let ring_col = pack_rgba8(rgb[0], rgb[1], rgb[2], 0.42);
+    let line_argb = 0xCC00_0000u32
+        | (((rgb[0].clamp(0.0, 1.0) * 255.0) as u32) << 16)
+        | (((rgb[1].clamp(0.0, 1.0) * 255.0) as u32) << 8)
+        | ((rgb[2].clamp(0.0, 1.0) * 255.0) as u32);
+
+    // Two counter-rotating tilted orbital bands around the torso/feet
+    for (ring_idx, (y_frac, tilt, speed)) in
+        [(0.28f32, 0.22f32, 2.2f32), (0.64f32, -0.26f32, -2.8f32)]
+            .into_iter()
+            .enumerate()
+    {
+        let y_mid = center.y + height * y_frac;
+        let rot = time_s * speed + ring_idx as f32 * 1.5;
+        let r_in = (radius * 0.86).max(0.35);
+        let r_out = radius.max(0.45);
+        for i in 0..segs {
+            let a0 = rot + (i as f32 / segs as f32) * std::f32::consts::TAU;
+            let a1 = rot + ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+            let dy0 = a0.sin() * tilt;
+            let dy1 = a1.sin() * tilt;
+            let i0 = Vec3::new(center.x + a0.cos() * r_in, y_mid + dy0, center.z + a0.sin() * r_in);
+            let i1 = Vec3::new(center.x + a1.cos() * r_in, y_mid + dy1, center.z + a1.sin() * r_in);
+            let o0 = Vec3::new(center.x + a0.cos() * r_out, y_mid + dy0, center.z + a0.sin() * r_out);
+            let o1 = Vec3::new(center.x + a1.cos() * r_out, y_mid + dy1, center.z + a1.sin() * r_out);
+            push_additive_quad(additive_out, i0, i1, o1, o0, cam_pos, white_uv, ring_col);
+            push_line(debug_lines, o0, o1, cam_pos, line_argb, 1.7);
+        }
+    }
+
+    // 6 orbiting enchantment rune sparks
+    for k in 0..6 {
+        let ang = time_s * 3.1 + k as f32 * (std::f32::consts::TAU / 6.0);
+        let bob = (time_s * 2.5 + k as f32 * 1.4).sin() * 0.5 + 0.5;
+        let sp = Vec3::new(
+            center.x + ang.cos() * (radius * 1.02),
+            center.y + 0.25 + bob * (height * 0.85),
+            center.z + ang.sin() * (radius * 1.02),
+        );
+        let sz = 0.13 + (time_s * 7.0 + k as f32).sin().abs() * 0.06;
+        push_additive_quad(
+            additive_out,
+            sp - cam_right * sz - cam_up * sz,
+            sp + cam_right * sz - cam_up * sz,
+            sp + cam_right * sz + cam_up * sz,
+            sp - cam_right * sz + cam_up * sz,
+            cam_pos,
+            white_uv,
+            pack_rgba8(
+                (rgb[0] * 0.65 + 0.35).min(1.0),
+                (rgb[1] * 0.65 + 0.35).min(1.0),
+                (rgb[2] * 0.65 + 0.35).min(1.0),
+                0.82,
+            ),
+        );
+    }
+}
+
+/// Appends a sleek oriented 3D arrow/bolt shaft, tip, fletching, and glowing motion trail.
+#[allow(clippy::too_many_arguments)]
+pub fn push_dungeons_projectile(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    proj: &studio_gameplay::DungeonsProjectile,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    let dir = proj.vel.normalize_or(Vec3::Z);
+    let rot = Quat::from_rotation_arc(Vec3::Z, dir);
+    let base = Mat4::from_translation(proj.pos) * Mat4::from_quat(rot);
+
+    let (shaft_col, tip_col, trail_rgb) = if proj.from_player {
+        if proj.piercing {
+            (
+                pack_rgba8(0.32, 0.88, 1.0, 1.0),
+                pack_rgba8(0.86, 0.98, 1.0, 1.0),
+                [0.34, 0.90, 1.0],
+            )
+        } else if proj.is_crit {
+            (
+                pack_rgba8(0.76, 0.54, 0.24, 1.0),
+                pack_rgba8(1.0, 0.86, 0.24, 1.0),
+                [1.0, 0.78, 0.22],
+            )
+        } else {
+            (
+                pack_rgba8(0.66, 0.48, 0.26, 1.0),
+                pack_rgba8(0.86, 0.90, 0.94, 1.0),
+                [0.95, 0.92, 0.72],
+            )
+        }
+    } else {
+        (
+            pack_rgba8(0.42, 0.24, 0.24, 1.0),
+            pack_rgba8(1.0, 0.28, 0.24, 1.0),
+            [1.0, 0.24, 0.20],
+        )
+    };
+
+    // Arrow shaft
+    push_entity_box_uv(
+        entity_out,
+        base,
+        Vec3::new(0.07, 0.07, 0.74),
+        cam_pos,
+        [white_uv; 6],
+        shaft_col,
+        FULL_BRIGHT_LIGHT,
+    );
+    // Arrowhead tip
+    push_entity_box_uv(
+        entity_out,
+        base * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.38)),
+        Vec3::new(0.14, 0.14, 0.16),
+        cam_pos,
+        [white_uv; 6],
+        tip_col,
+        FULL_BRIGHT_LIGHT,
+    );
+    // Crossed white/colored fletching fins
+    let fletch_col = if proj.from_player {
+        pack_rgba8(0.96, 0.97, 0.99, 1.0)
+    } else {
+        pack_rgba8(0.92, 0.30, 0.28, 1.0)
+    };
+    push_entity_box_uv(
+        entity_out,
+        base * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.30)),
+        Vec3::new(0.22, 0.05, 0.20),
+        cam_pos,
+        [white_uv; 6],
+        fletch_col,
+        FULL_BRIGHT_LIGHT,
+    );
+    push_entity_box_uv(
+        entity_out,
+        base * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.30)),
+        Vec3::new(0.05, 0.22, 0.20),
+        cam_pos,
+        [white_uv; 6],
+        fletch_col,
+        FULL_BRIGHT_LIGHT,
+    );
+
+    // Glowing aerodynamic streak trail behind the arrow
+    let tail_start = proj.pos - dir * 0.28;
+    let tail_end = proj.pos - dir * 1.85;
+    let side = dir.cross(Vec3::Y).normalize_or(cam_right) * 0.11;
+    let head_c = pack_rgba8(trail_rgb[0], trail_rgb[1], trail_rgb[2], 0.65);
+    let tail_c = pack_rgba8(trail_rgb[0], trail_rgb[1], trail_rgb[2], 0.04);
+    let [u0, v0, u1, v1] = white_uv;
+    for (p, uv, color) in [
+        (tail_end - side * 0.3, [u0, v1], tail_c),
+        (tail_end + side * 0.3, [u1, v1], tail_c),
+        (tail_start + side, [u1, v0], head_c),
+        (tail_start - side, [u0, v0], head_c),
+    ] {
+        additive_out.push(Vertex {
+            pos: (p - cam_pos).to_array(),
+            uv,
+            layer: 0,
+            color,
+            light: FULL_BRIGHT_LIGHT,
+            normal: [0, 127, 0, -127],
+            glint_uv: [0.0, 0.0],
+        });
+    }
+    // Tip glint flare
+    let s = if proj.is_crit || proj.piercing { 0.22 } else { 0.14 };
+    let tip = proj.pos + dir * 0.38;
+    push_additive_quad(
+        additive_out,
+        tip - cam_right * s - cam_up * s,
+        tip + cam_right * s - cam_up * s,
+        tip + cam_right * s + cam_up * s,
+        tip - cam_right * s + cam_up * s,
+        cam_pos,
+        white_uv,
+        pack_rgba8(trail_rgb[0], trail_rgb[1], trail_rgb[2], 0.68),
+    );
+}
+
+/// Visual styling descriptor derived from the hero's equipped melee weapon.
+struct DungeonsMeleeWeaponStyle {
+    blade_main: [f32; 3],
+    blade_edge: [f32; 3],
+    guard_rgb: [f32; 3],
+    grip_rgb: [f32; 3],
+    pommel_rgb: [f32; 3],
+    glint_rgb: [f32; 3],
+    blade_len: f32,
+    blade_w: f32,
+    guard_w: f32,
+    is_axe: bool,
+    has_glint: bool,
+}
+
+fn dungeons_melee_weapon_style(item: &studio_gameplay::DungeonsItem) -> DungeonsMeleeWeaponStyle {
+    use studio_gameplay::ItemRarity;
+
+    let lower = item.name.to_ascii_lowercase();
+    let is_enchanted = item.enchantments.iter().any(|(_, tier)| *tier > 0);
+    let has_glint = is_enchanted || item.rarity != ItemRarity::Common;
+
+    if lower.contains("emerald") || lower.contains("claymore") {
+        DungeonsMeleeWeaponStyle {
+            blade_main: [0.22, 0.88, 0.54],
+            blade_edge: [0.68, 1.0, 0.80],
+            guard_rgb: [0.95, 0.78, 0.24],
+            grip_rgb: [0.34, 0.20, 0.12],
+            pommel_rgb: [0.24, 0.96, 0.56],
+            glint_rgb: [0.26, 0.98, 0.60],
+            blade_len: 1.28,
+            blade_w: 0.21,
+            guard_w: 0.44,
+            is_axe: false,
+            has_glint: true,
+        }
+    } else if lower.contains("whirlwind") || lower.contains("axe") {
+        DungeonsMeleeWeaponStyle {
+            blade_main: [1.0, 0.64, 0.18],
+            blade_edge: [1.0, 0.94, 0.62],
+            guard_rgb: [0.34, 0.30, 0.36],
+            grip_rgb: [0.40, 0.24, 0.14],
+            pommel_rgb: [0.96, 0.74, 0.22],
+            glint_rgb: [1.0, 0.70, 0.22],
+            blade_len: 1.22,
+            blade_w: 0.26,
+            guard_w: 0.32,
+            is_axe: true,
+            has_glint: true,
+        }
+    } else if lower.contains("firebrand")
+        || lower.contains("ember")
+        || lower.contains("flame")
+        || item.rarity == ItemRarity::Unique
+    {
+        DungeonsMeleeWeaponStyle {
+            blade_main: [1.0, 0.56, 0.16],
+            blade_edge: [1.0, 0.94, 0.58],
+            guard_rgb: [0.96, 0.76, 0.22],
+            grip_rgb: [0.32, 0.16, 0.12],
+            pommel_rgb: [1.0, 0.78, 0.24],
+            glint_rgb: [1.0, 0.66, 0.18],
+            blade_len: 1.20,
+            blade_w: 0.18,
+            guard_w: 0.40,
+            is_axe: false,
+            has_glint: true,
+        }
+    } else if lower.contains("katana")
+        || lower.contains("runed")
+        || item.rarity == ItemRarity::Rare
+    {
+        DungeonsMeleeWeaponStyle {
+            blade_main: [0.32, 0.86, 0.98],
+            blade_edge: [0.82, 0.99, 1.0],
+            guard_rgb: [0.92, 0.78, 0.30],
+            grip_rgb: [0.22, 0.24, 0.38],
+            pommel_rgb: [0.42, 0.90, 1.0],
+            glint_rgb: [0.38, 0.90, 1.0],
+            blade_len: 1.15,
+            blade_w: 0.145,
+            guard_w: 0.34,
+            is_axe: false,
+            has_glint: true,
+        }
+    } else {
+        // Default / Hero's Sword / Iron Broadsword
+        DungeonsMeleeWeaponStyle {
+            blade_main: [0.80, 0.86, 0.92],
+            blade_edge: [0.96, 0.98, 1.0],
+            guard_rgb: [0.94, 0.76, 0.24],
+            grip_rgb: [0.40, 0.24, 0.13],
+            pommel_rgb: [0.92, 0.74, 0.22],
+            glint_rgb: [0.68, 0.86, 1.0],
+            blade_len: 1.05,
+            blade_w: 0.155,
+            guard_w: 0.36,
+            is_axe: false,
+            has_glint,
+        }
+    }
+}
+
+/// Appends an unmistakable 6-part 3D Minecraft voxel sword (or battleaxe for axe uniques)
+/// transformed by `weapon_mat` (origin = hilt grip in hand, `+Z` = blade length, `±Y` = blade width).
+/// Returns `(blade_base_world, blade_tip_world)`.
+#[allow(clippy::too_many_arguments)]
+fn push_dungeons_voxel_sword(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    weapon_mat: Mat4,
+    style: &DungeonsMeleeWeaponStyle,
+    time_s: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) -> (Vec3, Vec3) {
+    let main_col = pack_rgba8(style.blade_main[0], style.blade_main[1], style.blade_main[2], 1.0);
+    let edge_col = pack_rgba8(style.blade_edge[0], style.blade_edge[1], style.blade_edge[2], 1.0);
+    let guard_col = pack_rgba8(style.guard_rgb[0], style.guard_rgb[1], style.guard_rgb[2], 1.0);
+    let grip_col = pack_rgba8(style.grip_rgb[0], style.grip_rgb[1], style.grip_rgb[2], 1.0);
+    let pommel_col = pack_rgba8(style.pommel_rgb[0], style.pommel_rgb[1], style.pommel_rgb[2], 1.0);
+
+    // 1. Pommel jewel/cap
+    push_entity_box_uv(
+        entity_out,
+        weapon_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.21)),
+        Vec3::new(0.11, 0.12, 0.11),
+        cam_pos,
+        [white_uv; 6],
+        pommel_col,
+        FULL_BRIGHT_LIGHT,
+    );
+    // 2. Leather hilt grip
+    push_entity_box_uv(
+        entity_out,
+        weapon_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.06)),
+        Vec3::new(0.075, 0.088, 0.22),
+        cam_pos,
+        [white_uv; 6],
+        grip_col,
+        FULL_BRIGHT_LIGHT,
+    );
+
+    let blade_start_z = 0.11f32;
+    let blade_tip_z = blade_start_z + style.blade_len;
+
+    if style.is_axe {
+        // Reinforced battleaxe haft
+        push_entity_box_uv(
+            entity_out,
+            weapon_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, blade_start_z + style.blade_len * 0.42)),
+            Vec3::new(0.078, 0.085, style.blade_len * 0.92),
+            cam_pos,
+            [white_uv; 6],
+            guard_col,
+            FULL_BRIGHT_LIGHT,
+        );
+        // Double-bit glowing battleaxe cheeks (±Y)
+        let head_z = blade_start_z + style.blade_len * 0.72;
+        push_entity_box_uv(
+            entity_out,
+            weapon_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, head_z)),
+            Vec3::new(0.068, style.blade_w * 2.15, 0.34),
+            cam_pos,
+            [white_uv; 6],
+            main_col,
+            FULL_BRIGHT_LIGHT,
+        );
+        // Outer blazing axe bevels
+        for side in [-1.0f32, 1.0f32] {
+            push_entity_box_uv(
+                entity_out,
+                weapon_mat * Mat4::from_translation(Vec3::new(0.0, side * style.blade_w * 1.08, head_z + 0.02)),
+                Vec3::new(0.052, 0.11, 0.42),
+                cam_pos,
+                [white_uv; 6],
+                edge_col,
+                FULL_BRIGHT_LIGHT,
+            );
+        }
+        // Finial spearhead spike
+        push_entity_box_uv(
+            entity_out,
+            weapon_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, blade_tip_z - 0.06)),
+            Vec3::new(0.06, 0.12, 0.18),
+            cam_pos,
+            [white_uv; 6],
+            edge_col,
+            FULL_BRIGHT_LIGHT,
+        );
+    } else {
+        // 3. Chunky Minecraft crossguard + wing caps
+        push_entity_box_uv(
+            entity_out,
+            weapon_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.065)),
+            Vec3::new(0.105, style.guard_w, 0.095),
+            cam_pos,
+            [white_uv; 6],
+            guard_col,
+            FULL_BRIGHT_LIGHT,
+        );
+        for side in [-1.0f32, 1.0f32] {
+            push_entity_box_uv(
+                entity_out,
+                weapon_mat
+                    * Mat4::from_translation(Vec3::new(0.0, side * (style.guard_w * 0.50), 0.095)),
+                Vec3::new(0.09, 0.085, 0.09),
+                cam_pos,
+                [white_uv; 6],
+                guard_col,
+                FULL_BRIGHT_LIGHT,
+            );
+        }
+
+        // 4. Lower steel blade + crisp central fuller highlight
+        let lower_len = style.blade_len * 0.56;
+        push_entity_box_uv(
+            entity_out,
+            weapon_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, blade_start_z + lower_len * 0.5)),
+            Vec3::new(0.056, style.blade_w, lower_len),
+            cam_pos,
+            [white_uv; 6],
+            main_col,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            weapon_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, blade_start_z + lower_len * 0.52)),
+            Vec3::new(0.066, style.blade_w * 0.36, lower_len * 0.94),
+            cam_pos,
+            [white_uv; 6],
+            edge_col,
+            FULL_BRIGHT_LIGHT,
+        );
+
+        // 5. Upper tapered blade body
+        let upper_len = style.blade_len * 0.28;
+        let upper_center_z = blade_start_z + lower_len + upper_len * 0.5;
+        push_entity_box_uv(
+            entity_out,
+            weapon_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, upper_center_z)),
+            Vec3::new(0.050, style.blade_w * 0.78, upper_len),
+            cam_pos,
+            [white_uv; 6],
+            edge_col,
+            FULL_BRIGHT_LIGHT,
+        );
+
+        // 6. Voxel pointed blade tip
+        let tip_len = style.blade_len * 0.16;
+        let tip_center_z = blade_start_z + lower_len + upper_len + tip_len * 0.5;
+        push_entity_box_uv(
+            entity_out,
+            weapon_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, tip_center_z)),
+            Vec3::new(0.044, style.blade_w * 0.44, tip_len),
+            cam_pos,
+            [white_uv; 6],
+            edge_col,
+            FULL_BRIGHT_LIGHT,
+        );
+    }
+
+    let blade_base = weapon_mat.transform_point3(Vec3::new(0.0, 0.0, blade_start_z + 0.06));
+    let blade_tip = weapon_mat.transform_point3(Vec3::new(0.0, 0.0, blade_tip_z));
+
+    // Subtle pulsing enchantment / rarity glint aura along the blade
+    if style.has_glint {
+        let pulse = 0.65 + 0.35 * (time_s * 5.2).sin();
+        let blade_dir = (blade_tip - blade_base).normalize_or(Vec3::Z);
+        let to_cam = (cam_pos - (blade_base + blade_tip) * 0.5).normalize_or(Vec3::Y);
+        let side = blade_dir.cross(to_cam).normalize_or(cam_right) * (style.blade_w * 0.72);
+        let g_base = pack_rgba8(style.glint_rgb[0], style.glint_rgb[1], style.glint_rgb[2], 0.14 * pulse);
+        let g_tip = pack_rgba8(style.glint_rgb[0], style.glint_rgb[1], style.glint_rgb[2], 0.42 * pulse);
+        push_additive_quad_grad(
+            additive_out,
+            blade_base - side,
+            g_base,
+            blade_base + side,
+            g_base,
+            blade_tip + side * 0.65,
+            g_tip,
+            blade_tip - side * 0.65,
+            g_tip,
+            cam_pos,
+            white_uv,
+        );
+        let glint_pos = blade_base.lerp(blade_tip, 0.35 + 0.55 * ((time_s * 1.4).fract()));
+        push_additive_billboard(
+            additive_out,
+            glint_pos,
+            0.13 * pulse,
+            cam_pos,
+            cam_right,
+            cam_up,
+            white_uv,
+            pack_rgba8(style.glint_rgb[0], style.glint_rgb[1], style.glint_rgb[2], 0.52 * pulse),
+        );
+    }
+
+    (blade_base, blade_tip)
+}
+
+/// Appends the Hero's animated 3D Minecraft voxel weapon (Sword / Claymore / Axe / Bow),
+/// 3-hit melee combo swing smears, Dodge Roll cyan acrobatic dash afterimages & landing dust,
+/// and Artifact cast rune flares.
+#[allow(clippy::too_many_arguments)]
+pub fn push_dungeons_hero_weapon_and_anim(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    debug_lines: &mut Vec<[f32; 8]>,
+    engine: &studio_gameplay::DungeonsEngine,
+    time_s: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    use studio_gameplay::{EnchantmentKind, HeroAnimState, ItemRarity};
+
+    let hero_base = Vec3::new(engine.player_pos.x, engine.player_visual_y, engine.player_pos.z);
+    let yr = engine.player_yaw_deg.to_radians();
+    // Minecraft yaw basis (right-handed Y-up): yaw = 0 faces +Z (South), right = fwd × Y = (-cos, 0, -sin)
+    let fwd = Vec3::new(-yr.sin(), 0.0, yr.cos()).normalize_or(Vec3::Z);
+    let right = fwd.cross(Vec3::Y).normalize_or(Vec3::NEG_X);
+    let p = engine.hero_anim_progress();
+    let style = dungeons_melee_weapon_style(&engine.equipped_melee);
+
+    let smoothstep = |t: f32| -> f32 {
+        let x = t.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    let lerp = |a: f32, b: f32, t: f32| -> f32 { a + (b - a) * t };
+
+    match engine.hero_anim {
+        HeroAnimState::BowShoot => {
+            // ── Curved 3D Voxel Bow in Hero's Left Hand (-right) + Taut String + Nocked Arrow ──
+            let bow_center = hero_base - right * 0.34 + Vec3::Y * 1.18 + fwd * 0.56;
+            let bow_mat = Mat4::from_translation(bow_center) * Mat4::from_rotation_y(-yr);
+
+            let (wood_rgb, tip_rgb, glow_rgb) = match engine.equipped_ranged.rarity {
+                ItemRarity::Unique => ([0.52, 0.24, 0.16], [1.0, 0.78, 0.24], [1.0, 0.72, 0.24]),
+                ItemRarity::Rare => ([0.44, 0.30, 0.20], [0.38, 0.90, 1.0], [0.36, 0.90, 1.0]),
+                ItemRarity::Common => ([0.62, 0.42, 0.22], [0.82, 0.68, 0.44], [0.95, 0.92, 0.68]),
+            };
+            let wood_col = pack_rgba8(wood_rgb[0], wood_rgb[1], wood_rgb[2], 1.0);
+            let grip_col = pack_rgba8(0.28, 0.18, 0.11, 1.0);
+            let tip_col = pack_rgba8(tip_rgb[0], tip_rgb[1], tip_rgb[2], 1.0);
+
+            let draw = if p < 0.35 {
+                let u = (p / 0.35).clamp(0.0, 1.0);
+                1.0 - (1.0 - u).powi(2)
+            } else {
+                0.0
+            };
+            let snap_u = if p >= 0.35 {
+                ((p - 0.35) / 0.65).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let string_vib = if p >= 0.35 {
+                (snap_u * 28.0).sin() * (1.0 - snap_u) * 0.065
+            } else {
+                0.0
+            };
+            let flex = draw * 0.08;
+
+            // Central leather grip
+            push_entity_box_uv(
+                entity_out,
+                bow_mat,
+                Vec3::new(0.08, 0.24, 0.095),
+                cam_pos,
+                [white_uv; 6],
+                grip_col,
+                FULL_BRIGHT_LIGHT,
+            );
+            // Upper & lower curved wooden limbs
+            for side in [1.0f32, -1.0f32] {
+                push_entity_box_uv(
+                    entity_out,
+                    bow_mat
+                        * Mat4::from_translation(Vec3::new(0.0, side * 0.28, -0.065 - flex * 0.5))
+                        * Mat4::from_rotation_x(side * (0.40 + draw * 0.14)),
+                    Vec3::new(0.072, 0.34, 0.082),
+                    cam_pos,
+                    [white_uv; 6],
+                    wood_col,
+                    FULL_BRIGHT_LIGHT,
+                );
+                // Angled recurve bow tips
+                push_entity_box_uv(
+                    entity_out,
+                    bow_mat
+                        * Mat4::from_translation(Vec3::new(0.0, side * 0.51, -0.20 - flex))
+                        * Mat4::from_rotation_x(side * (0.76 + draw * 0.18)),
+                    Vec3::new(0.062, 0.24, 0.072),
+                    cam_pos,
+                    [white_uv; 6],
+                    tip_col,
+                    FULL_BRIGHT_LIGHT,
+                );
+            }
+
+            // Taut bowstring (upper_tip -> nock -> lower_tip)
+            let upper_tip = bow_mat.transform_point3(Vec3::new(0.0, 0.59, -0.27 - flex * 1.2));
+            let lower_tip = bow_mat.transform_point3(Vec3::new(0.0, -0.59, -0.27 - flex * 1.2));
+            let pull_z = if p < 0.35 {
+                -0.27 - draw * 0.44
+            } else {
+                -0.27 + string_vib
+            };
+            let nock = bow_mat.transform_point3(Vec3::new(0.0, 0.0, pull_z));
+            let string_argb = pack_argb8(0.95, 0.94, 0.86, 0.94);
+            push_line(debug_lines, upper_tip, nock, cam_pos, string_argb, 2.0);
+            push_line(debug_lines, nock, lower_tip, cam_pos, string_argb, 2.0);
+
+            if p < 0.35 {
+                // Glowing nocked arrow pulling smoothly back
+                let arrow_len = 0.78f32;
+                let arrow_center_z = pull_z + arrow_len * 0.5;
+                push_entity_box_uv(
+                    entity_out,
+                    bow_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, arrow_center_z)),
+                    Vec3::new(0.058, 0.058, arrow_len),
+                    cam_pos,
+                    [white_uv; 6],
+                    pack_rgba8(0.68, 0.48, 0.24, 1.0),
+                    FULL_BRIGHT_LIGHT,
+                );
+                // Glowing arrowhead
+                let head_z = pull_z + arrow_len;
+                push_entity_box_uv(
+                    entity_out,
+                    bow_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, head_z)),
+                    Vec3::new(0.12, 0.12, 0.15),
+                    cam_pos,
+                    [white_uv; 6],
+                    pack_rgba8(glow_rgb[0], glow_rgb[1], glow_rgb[2], 1.0),
+                    FULL_BRIGHT_LIGHT,
+                );
+                // White fletching
+                push_entity_box_uv(
+                    entity_out,
+                    bow_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, pull_z + 0.08)),
+                    Vec3::new(0.16, 0.05, 0.16),
+                    cam_pos,
+                    [white_uv; 6],
+                    pack_rgba8(0.96, 0.97, 1.0, 1.0),
+                    FULL_BRIGHT_LIGHT,
+                );
+                // Charging glint on arrowhead
+                let head_world = bow_mat.transform_point3(Vec3::new(0.0, 0.0, head_z + 0.06));
+                push_additive_billboard(
+                    additive_out,
+                    head_world,
+                    0.18 + 0.14 * draw,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(glow_rgb[0], glow_rgb[1], glow_rgb[2], 0.45 + 0.42 * draw),
+                );
+            } else {
+                // Bright release glint spark on snap release (p >= 0.35)
+                let rel_fade = (1.0 - (snap_u * 1.35).min(1.0)).powf(0.65);
+                if rel_fade > 0.03 {
+                    let release_pt = bow_center + fwd * 0.20;
+                    push_additive_billboard(
+                        additive_out,
+                        release_pt,
+                        0.46 * (1.0 - snap_u * 0.35),
+                        cam_pos,
+                        cam_right,
+                        cam_up,
+                        white_uv,
+                        pack_rgba8(1.0, 0.97, 0.84, rel_fade * 0.92),
+                    );
+                    let spark_argb = pack_argb8(glow_rgb[0], glow_rgb[1], glow_rgb[2], rel_fade);
+                    for (sx, sy) in [(1.0f32, 0.7f32), (-1.0, 0.7), (0.85, -0.75), (-0.85, -0.75)] {
+                        let d = (right * sx + Vec3::Y * sy + fwd * 0.5).normalize_or(fwd);
+                        push_line(
+                            debug_lines,
+                            release_pt + d * (0.08 + snap_u * 0.18),
+                            release_pt + d * (0.34 + snap_u * 0.42),
+                            cam_pos,
+                            spark_argb,
+                            2.2,
+                        );
+                    }
+                }
+            }
+
+            // Keep melee sword neatly slung diagonally across hero's back while shooting
+            let back_pos = hero_base - fwd * 0.24 + Vec3::Y * 1.08 + right * 0.14;
+            let back_mat = Mat4::from_translation(back_pos)
+                * Mat4::from_rotation_y(-yr)
+                * Mat4::from_rotation_x(-2.15)
+                * Mat4::from_rotation_z(0.55);
+            push_dungeons_voxel_sword(
+                entity_out,
+                additive_out,
+                back_mat,
+                &style,
+                time_s,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+        }
+
+        HeroAnimState::DodgeRoll => {
+            // ── 3 Fading Translucent Cyan-White Acrobatic Dash Rings & Streak Ribbons ──
+            let roll_dir = engine.roll_dir.normalize_or(fwd);
+            let roll_back = -roll_dir;
+            let roll_right = roll_dir.cross(Vec3::Y).normalize_or(right);
+
+            for (idx, dist) in [0.45f32, 0.95, 1.50].into_iter().enumerate() {
+                let ring_fade = ((1.0 - idx as f32 * 0.26) * (1.0 - p * 0.48)).clamp(0.05, 0.85);
+                let ring_center = hero_base + Vec3::Y * (0.84 - idx as f32 * 0.08) + roll_back * dist;
+                let r_out = 0.64 - idx as f32 * 0.10;
+                let r_in = (r_out - 0.14).max(0.16);
+                let segs = 16usize;
+                let col_in = pack_rgba8(0.36, 0.90, 1.0, ring_fade * 0.14);
+                let col_out = pack_rgba8(0.84, 0.98, 1.0, ring_fade * 0.72);
+                let line_argb = pack_argb8(0.62, 0.95, 1.0, ring_fade * 0.92);
+
+                for i in 0..segs {
+                    let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                    let a1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+                    let radial0 = roll_right * a0.cos() + Vec3::Y * a0.sin();
+                    let radial1 = roll_right * a1.cos() + Vec3::Y * a1.sin();
+                    let p_in0 = ring_center + radial0 * r_in;
+                    let p_in1 = ring_center + radial1 * r_in;
+                    let p_out0 = ring_center + radial0 * r_out;
+                    let p_out1 = ring_center + radial1 * r_out;
+                    push_additive_quad_grad(
+                        additive_out,
+                        p_in0,
+                        col_in,
+                        p_in1,
+                        col_in,
+                        p_out1,
+                        col_out,
+                        p_out0,
+                        col_out,
+                        cam_pos,
+                        white_uv,
+                    );
+                    push_line(debug_lines, p_out0, p_out1, cam_pos, line_argb, 2.0);
+                }
+            }
+
+            // 3 aerodynamic cyan-white dash streak ribbons streaming behind the hero
+            let streak_fade = (1.0 - p * 0.55).clamp(0.08, 0.90);
+            let head_c = pack_rgba8(0.88, 0.99, 1.0, streak_fade * 0.76);
+            let tail_c = pack_rgba8(0.28, 0.86, 1.0, 0.03);
+            let streak_argb = pack_argb8(0.68, 0.96, 1.0, streak_fade * 0.85);
+            for (y_off, side_off, len) in [
+                (0.46f32, -0.34f32, 1.65f32),
+                (0.88, 0.0, 1.95),
+                (1.24, 0.34, 1.55),
+            ] {
+                let s_head = hero_base + Vec3::Y * y_off + roll_right * side_off + roll_back * 0.15;
+                let s_tail = s_head + roll_back * len;
+                let to_cam = (cam_pos - s_head).normalize_or(Vec3::Y);
+                let ribbon_perp = roll_dir.cross(to_cam).normalize_or(Vec3::Y) * 0.085;
+                push_additive_quad_grad(
+                    additive_out,
+                    s_tail - ribbon_perp * 0.25,
+                    tail_c,
+                    s_tail + ribbon_perp * 0.25,
+                    tail_c,
+                    s_head + ribbon_perp,
+                    head_c,
+                    s_head - ribbon_perp,
+                    head_c,
+                    cam_pos,
+                    white_uv,
+                );
+                push_line(debug_lines, s_head, s_tail, cam_pos, streak_argb, 1.9);
+            }
+
+            // Subtle ground landing dust ring when p > 0.72
+            if p > 0.72 {
+                let land_u = ((p - 0.72) / 0.28).clamp(0.0, 1.0);
+                let land_fade = (1.0 - land_u).powf(0.68);
+                let r_out = 0.36 + land_u * 0.92;
+                let r_in = (r_out * 0.58).max(0.14);
+                let y_dust = hero_base.y + 0.06;
+                let segs = 20usize;
+                let dust_in = pack_rgba8(0.76, 0.92, 0.96, land_fade * 0.10);
+                let dust_out = pack_rgba8(0.88, 0.95, 0.98, land_fade * 0.52);
+                let dust_argb = pack_argb8(0.84, 0.94, 0.98, land_fade * 0.74);
+                for i in 0..segs {
+                    let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                    let a1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+                    let d0 = Vec3::new(a0.cos(), 0.0, a0.sin());
+                    let d1 = Vec3::new(a1.cos(), 0.0, a1.sin());
+                    let gi0 = Vec3::new(hero_base.x + d0.x * r_in, y_dust, hero_base.z + d0.z * r_in);
+                    let gi1 = Vec3::new(hero_base.x + d1.x * r_in, y_dust, hero_base.z + d1.z * r_in);
+                    let go0 = Vec3::new(hero_base.x + d0.x * r_out, y_dust, hero_base.z + d0.z * r_out);
+                    let go1 = Vec3::new(hero_base.x + d1.x * r_out, y_dust, hero_base.z + d1.z * r_out);
+                    push_additive_quad_grad(
+                        additive_out,
+                        gi0,
+                        dust_in,
+                        gi1,
+                        dust_in,
+                        go1,
+                        dust_out,
+                        go0,
+                        dust_out,
+                        cam_pos,
+                        white_uv,
+                    );
+                    push_line(debug_lines, go0, go1, cam_pos, dust_argb, 1.8);
+                }
+            }
+
+            // Keep sword tucked tight along the hero's right side during roll
+            let tuck_pos = hero_base + right * 0.34 + Vec3::Y * 0.68 - fwd * 0.10;
+            let tuck_mat = Mat4::from_translation(tuck_pos)
+                * Mat4::from_rotation_y(-(yr + 0.32))
+                * Mat4::from_rotation_x(0.68 + (p * std::f32::consts::PI).sin() * 0.45)
+                * Mat4::from_rotation_z(0.25);
+            push_dungeons_voxel_sword(
+                entity_out,
+                additive_out,
+                tuck_mat,
+                &style,
+                time_s,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+        }
+
+        HeroAnimState::MeleeCombo1 => {
+            // ── Hit 1: Forehand Diagonal Cleave (Windup -> Explosive R-to-L Sweep -> Recovery) ──
+            let (yaw_off, pitch_off, roll_off, reach_boost, y_boost, swing_glow) = if p < 0.18 {
+                let u = smoothstep(p / 0.18);
+                (
+                    lerp(0.20, 1.35, u),
+                    lerp(-0.62, -0.55, u),
+                    lerp(0.08, 0.38, u),
+                    -0.12 * u,
+                    0.22 * u,
+                    0.0,
+                )
+            } else if p < 0.68 {
+                let u = ((p - 0.18) / 0.50).clamp(0.0, 1.0);
+                let s = 1.0 - (1.0 - u).powf(2.4);
+                (
+                    lerp(1.35, -1.55, s),
+                    lerp(-0.55, 0.42, s),
+                    0.46,
+                    0.28 * (u * std::f32::consts::PI).sin(),
+                    lerp(0.22, -0.06, s),
+                    (u * std::f32::consts::PI).sin(),
+                )
+            } else {
+                let u = smoothstep((p - 0.68) / 0.32);
+                (
+                    lerp(-1.55, 0.12, u),
+                    lerp(0.42, -0.62, u),
+                    lerp(0.46, 0.08, u),
+                    0.0,
+                    lerp(-0.06, 0.0, u),
+                    0.0,
+                )
+            };
+
+            let eff_yr = yr + yaw_off;
+            let swing_fwd = Vec3::new(-eff_yr.sin(), 0.0, eff_yr.cos()).normalize_or(fwd);
+            let hand_pos = hero_base
+                + Vec3::Y * (1.00 + y_boost)
+                + swing_fwd * (0.44 + reach_boost)
+                + right * 0.12;
+            let weapon_mat = Mat4::from_translation(hand_pos)
+                * Mat4::from_rotation_y(-eff_yr)
+                * Mat4::from_rotation_x(pitch_off)
+                * Mat4::from_rotation_z(roll_off);
+            let (blade_base, blade_tip) = push_dungeons_voxel_sword(
+                entity_out,
+                additive_out,
+                weapon_mat,
+                &style,
+                time_s,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+
+            // Gleaming steel-cyan-white additive motion blade flare & sparkling tip
+            if swing_glow > 0.06 {
+                let lag_yr = eff_yr + 0.52;
+                let lag_fwd = Vec3::new(-lag_yr.sin(), 0.0, lag_yr.cos()).normalize_or(fwd);
+                let lag_pos = hero_base + Vec3::Y * (1.00 + y_boost + 0.12) + lag_fwd * 0.44 + right * 0.12;
+                let lag_mat = Mat4::from_translation(lag_pos)
+                    * Mat4::from_rotation_y(-lag_yr)
+                    * Mat4::from_rotation_x(pitch_off - 0.18)
+                    * Mat4::from_rotation_z(roll_off);
+                let prev_base = lag_mat.transform_point3(Vec3::new(0.0, 0.0, 0.17));
+                let prev_tip = lag_mat.transform_point3(Vec3::new(0.0, 0.0, 0.11 + style.blade_len));
+
+                let lead_c = pack_rgba8(0.92, 0.99, 1.0, (swing_glow * 0.82).min(0.92));
+                let trail_c = pack_rgba8(0.36, 0.86, 1.0, 0.04);
+                push_additive_quad_grad(
+                    additive_out,
+                    prev_base,
+                    trail_c,
+                    blade_base,
+                    pack_rgba8(0.46, 0.90, 1.0, swing_glow * 0.45),
+                    blade_tip,
+                    lead_c,
+                    prev_tip,
+                    trail_c,
+                    cam_pos,
+                    white_uv,
+                );
+                push_additive_billboard(
+                    additive_out,
+                    blade_tip,
+                    0.34 * swing_glow,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(0.95, 0.99, 1.0, (swing_glow * 0.95).min(1.0)),
+                );
+                push_line(
+                    debug_lines,
+                    blade_tip,
+                    prev_tip,
+                    cam_pos,
+                    pack_argb8(0.76, 0.96, 1.0, swing_glow * 0.92),
+                    2.6,
+                );
+            }
+        }
+
+        HeroAnimState::MeleeCombo2 => {
+            // ── Hit 2: Backhand Reverse Cleave (Coil Left -> Explosive L-to-R Sweep -> Recovery) ──
+            let (yaw_off, pitch_off, roll_off, reach_boost, y_boost, swing_glow) = if p < 0.15 {
+                let u = smoothstep(p / 0.15);
+                (
+                    lerp(-0.40, -1.50, u),
+                    lerp(0.0, 0.35, u),
+                    lerp(-0.10, -0.48, u),
+                    -0.10 * u,
+                    -0.08 * u,
+                    0.0,
+                )
+            } else if p < 0.68 {
+                let u = ((p - 0.15) / 0.53).clamp(0.0, 1.0);
+                let s = 1.0 - (1.0 - u).powf(2.35);
+                (
+                    lerp(-1.50, 1.55, s),
+                    lerp(0.35, -0.45, s),
+                    -0.50,
+                    0.30 * (u * std::f32::consts::PI).sin(),
+                    lerp(-0.08, 0.20, s),
+                    (u * std::f32::consts::PI).sin(),
+                )
+            } else {
+                let u = smoothstep((p - 0.68) / 0.32);
+                (
+                    lerp(1.55, 0.12, u),
+                    lerp(-0.45, -0.62, u),
+                    lerp(-0.50, 0.08, u),
+                    0.0,
+                    lerp(0.20, 0.0, u),
+                    0.0,
+                )
+            };
+
+            let eff_yr = yr + yaw_off;
+            let swing_fwd = Vec3::new(-eff_yr.sin(), 0.0, eff_yr.cos()).normalize_or(fwd);
+            let hand_pos = hero_base
+                + Vec3::Y * (1.00 + y_boost)
+                + swing_fwd * (0.45 + reach_boost)
+                + right * 0.10;
+            let weapon_mat = Mat4::from_translation(hand_pos)
+                * Mat4::from_rotation_y(-eff_yr)
+                * Mat4::from_rotation_x(pitch_off)
+                * Mat4::from_rotation_z(roll_off);
+            let (blade_base, blade_tip) = push_dungeons_voxel_sword(
+                entity_out,
+                additive_out,
+                weapon_mat,
+                &style,
+                time_s,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+
+            // Warm golden-cyan glowing blade motion flare & sparkling tip
+            if swing_glow > 0.06 {
+                let lag_yr = eff_yr - 0.54;
+                let lag_fwd = Vec3::new(-lag_yr.sin(), 0.0, lag_yr.cos()).normalize_or(fwd);
+                let lag_pos = hero_base + Vec3::Y * (1.00 + y_boost - 0.10) + lag_fwd * 0.44 + right * 0.10;
+                let lag_mat = Mat4::from_translation(lag_pos)
+                    * Mat4::from_rotation_y(-lag_yr)
+                    * Mat4::from_rotation_x(pitch_off + 0.16)
+                    * Mat4::from_rotation_z(roll_off);
+                let prev_base = lag_mat.transform_point3(Vec3::new(0.0, 0.0, 0.17));
+                let prev_tip = lag_mat.transform_point3(Vec3::new(0.0, 0.0, 0.11 + style.blade_len));
+
+                let lead_c = pack_rgba8(1.0, 0.94, 0.64, (swing_glow * 0.88).min(0.95));
+                let trail_c = pack_rgba8(0.45, 0.88, 1.0, 0.05);
+                push_additive_quad_grad(
+                    additive_out,
+                    blade_base,
+                    pack_rgba8(1.0, 0.72, 0.24, swing_glow * 0.48),
+                    prev_base,
+                    trail_c,
+                    prev_tip,
+                    trail_c,
+                    blade_tip,
+                    lead_c,
+                    cam_pos,
+                    white_uv,
+                );
+                push_additive_billboard(
+                    additive_out,
+                    blade_tip,
+                    0.38 * swing_glow,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(1.0, 0.92, 0.58, (swing_glow * 0.95).min(1.0)),
+                );
+                push_line(
+                    debug_lines,
+                    blade_tip,
+                    prev_tip,
+                    cam_pos,
+                    pack_argb8(1.0, 0.84, 0.34, swing_glow * 0.95),
+                    2.8,
+                );
+            }
+        }
+
+        HeroAnimState::MeleeCombo3Spin => {
+            // ── Hit 3: Heavy 360° Whirlwind Finisher (Overhead Windup -> 360° Spin -> Slam Settle) ──
+            let swirling = engine.equipped_melee.enchantment_tier(EnchantmentKind::Swirling) > 0;
+            let (vortex_rgb, core_rgb) = if swirling {
+                ([0.38, 0.88, 1.0], [0.92, 0.68, 1.0])
+            } else {
+                ([1.0, 0.56, 0.16], [1.0, 0.94, 0.62])
+            };
+
+            let (yaw_off, pitch_off, roll_off, reach_ext, y_off, spin_active, spin_u) = if p < 0.16 {
+                let u = smoothstep(p / 0.16);
+                (
+                    lerp(0.15, 0.55, u),
+                    lerp(-0.62, -1.24, u),
+                    lerp(0.08, 0.35, u),
+                    0.06 * u,
+                    0.38 * u,
+                    false,
+                    0.0,
+                )
+            } else if p < 0.85 {
+                let u = ((p - 0.16) / 0.69).clamp(0.0, 1.0);
+                (
+                    u * std::f32::consts::TAU,
+                    0.04,
+                    1.48,
+                    0.42,
+                    0.04,
+                    true,
+                    u,
+                )
+            } else {
+                let u = smoothstep((p - 0.85) / 0.15);
+                let slam_dip = (u * std::f32::consts::PI).sin() * 0.14;
+                (
+                    lerp(std::f32::consts::TAU, std::f32::consts::TAU + 0.12, u),
+                    lerp(0.18 + slam_dip, -0.62, u),
+                    lerp(1.48, 0.08, u),
+                    lerp(0.42, 0.0, u),
+                    -slam_dip,
+                    false,
+                    1.0,
+                )
+            };
+
+            let eff_yr = yr + yaw_off;
+            let spin_fwd = Vec3::new(-eff_yr.sin(), 0.0, eff_yr.cos()).normalize_or(fwd);
+            let hand_pos = if spin_active {
+                hero_base + Vec3::Y * (1.02 + y_off) + spin_fwd * (0.48 + reach_ext)
+            } else {
+                hero_base
+                    + Vec3::Y * (0.98 + y_off)
+                    + spin_fwd * (0.34 + reach_ext)
+                    + right * 0.24
+            };
+            let weapon_mat = Mat4::from_translation(hand_pos)
+                * Mat4::from_rotation_y(-eff_yr)
+                * Mat4::from_rotation_x(pitch_off)
+                * Mat4::from_rotation_z(roll_off);
+            let (_blade_base, blade_tip) = push_dungeons_voxel_sword(
+                entity_out,
+                additive_out,
+                weapon_mat,
+                &style,
+                time_s,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+
+            if !spin_active && p < 0.16 {
+                // Overhead windup charge flare
+                let charge = (p / 0.16).clamp(0.0, 1.0);
+                push_additive_billboard(
+                    additive_out,
+                    blade_tip,
+                    0.22 + 0.26 * charge,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(core_rgb[0], core_rgb[1], core_rgb[2], 0.40 + 0.50 * charge),
+                );
+            } else if spin_active {
+                // Glowing energy vortex ring + 6-segment spinning blade tip ribbon trail
+                let spin_fade = (1.0 - spin_u * 0.28).clamp(0.35, 1.0);
+                let trail_segs = 6usize;
+                let trail_arc = 1.45f32;
+                let r_tip = 0.48 + reach_ext + 0.11 + style.blade_len;
+                let r_mid = 0.48 + reach_ext + 0.25;
+                let y_vortex = hero_base.y + 1.02;
+
+                for i in 0..trail_segs {
+                    let f0 = i as f32 / trail_segs as f32;
+                    let f1 = (i + 1) as f32 / trail_segs as f32;
+                    let a0 = eff_yr - trail_arc * f0;
+                    let a1 = eff_yr - trail_arc * f1;
+                    let d0 = Vec3::new(-a0.sin(), 0.0, a0.cos());
+                    let d1 = Vec3::new(-a1.sin(), 0.0, a1.cos());
+                    let c0 = pack_rgba8(
+                        core_rgb[0],
+                        core_rgb[1],
+                        core_rgb[2],
+                        (1.0 - f0) * 0.82 * spin_fade,
+                    );
+                    let c1 = pack_rgba8(
+                        vortex_rgb[0],
+                        vortex_rgb[1],
+                        vortex_rgb[2],
+                        (1.0 - f1) * 0.65 * spin_fade,
+                    );
+                    let p_in0 = Vec3::new(hero_base.x + d0.x * r_mid, y_vortex, hero_base.z + d0.z * r_mid);
+                    let p_in1 = Vec3::new(hero_base.x + d1.x * r_mid, y_vortex, hero_base.z + d1.z * r_mid);
+                    let p_out0 = Vec3::new(hero_base.x + d0.x * r_tip, y_vortex, hero_base.z + d0.z * r_tip);
+                    let p_out1 = Vec3::new(hero_base.x + d1.x * r_tip, y_vortex, hero_base.z + d1.z * r_tip);
+                    push_additive_quad_grad(
+                        additive_out,
+                        p_in0,
+                        pack_rgba8(vortex_rgb[0], vortex_rgb[1], vortex_rgb[2], (1.0 - f0) * 0.22),
+                        p_in1,
+                        pack_rgba8(vortex_rgb[0], vortex_rgb[1], vortex_rgb[2], (1.0 - f1) * 0.16),
+                        p_out1,
+                        c1,
+                        p_out0,
+                        c0,
+                        cam_pos,
+                        white_uv,
+                    );
+                    push_line(
+                        debug_lines,
+                        p_out0,
+                        p_out1,
+                        cam_pos,
+                        pack_argb8(core_rgb[0], core_rgb[1], core_rgb[2], (1.0 - f0) * 0.94),
+                        2.8,
+                    );
+                }
+
+                // Glowing waist energy vortex halo ring around hero
+                let ring_segs = 20usize;
+                let rv_out = 1.25 + 0.35 * (spin_u * std::f32::consts::PI).sin();
+                let rv_in = rv_out * 0.72;
+                let ring_col = pack_rgba8(vortex_rgb[0], vortex_rgb[1], vortex_rgb[2], 0.42 * spin_fade);
+                let ring_line = pack_argb8(core_rgb[0], core_rgb[1], core_rgb[2], 0.72 * spin_fade);
+                for i in 0..ring_segs {
+                    let a0 = eff_yr + (i as f32 / ring_segs as f32) * std::f32::consts::TAU;
+                    let a1 = eff_yr + ((i + 1) as f32 / ring_segs as f32) * std::f32::consts::TAU;
+                    let d0 = Vec3::new(a0.cos(), 0.0, a0.sin());
+                    let d1 = Vec3::new(a1.cos(), 0.0, a1.sin());
+                    let gi0 = Vec3::new(hero_base.x + d0.x * rv_in, y_vortex - 0.12, hero_base.z + d0.z * rv_in);
+                    let gi1 = Vec3::new(hero_base.x + d1.x * rv_in, y_vortex - 0.12, hero_base.z + d1.z * rv_in);
+                    let go0 = Vec3::new(hero_base.x + d0.x * rv_out, y_vortex - 0.12, hero_base.z + d0.z * rv_out);
+                    let go1 = Vec3::new(hero_base.x + d1.x * rv_out, y_vortex - 0.12, hero_base.z + d1.z * rv_out);
+                    push_additive_quad(additive_out, gi0, gi1, go1, go0, cam_pos, white_uv, ring_col);
+                    push_line(debug_lines, go0, go1, cam_pos, ring_line, 1.9);
+                }
+
+                // Blazing spinning tip star flare
+                push_additive_billboard(
+                    additive_out,
+                    blade_tip,
+                    0.46 * spin_fade,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(core_rgb[0], core_rgb[1], core_rgb[2], 0.96),
+                );
+            }
+        }
+
+        HeroAnimState::CastArtifact => {
+            // ── Raises Weapon Skyward + Pulsing Golden-Violet Rune Flare Above Hero ──
+            let lift = (p * std::f32::consts::PI).sin();
+            let hand_pos = hero_base + right * 0.36 + Vec3::Y * (1.06 + lift * 0.46) + fwd * 0.26;
+            let weapon_mat = Mat4::from_translation(hand_pos)
+                * Mat4::from_rotation_y(-(yr + 0.18))
+                * Mat4::from_rotation_x(-0.62 - lift * 0.72)
+                * Mat4::from_rotation_z(0.10);
+            push_dungeons_voxel_sword(
+                entity_out,
+                additive_out,
+                weapon_mat,
+                &style,
+                time_s,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+
+            let fade = (1.0 - p * 0.65) * lift.max(0.25);
+            let rune_center = hero_base + Vec3::Y * (2.32 + 0.22 * lift);
+            let rune_r = 0.46 + 0.42 * p;
+            let segs = 16usize;
+            let gold_argb = pack_argb8(1.0, 0.84, 0.28, fade);
+            let violet_argb = pack_argb8(0.76, 0.42, 1.0, fade * 0.92);
+            let ring_col = pack_rgba8(0.84, 0.54, 1.0, fade * 0.48);
+
+            for i in 0..segs {
+                let a0 = time_s * 3.5 + (i as f32 / segs as f32) * std::f32::consts::TAU;
+                let a1 = time_s * 3.5 + ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+                let d0 = Vec3::new(a0.cos(), 0.0, a0.sin());
+                let d1 = Vec3::new(a1.cos(), 0.0, a1.sin());
+                let ri = rune_r * 0.76;
+                push_additive_quad(
+                    additive_out,
+                    rune_center + d0 * ri,
+                    rune_center + d1 * ri,
+                    rune_center + d1 * rune_r,
+                    rune_center + d0 * rune_r,
+                    cam_pos,
+                    white_uv,
+                    ring_col,
+                );
+                push_line(
+                    debug_lines,
+                    rune_center + d0 * rune_r,
+                    rune_center + d1 * rune_r,
+                    cam_pos,
+                    violet_argb,
+                    2.2,
+                );
+            }
+            // Rotating inner golden rune diamond
+            let mut pts = [Vec3::ZERO; 4];
+            for (k, slot) in pts.iter_mut().enumerate() {
+                let a = -time_s * 4.5 + k as f32 * std::f32::consts::FRAC_PI_2;
+                *slot = rune_center + Vec3::new(a.cos(), 0.0, a.sin()) * (rune_r * 0.85);
+            }
+            for k in 0..4 {
+                push_line(debug_lines, pts[k], pts[(k + 1) % 4], cam_pos, gold_argb, 2.4);
+            }
+            push_additive_billboard(
+                additive_out,
+                rune_center,
+                0.52 * (0.65 + 0.35 * lift),
+                cam_pos,
+                cam_right,
+                cam_up,
+                white_uv,
+                pack_rgba8(1.0, 0.82, 0.42, fade * 0.75),
+            );
+        }
+
+        HeroAnimState::Idle | HeroAnimState::Run | HeroAnimState::Hurt => {
+            // ── Guard Stance (Idle breathing bob / Run 11 rad/s martial stride / Hurt recoil) ──
+            let base_hand = hero_base + right * 0.42 + Vec3::Y * 0.92 + fwd * 0.28;
+            let (hand_pos, yaw_off, pitch_off, roll_off) = match engine.hero_anim {
+                HeroAnimState::Idle => {
+                    let bob = (time_s * 2.6).sin() * 0.045;
+                    let sway = (time_s * 2.6 - 0.5).sin() * 0.045;
+                    (
+                        base_hand + Vec3::Y * bob,
+                        0.12 + sway * 0.5,
+                        -0.62 + sway,
+                        0.08,
+                    )
+                }
+                HeroAnimState::Run => {
+                    let stride = (time_s * 11.0).sin();
+                    let bounce = stride.abs() * 0.055;
+                    (
+                        base_hand + fwd * (stride * 0.18) + Vec3::Y * bounce,
+                        0.22 - stride * 0.16,
+                        -0.48 + stride * 0.24,
+                        0.12 + stride * 0.08,
+                    )
+                }
+                HeroAnimState::Hurt => {
+                    let recoil = (p * std::f32::consts::PI).sin();
+                    (
+                        base_hand - fwd * (0.14 * recoil) - right * (0.12 * recoil) + Vec3::Y * (0.10 * recoil),
+                        -0.55 * recoil,
+                        -0.62 - 0.35 * recoil,
+                        -0.25 * recoil,
+                    )
+                }
+                _ => (base_hand, 0.12, -0.62, 0.08),
+            };
+
+            let weapon_mat = Mat4::from_translation(hand_pos)
+                * Mat4::from_rotation_y(-(yr + yaw_off))
+                * Mat4::from_rotation_x(pitch_off)
+                * Mat4::from_rotation_z(roll_off);
+            push_dungeons_voxel_sword(
+                entity_out,
+                additive_out,
+                weapon_mat,
+                &style,
+                time_s,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+        }
+    }
+}
+
+/// Maps a Minecraft 64x64 [`SkinPart`] face UV layout into Horizon's live entity atlas sprite
+/// rect `[su0, sv0, su1, sv1]`.
+#[inline]
+fn map_mc_skin_face_uvs(part: SkinPart, skin_rect: [f32; 4]) -> [[f32; 4]; 6] {
+    let du = skin_rect[2] - skin_rect[0];
+    let dv = skin_rect[3] - skin_rect[1];
+    part.face_uvs().faces.map(|[pu0, pv0, pu1, pv1]| {
+        [
+            skin_rect[0] + (pu0 / 64.0) * du,
+            skin_rect[1] + (pv0 / 64.0) * dv,
+            skin_rect[0] + (pu1 / 64.0) * du,
+            skin_rect[1] + (pv1 / 64.0) * dv,
+        ]
+    })
+}
+
+/// Clean stylized fallback palette used when `skin_uv_rect` is `None`.
+struct DungeonsHeroFallbackPalette {
+    skin: [f32; 3],
+    hair: [f32; 3],
+    tunic: [f32; 3],
+    arms: [f32; 3],
+    pants: [f32; 3],
+    eyes: [f32; 3],
+}
+
+fn dungeons_hero_fallback_palette(skin_lower: &str) -> DungeonsHeroFallbackPalette {
+    match skin_lower {
+        "kai" => DungeonsHeroFallbackPalette {
+            skin: [0.88, 0.72, 0.56],
+            hair: [0.46, 0.24, 0.12],
+            tunic: [0.76, 0.24, 0.22],
+            arms: [0.70, 0.22, 0.20],
+            pants: [0.24, 0.26, 0.34],
+            eyes: [0.20, 0.44, 0.78],
+        },
+        "steve" => DungeonsHeroFallbackPalette {
+            skin: [0.82, 0.63, 0.48],
+            hair: [0.26, 0.16, 0.10],
+            tunic: [0.16, 0.62, 0.68],
+            arms: [0.16, 0.58, 0.64],
+            pants: [0.24, 0.24, 0.54],
+            eyes: [0.22, 0.24, 0.58],
+        },
+        "alex" => DungeonsHeroFallbackPalette {
+            skin: [0.92, 0.76, 0.62],
+            hair: [0.74, 0.34, 0.14],
+            tunic: [0.34, 0.58, 0.24],
+            arms: [0.36, 0.56, 0.24],
+            pants: [0.34, 0.24, 0.16],
+            eyes: [0.22, 0.56, 0.26],
+        },
+        "ari" => DungeonsHeroFallbackPalette {
+            skin: [0.84, 0.64, 0.48],
+            hair: [0.56, 0.18, 0.14],
+            tunic: [0.84, 0.38, 0.16],
+            arms: [0.72, 0.30, 0.16],
+            pants: [0.28, 0.18, 0.18],
+            eyes: [0.92, 0.52, 0.16],
+        },
+        "noor" => DungeonsHeroFallbackPalette {
+            skin: [0.64, 0.44, 0.32],
+            hair: [0.16, 0.12, 0.14],
+            tunic: [0.24, 0.20, 0.36],
+            arms: [0.22, 0.18, 0.32],
+            pants: [0.16, 0.14, 0.24],
+            eyes: [0.68, 0.38, 0.96],
+        },
+        "sunny" => DungeonsHeroFallbackPalette {
+            skin: [0.86, 0.68, 0.52],
+            hair: [0.34, 0.22, 0.14],
+            tunic: [0.30, 0.52, 0.28],
+            arms: [0.56, 0.58, 0.62],
+            pants: [0.26, 0.22, 0.18],
+            eyes: [0.24, 0.48, 0.36],
+        },
+        "zuri" => DungeonsHeroFallbackPalette {
+            skin: [0.50, 0.32, 0.22],
+            hair: [0.14, 0.10, 0.08],
+            tunic: [0.84, 0.78, 0.66],
+            arms: [0.76, 0.24, 0.26],
+            pants: [0.30, 0.24, 0.22],
+            eyes: [0.86, 0.66, 0.22],
+        },
+        "makena" => DungeonsHeroFallbackPalette {
+            skin: [0.46, 0.30, 0.20],
+            hair: [0.12, 0.10, 0.12],
+            tunic: [0.86, 0.62, 0.20],
+            arms: [0.74, 0.52, 0.18],
+            pants: [0.24, 0.22, 0.28],
+            eyes: [0.34, 0.86, 0.98],
+        },
+        "efe" => DungeonsHeroFallbackPalette {
+            skin: [0.76, 0.58, 0.44],
+            hair: [0.26, 0.14, 0.38],
+            tunic: [0.44, 0.22, 0.66],
+            arms: [0.38, 0.20, 0.58],
+            pants: [0.20, 0.16, 0.32],
+            eyes: [0.36, 0.94, 1.0],
+        },
+        _ => DungeonsHeroFallbackPalette {
+            skin: [0.86, 0.68, 0.54],
+            hair: [0.32, 0.20, 0.12],
+            tunic: [0.26, 0.56, 0.64],
+            arms: [0.24, 0.52, 0.60],
+            pants: [0.24, 0.24, 0.40],
+            eyes: [0.20, 0.40, 0.74],
+        },
+    }
+}
+
+/// Complete articulated skeletal pose angles for the Minecraft Dungeons Hero rig.
+#[derive(Clone, Copy, Default)]
+struct ArticulatedHeroPose {
+    root_y_offset: f32,
+    effective_yaw_rad: f32,
+    root_pitch: f32,
+    root_roll: f32,
+    torso_yaw: f32,
+    torso_pitch: f32,
+    torso_roll: f32,
+    head_yaw: f32,
+    head_pitch: f32,
+    head_roll: f32,
+    r_arm_yaw: f32,
+    r_arm_pitch: f32,
+    r_arm_roll: f32,
+    l_arm_yaw: f32,
+    l_arm_pitch: f32,
+    l_arm_roll: f32,
+    r_leg_pitch: f32,
+    l_leg_pitch: f32,
+    wrist_pitch: f32,
+    wrist_roll: f32,
+}
+
+/// Computed hierarchical bone world transforms for the articulated MC 26.3 hero rig.
+struct ArticulatedHeroBones {
+    root_mat: Mat4,
+    torso_mat: Mat4,
+    head_mat: Mat4,
+    right_shoulder_mat: Mat4,
+    left_shoulder_mat: Mat4,
+    right_hand_mat: Mat4,
+    left_hand_mat: Mat4,
+    right_leg_mat: Mat4,
+    left_leg_mat: Mat4,
+}
+
+/// Evaluates the rigid Minecraft 26.3 bone hierarchy from `hero_world_pos` and `pose`.
+fn compute_articulated_hero_bones(
+    hero_world_pos: Vec3,
+    pose: &ArticulatedHeroPose,
+    px: f32,
+) -> ArticulatedHeroBones {
+    let pelvis_y = 12.0 * px;
+    // Pivot somersault root_pitch/root_roll around torso center so DodgeRoll never clips the floor
+    let body_pivot_y = 14.0 * px;
+    let tilt_mat = if pose.root_pitch.abs() > 1e-4 || pose.root_roll.abs() > 1e-4 {
+        Mat4::from_translation(Vec3::Y * body_pivot_y)
+            * Mat4::from_rotation_x(pose.root_pitch)
+            * Mat4::from_rotation_z(pose.root_roll)
+            * Mat4::from_translation(Vec3::Y * -body_pivot_y)
+    } else {
+        Mat4::IDENTITY
+    };
+    let root_mat = Mat4::from_translation(hero_world_pos + Vec3::Y * pose.root_y_offset)
+        * Mat4::from_rotation_y(-pose.effective_yaw_rad)
+        * tilt_mat;
+
+    let torso_mat = root_mat
+        * Mat4::from_translation(Vec3::new(0.0, pelvis_y, 0.0))
+        * Mat4::from_rotation_y(pose.torso_yaw)
+        * Mat4::from_rotation_x(pose.torso_pitch)
+        * Mat4::from_rotation_z(pose.torso_roll);
+
+    let head_mat = torso_mat
+        * Mat4::from_translation(Vec3::new(0.0, 12.0 * px, 0.0))
+        * Mat4::from_rotation_y(pose.head_yaw)
+        * Mat4::from_rotation_x(pose.head_pitch)
+        * Mat4::from_rotation_z(pose.head_roll);
+
+    let right_shoulder_mat = torso_mat
+        * Mat4::from_translation(Vec3::new(-6.0 * px, 10.0 * px, 0.0))
+        * Mat4::from_rotation_y(pose.r_arm_yaw)
+        * Mat4::from_rotation_x(pose.r_arm_pitch)
+        * Mat4::from_rotation_z(pose.r_arm_roll);
+
+    let left_shoulder_mat = torso_mat
+        * Mat4::from_translation(Vec3::new(6.0 * px, 10.0 * px, 0.0))
+        * Mat4::from_rotation_y(pose.l_arm_yaw)
+        * Mat4::from_rotation_x(pose.l_arm_pitch)
+        * Mat4::from_rotation_z(pose.l_arm_roll);
+
+    let right_hand_mat = right_shoulder_mat * Mat4::from_translation(Vec3::new(0.0, -9.2 * px, 1.5 * px));
+    let left_hand_mat = left_shoulder_mat * Mat4::from_translation(Vec3::new(0.0, -9.2 * px, 1.5 * px));
+
+    let right_leg_mat = root_mat
+        * Mat4::from_translation(Vec3::new(-2.0 * px, pelvis_y, 0.0))
+        * Mat4::from_rotation_x(pose.r_leg_pitch);
+    let left_leg_mat = root_mat
+        * Mat4::from_translation(Vec3::new(2.0 * px, pelvis_y, 0.0))
+        * Mat4::from_rotation_x(pose.l_leg_pitch);
+
+    ArticulatedHeroBones {
+        root_mat,
+        torso_mat,
+        head_mat,
+        right_shoulder_mat,
+        left_shoulder_mat,
+        right_hand_mat,
+        left_hand_mat,
+        right_leg_mat,
+        left_leg_mat,
+    }
+}
+
+/// Evaluates the deterministic combat & locomotion pose for `!in_campfire_glade` at progress `p`.
+fn eval_dungeons_hero_combat_pose(
+    anim: studio_gameplay::HeroAnimState,
+    p: f32,
+    hero_yaw_rad: f32,
+    horiz_speed: f32,
+    time_s: f32,
+) -> ArticulatedHeroPose {
+    use studio_gameplay::HeroAnimState;
+
+    let smoothstep = |t: f32| -> f32 {
+        let x = t.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    let lerp = |a: f32, b: f32, t: f32| -> f32 { a + (b - a) * t };
+
+    let mut pose = ArticulatedHeroPose {
+        effective_yaw_rad: hero_yaw_rad,
+        ..Default::default()
+    };
+
+    match anim {
+        HeroAnimState::Idle => {
+            let breath = (time_s * 2.4).sin();
+            pose.torso_pitch = 0.025 + breath * 0.025;
+            pose.head_yaw = (time_s * 0.85).sin() * 0.08;
+            pose.head_pitch = breath * 0.02;
+            pose.r_arm_pitch = -0.22 + breath * 0.04;
+            pose.r_arm_roll = -0.08;
+            pose.l_arm_pitch = -0.06 - breath * 0.03;
+            pose.l_arm_roll = 0.08;
+            pose.wrist_pitch = -0.22;
+        }
+        HeroAnimState::Run => {
+            let amp = (horiz_speed / 6.5).clamp(0.25, 1.0);
+            let s = (time_s * 11.5).sin();
+            pose.root_y_offset = (time_s * 23.0).cos().abs() * 0.045 * amp;
+            pose.r_leg_pitch = s * 0.78 * amp;
+            pose.l_leg_pitch = -pose.r_leg_pitch;
+            pose.l_arm_pitch = s * 0.72 * amp;
+            pose.l_arm_roll = 0.10;
+            pose.r_arm_pitch = -s * 0.55 * amp - 0.25;
+            pose.r_arm_roll = -0.14;
+            pose.torso_pitch = 0.14 * amp;
+            pose.torso_yaw = -s * 0.09 * amp;
+            pose.head_pitch = -0.08 * amp;
+            pose.wrist_pitch = -0.18 + s * 0.10 * amp;
+        }
+        HeroAnimState::MeleeCombo1 => {
+            if p < 0.18 {
+                let u = smoothstep(p / 0.18);
+                pose.torso_yaw = lerp(0.0, -0.55, u);
+                pose.torso_pitch = lerp(0.03, -0.08, u);
+                pose.r_arm_pitch = lerp(-0.22, -1.95, u);
+                pose.r_arm_yaw = lerp(0.0, -0.60, u);
+                pose.r_arm_roll = lerp(-0.08, -0.55, u);
+                pose.wrist_pitch = lerp(-0.20, 0.25, u);
+                pose.wrist_roll = lerp(0.0, -0.35, u);
+                pose.l_arm_pitch = lerp(-0.08, -0.52, u);
+                pose.l_arm_roll = lerp(0.08, 0.30, u);
+                pose.r_leg_pitch = 0.18 * u;
+                pose.l_leg_pitch = -0.18 * u;
+            } else if p < 0.68 {
+                let u = ((p - 0.18) / 0.50).clamp(0.0, 1.0);
+                let s = 1.0 - (1.0 - u).powf(2.4);
+                pose.torso_yaw = lerp(-0.55, 0.62, s);
+                pose.torso_pitch = lerp(-0.08, 0.22, s);
+                pose.r_arm_pitch = lerp(-1.95, -0.35, s);
+                pose.r_arm_yaw = lerp(-0.60, 0.85, s);
+                pose.r_arm_roll = lerp(-0.55, 0.42, s);
+                pose.wrist_pitch = lerp(0.25, 0.64, s);
+                pose.wrist_roll = lerp(-0.35, 0.52, s);
+                pose.l_arm_pitch = lerp(-0.52, 0.46, s);
+                pose.l_arm_roll = 0.28;
+                pose.r_leg_pitch = lerp(0.18, -0.26, s);
+                pose.l_leg_pitch = lerp(-0.18, 0.24, s);
+            } else {
+                let u = smoothstep((p - 0.68) / 0.32);
+                pose.torso_yaw = lerp(0.62, 0.0, u);
+                pose.torso_pitch = lerp(0.22, 0.025, u);
+                pose.r_arm_pitch = lerp(-0.35, -0.22, u);
+                pose.r_arm_yaw = lerp(0.85, 0.0, u);
+                pose.r_arm_roll = lerp(0.42, -0.08, u);
+                pose.wrist_pitch = lerp(0.64, -0.22, u);
+                pose.wrist_roll = lerp(0.52, 0.0, u);
+                pose.l_arm_pitch = lerp(0.46, -0.06, u);
+                pose.l_arm_roll = lerp(0.28, 0.08, u);
+                pose.r_leg_pitch = lerp(-0.26, 0.0, u);
+                pose.l_leg_pitch = lerp(0.24, 0.0, u);
+            }
+            pose.head_yaw = -pose.torso_yaw * 0.55;
+        }
+        HeroAnimState::MeleeCombo2 => {
+            if p < 0.15 {
+                let u = smoothstep(p / 0.15);
+                pose.torso_yaw = lerp(0.28, 0.66, u);
+                pose.torso_pitch = lerp(0.12, 0.16, u);
+                pose.r_arm_pitch = lerp(-0.38, -0.55, u);
+                pose.r_arm_yaw = lerp(0.48, 0.90, u);
+                pose.r_arm_roll = lerp(0.18, 0.48, u);
+                pose.wrist_pitch = lerp(0.35, 0.68, u);
+                pose.wrist_roll = -0.52;
+                pose.l_arm_pitch = lerp(0.20, 0.42, u);
+                pose.l_arm_roll = 0.24;
+                pose.r_leg_pitch = -0.22 * u;
+                pose.l_leg_pitch = 0.22 * u;
+            } else if p < 0.68 {
+                let u = ((p - 0.15) / 0.53).clamp(0.0, 1.0);
+                let s = 1.0 - (1.0 - u).powf(2.35);
+                pose.torso_yaw = lerp(0.66, -0.62, s);
+                pose.torso_pitch = lerp(0.16, 0.04, s);
+                pose.r_arm_pitch = lerp(-0.55, -1.45, s);
+                pose.r_arm_yaw = lerp(0.90, -0.95, s);
+                pose.r_arm_roll = lerp(0.48, -0.58, s);
+                pose.wrist_pitch = lerp(0.68, 0.85, s);
+                pose.wrist_roll = lerp(-0.52, 0.48, s);
+                pose.l_arm_pitch = lerp(0.42, -0.45, s);
+                pose.l_arm_roll = 0.26;
+                pose.r_leg_pitch = lerp(-0.22, 0.22, s);
+                pose.l_leg_pitch = lerp(0.22, -0.22, s);
+            } else {
+                let u = smoothstep((p - 0.68) / 0.32);
+                pose.torso_yaw = lerp(-0.62, 0.0, u);
+                pose.torso_pitch = lerp(0.04, 0.025, u);
+                pose.r_arm_pitch = lerp(-1.45, -0.22, u);
+                pose.r_arm_yaw = lerp(-0.95, 0.0, u);
+                pose.r_arm_roll = lerp(-0.58, -0.08, u);
+                pose.wrist_pitch = lerp(0.85, -0.22, u);
+                pose.wrist_roll = lerp(0.48, 0.0, u);
+                pose.l_arm_pitch = lerp(-0.45, -0.06, u);
+                pose.l_arm_roll = lerp(0.26, 0.08, u);
+                pose.r_leg_pitch = lerp(0.22, 0.0, u);
+                pose.l_leg_pitch = lerp(-0.22, 0.0, u);
+            }
+            pose.head_yaw = -pose.torso_yaw * 0.55;
+        }
+        HeroAnimState::MeleeCombo3Spin => {
+            if p < 0.16 {
+                let u = smoothstep(p / 0.16);
+                pose.torso_yaw = lerp(0.0, -0.44, u);
+                pose.torso_pitch = lerp(0.03, -0.06, u);
+                pose.r_arm_pitch = lerp(-0.25, -1.78, u);
+                pose.r_arm_yaw = lerp(0.0, -0.42, u);
+                pose.r_arm_roll = lerp(-0.08, -0.68, u);
+                pose.wrist_pitch = lerp(-0.18, 0.92, u);
+                pose.wrist_roll = lerp(0.0, std::f32::consts::FRAC_PI_2, u);
+                pose.l_arm_pitch = lerp(-0.08, -1.05, u);
+                pose.l_arm_roll = lerp(0.08, 0.58, u);
+                pose.r_leg_pitch = -0.24 * u;
+                pose.l_leg_pitch = 0.24 * u;
+            } else if p < 0.86 {
+                let u = ((p - 0.16) / 0.70).clamp(0.0, 1.0);
+                pose.effective_yaw_rad += u * std::f32::consts::TAU;
+                pose.torso_pitch = 0.12;
+                pose.r_arm_pitch = -1.52;
+                pose.r_arm_roll = -0.85;
+                pose.wrist_pitch = 1.32;
+                pose.wrist_roll = std::f32::consts::FRAC_PI_2;
+                pose.l_arm_pitch = -1.25;
+                pose.l_arm_roll = 0.72;
+                pose.r_leg_pitch = -0.28;
+                pose.l_leg_pitch = 0.28;
+            } else {
+                let u = smoothstep((p - 0.86) / 0.14);
+                pose.effective_yaw_rad += std::f32::consts::TAU;
+                pose.torso_pitch = lerp(0.12, 0.025, u);
+                pose.r_arm_pitch = lerp(-1.52, -0.22, u);
+                pose.r_arm_roll = lerp(-0.85, -0.08, u);
+                pose.wrist_pitch = lerp(1.32, -0.22, u);
+                pose.wrist_roll = lerp(std::f32::consts::FRAC_PI_2, 0.0, u);
+                pose.l_arm_pitch = lerp(-1.25, -0.06, u);
+                pose.l_arm_roll = lerp(0.72, 0.08, u);
+                pose.r_leg_pitch = lerp(-0.28, 0.0, u);
+                pose.l_leg_pitch = lerp(0.28, 0.0, u);
+            }
+        }
+        HeroAnimState::BowShoot => {
+            pose.torso_yaw = -0.35;
+            pose.head_yaw = 0.35;
+            pose.l_arm_pitch = -1.52;
+            pose.l_arm_yaw = 0.22;
+            pose.r_leg_pitch = -0.14;
+            pose.l_leg_pitch = 0.16;
+            if p < 0.36 {
+                let u = (p / 0.36).clamp(0.0, 1.0);
+                let draw = 1.0 - (1.0 - u).powi(2);
+                pose.r_arm_pitch = -1.48;
+                pose.r_arm_yaw = lerp(0.92, 1.22, draw);
+                pose.r_arm_roll = -0.06 * draw;
+            } else {
+                let snap_u = smoothstep((p - 0.36) / 0.64);
+                pose.r_arm_pitch = lerp(-1.48, -1.02, snap_u);
+                pose.r_arm_yaw = lerp(0.58, 0.12, snap_u);
+                pose.r_arm_roll = lerp(-0.32, -0.10, snap_u);
+            }
+        }
+        HeroAnimState::DodgeRoll => {
+            let tuck = (p * std::f32::consts::PI).sin();
+            pose.root_pitch = p * std::f32::consts::TAU;
+            pose.root_y_offset = tuck * 0.25;
+            pose.torso_pitch = 0.42 * tuck;
+            pose.head_pitch = 0.55 * tuck;
+            pose.r_arm_pitch = -1.15 * tuck - 0.18;
+            pose.r_arm_roll = -0.16 * tuck - 0.06;
+            pose.l_arm_pitch = -1.15 * tuck;
+            pose.l_arm_roll = 0.16 * tuck + 0.06;
+            pose.r_leg_pitch = -1.05 * tuck;
+            pose.l_leg_pitch = -0.92 * tuck;
+            pose.wrist_pitch = -0.35;
+        }
+        HeroAnimState::CastArtifact => {
+            let lift = (p * std::f32::consts::PI).sin();
+            pose.r_arm_pitch = lerp(-0.28, -2.55, lift);
+            pose.r_arm_roll = -0.26 * lift - 0.08;
+            pose.l_arm_pitch = lerp(-0.14, -2.45, lift);
+            pose.l_arm_roll = 0.26 * lift + 0.08;
+            pose.torso_pitch = -0.14 * lift;
+            pose.head_pitch = -0.24 * lift;
+            pose.wrist_pitch = lerp(-0.20, 0.92, lift);
+        }
+        HeroAnimState::Hurt => {
+            let recoil = (p * std::f32::consts::PI).sin();
+            pose.torso_pitch = -0.28 * recoil;
+            pose.head_pitch = -0.22 * recoil;
+            pose.r_arm_pitch = -0.22 - 0.55 * recoil;
+            pose.r_arm_roll = -0.08 - 0.35 * recoil;
+            pose.l_arm_pitch = -0.45 * recoil;
+            pose.l_arm_roll = 0.08 + 0.35 * recoil;
+            pose.wrist_pitch = -0.25;
+        }
+    }
+
+    pose
+}
+
+/// Appends a 3D Curved Voxel Bow rigidly anchored at `bow_mat` (origin = leather grip in left fist,
+/// `+Y/-Y` = curved wooden limbs, `+Z` = arrow aim direction), with taut bowstring (`upper_tip ->
+/// nock -> lower_tip`), optional glowing nocked arrow, and release snap spark.
+#[allow(clippy::too_many_arguments)]
+fn push_dungeons_curved_bow(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    debug_lines: &mut Vec<[f32; 8]>,
+    bow_mat: Mat4,
+    rarity: studio_gameplay::ItemRarity,
+    draw: f32,
+    draw_hand_world: Option<Vec3>,
+    show_arrow: bool,
+    release_u: Option<f32>,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    use studio_gameplay::ItemRarity;
+
+    let (wood_rgb, tip_rgb, glow_rgb) = match rarity {
+        ItemRarity::Unique => ([0.52, 0.24, 0.16], [1.0, 0.78, 0.24], [1.0, 0.72, 0.24]),
+        ItemRarity::Rare => ([0.44, 0.30, 0.20], [0.38, 0.90, 1.0], [0.36, 0.90, 1.0]),
+        ItemRarity::Common => ([0.62, 0.42, 0.22], [0.82, 0.68, 0.44], [0.95, 0.92, 0.68]),
+    };
+    let flex = draw.clamp(0.0, 1.0) * 0.08;
+
+    // Central leather grip locked right inside the hero's left fist
+    push_shaded_voxel_box(
+        entity_out,
+        bow_mat,
+        Vec3::new(0.08, 0.24, 0.095),
+        cam_pos,
+        white_uv,
+        [0.28, 0.18, 0.11],
+        1.0,
+    );
+    // Upper & lower curved wooden limbs + recurve tips
+    for side in [1.0f32, -1.0f32] {
+        push_shaded_voxel_box(
+            entity_out,
+            bow_mat
+                * Mat4::from_translation(Vec3::new(0.0, side * 0.27, -0.065 - flex * 0.5))
+                * Mat4::from_rotation_x(side * (0.40 + draw * 0.14)),
+            Vec3::new(0.072, 0.32, 0.082),
+            cam_pos,
+            white_uv,
+            wood_rgb,
+            1.0,
+        );
+        push_shaded_voxel_box(
+            entity_out,
+            bow_mat
+                * Mat4::from_translation(Vec3::new(0.0, side * 0.49, -0.19 - flex))
+                * Mat4::from_rotation_x(side * (0.76 + draw * 0.18)),
+            Vec3::new(0.062, 0.22, 0.072),
+            cam_pos,
+            white_uv,
+            tip_rgb,
+            1.0,
+        );
+    }
+
+    // Taut bowstring (upper_tip -> right_hand_nock -> lower_tip)
+    let upper_tip = bow_mat.transform_point3(Vec3::new(0.0, 0.56, -0.25 - flex * 1.2));
+    let lower_tip = bow_mat.transform_point3(Vec3::new(0.0, -0.56, -0.25 - flex * 1.2));
+    let nock = if show_arrow {
+        let local_nock = bow_mat.transform_point3(Vec3::new(0.0, 0.0, -0.25 - draw * 0.40));
+        if let Some(hand_pos) = draw_hand_world {
+            local_nock.lerp(hand_pos, 0.65)
+        } else {
+            local_nock
+        }
+    } else if let Some(su) = release_u {
+        let vib = (su * 28.0).sin() * (1.0 - su) * 0.065;
+        bow_mat.transform_point3(Vec3::new(0.0, 0.0, -0.25 + vib))
+    } else {
+        bow_mat.transform_point3(Vec3::new(0.0, 0.0, -0.25))
+    };
+    let string_argb = pack_argb8(0.95, 0.94, 0.86, 0.95);
+    push_line(debug_lines, upper_tip, nock, cam_pos, string_argb, 2.0);
+    push_line(debug_lines, nock, lower_tip, cam_pos, string_argb, 2.0);
+
+    if show_arrow {
+        let bow_rest = bow_mat.transform_point3(Vec3::new(0.0, 0.03, 0.04));
+        let aim_fwd = (bow_rest - nock)
+            .normalize_or(bow_mat.z_axis.truncate().normalize_or(Vec3::Z));
+        let arrow_rot = Quat::from_rotation_arc(Vec3::Z, aim_fwd);
+        let arrow_len = 0.78f32;
+        let arrow_base = Mat4::from_translation(nock) * Mat4::from_quat(arrow_rot);
+
+        // Wooden arrow shaft
+        push_entity_box_uv(
+            entity_out,
+            arrow_base * Mat4::from_translation(Vec3::new(0.0, 0.0, arrow_len * 0.5)),
+            Vec3::new(0.056, 0.056, arrow_len),
+            cam_pos,
+            [white_uv; 6],
+            pack_rgba8(0.68, 0.48, 0.24, 1.0),
+            FULL_BRIGHT_LIGHT,
+        );
+        // Glowing arrowhead tip
+        push_entity_box_uv(
+            entity_out,
+            arrow_base * Mat4::from_translation(Vec3::new(0.0, 0.0, arrow_len)),
+            Vec3::new(0.115, 0.115, 0.145),
+            cam_pos,
+            [white_uv; 6],
+            pack_rgba8(glow_rgb[0], glow_rgb[1], glow_rgb[2], 1.0),
+            FULL_BRIGHT_LIGHT,
+        );
+        // Crisp white fletching
+        push_entity_box_uv(
+            entity_out,
+            arrow_base * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.08)),
+            Vec3::new(0.15, 0.05, 0.15),
+            cam_pos,
+            [white_uv; 6],
+            pack_rgba8(0.96, 0.97, 1.0, 1.0),
+            FULL_BRIGHT_LIGHT,
+        );
+        // Charging glint on arrowhead
+        let head_world = arrow_base.transform_point3(Vec3::new(0.0, 0.0, arrow_len + 0.05));
+        push_additive_billboard(
+            additive_out,
+            head_world,
+            0.16 + 0.14 * draw,
+            cam_pos,
+            cam_right,
+            cam_up,
+            white_uv,
+            pack_rgba8(glow_rgb[0], glow_rgb[1], glow_rgb[2], 0.42 + 0.44 * draw),
+        );
+    } else if let Some(snap_u) = release_u {
+        let rel_fade = (1.0 - (snap_u * 1.35).min(1.0)).powf(0.65);
+        if rel_fade > 0.03 {
+            let fwd = bow_mat.z_axis.truncate().normalize_or(Vec3::Z);
+            let right = bow_mat.x_axis.truncate().normalize_or(Vec3::X);
+            let release_pt = bow_mat.transform_point3(Vec3::new(0.0, 0.0, 0.18));
+            push_additive_billboard(
+                additive_out,
+                release_pt,
+                0.44 * (1.0 - snap_u * 0.35),
+                cam_pos,
+                cam_right,
+                cam_up,
+                white_uv,
+                pack_rgba8(1.0, 0.97, 0.84, rel_fade * 0.92),
+            );
+            let spark_argb = pack_argb8(glow_rgb[0], glow_rgb[1], glow_rgb[2], rel_fade);
+            for (sx, sy) in [(1.0f32, 0.7f32), (-1.0, 0.7), (0.85, -0.75), (-0.85, -0.75)] {
+                let d = (right * sx + Vec3::Y * sy + fwd * 0.5).normalize_or(fwd);
+                push_line(
+                    debug_lines,
+                    release_pt + d * (0.08 + snap_u * 0.18),
+                    release_pt + d * (0.34 + snap_u * 0.42),
+                    cam_pos,
+                    spark_argb,
+                    2.2,
+                );
+            }
+        }
+    }
+}
+
+/// Appends a gleaming dark-obsidian & violet-edged Shadow Dagger rigidly parented to `dagger_mat`.
+#[allow(clippy::too_many_arguments)]
+fn push_dungeons_shadow_dagger(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    dagger_mat: Mat4,
+    time_s: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    // Pommel jewel
+    push_shaded_voxel_box(
+        entity_out,
+        dagger_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.15)),
+        Vec3::new(0.085, 0.09, 0.085),
+        cam_pos,
+        white_uv,
+        [0.68, 0.30, 1.0],
+        1.0,
+    );
+    // Wrapped shadow grip
+    push_shaded_voxel_box(
+        entity_out,
+        dagger_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.04)),
+        Vec3::new(0.065, 0.075, 0.17),
+        cam_pos,
+        white_uv,
+        [0.18, 0.14, 0.22],
+        1.0,
+    );
+    // Swept crossguard
+    push_shaded_voxel_box(
+        entity_out,
+        dagger_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.055)),
+        Vec3::new(0.09, 0.24, 0.07),
+        cam_pos,
+        white_uv,
+        [0.42, 0.24, 0.58],
+        1.0,
+    );
+    // Dark obsidian dagger blade & glowing violet edge spine
+    push_shaded_voxel_box(
+        entity_out,
+        dagger_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.28)),
+        Vec3::new(0.046, 0.125, 0.38),
+        cam_pos,
+        white_uv,
+        [0.16, 0.12, 0.24],
+        1.0,
+    );
+    push_entity_box_uv(
+        entity_out,
+        dagger_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.30)),
+        Vec3::new(0.054, 0.055, 0.36),
+        cam_pos,
+        [white_uv; 6],
+        pack_rgba8(0.76, 0.36, 1.0, 1.0),
+        FULL_BRIGHT_LIGHT,
+    );
+    push_entity_box_uv(
+        entity_out,
+        dagger_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.53)),
+        Vec3::new(0.040, 0.070, 0.14),
+        cam_pos,
+        [white_uv; 6],
+        pack_rgba8(0.86, 0.56, 1.0, 1.0),
+        FULL_BRIGHT_LIGHT,
+    );
+
+    // Dark-violet edge shimmer ribbon + tip sparkle
+    let base = dagger_mat.transform_point3(Vec3::new(0.0, 0.0, 0.10));
+    let tip = dagger_mat.transform_point3(Vec3::new(0.0, 0.0, 0.60));
+    let pulse = 0.68 + 0.32 * (time_s * 5.6).sin();
+    let dir = (tip - base).normalize_or(Vec3::Z);
+    let side = dir
+        .cross((cam_pos - tip).normalize_or(Vec3::Y))
+        .normalize_or(cam_right)
+        * 0.085;
+    push_additive_quad_grad(
+        additive_out,
+        base - side,
+        pack_rgba8(0.42, 0.16, 0.84, 0.18 * pulse),
+        base + side,
+        pack_rgba8(0.42, 0.16, 0.84, 0.18 * pulse),
+        tip + side * 0.55,
+        pack_rgba8(0.82, 0.44, 1.0, 0.60 * pulse),
+        tip - side * 0.55,
+        pack_rgba8(0.82, 0.44, 1.0, 0.60 * pulse),
+        cam_pos,
+        white_uv,
+    );
+    push_additive_billboard(
+        additive_out,
+        tip,
+        0.13 * pulse,
+        cam_pos,
+        cam_right,
+        cam_up,
+        white_uv,
+        pack_rgba8(0.86, 0.52, 1.0, 0.72 * pulse),
+    );
+}
+
+/// Appends Makena's gleaming electric Lightning Rod rigidly parented to `rod_mat` and returns
+/// the world-space spire tip position for crackling electric arcs.
+#[allow(clippy::too_many_arguments)]
+fn push_dungeons_lightning_rod(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    rod_mat: Mat4,
+    time_s: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) -> Vec3 {
+    // Butt cap & leather-bound forged bronze shaft
+    push_shaded_voxel_box(
+        entity_out,
+        rod_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.22)),
+        Vec3::new(0.10, 0.10, 0.10),
+        cam_pos,
+        white_uv,
+        [0.92, 0.72, 0.24],
+        1.0,
+    );
+    push_shaded_voxel_box(
+        entity_out,
+        rod_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.28)),
+        Vec3::new(0.072, 0.072, 0.96),
+        cam_pos,
+        white_uv,
+        [0.54, 0.34, 0.20],
+        1.0,
+    );
+    // Copper-gold conducting rings along the rod
+    for z in [0.16f32, 0.52, 0.74] {
+        push_shaded_voxel_box(
+            entity_out,
+            rod_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, z)),
+            Vec3::new(0.12, 0.12, 0.065),
+            cam_pos,
+            white_uv,
+            [0.95, 0.76, 0.26],
+            1.0,
+        );
+    }
+    // Glowing cyan storm crystal cage & pointed lightning spire tip
+    let pulse = 0.76 + 0.24 * (time_s * 9.0).sin();
+    push_entity_box_uv(
+        entity_out,
+        rod_mat
+            * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.92))
+            * Mat4::from_rotation_z(time_s * 3.0),
+        Vec3::new(0.16, 0.16, 0.22),
+        cam_pos,
+        [white_uv; 6],
+        pack_rgba8(0.42, 0.95, 1.0, 1.0),
+        FULL_BRIGHT_LIGHT,
+    );
+    push_entity_box_uv(
+        entity_out,
+        rod_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 1.12)),
+        Vec3::new(0.075, 0.075, 0.22),
+        cam_pos,
+        [white_uv; 6],
+        pack_rgba8(0.92, 0.99, 1.0, 1.0),
+        FULL_BRIGHT_LIGHT,
+    );
+
+    let tip = rod_mat.transform_point3(Vec3::new(0.0, 0.0, 1.24));
+    push_additive_billboard(
+        additive_out,
+        tip,
+        0.30 * pulse,
+        cam_pos,
+        cam_right,
+        cam_up,
+        white_uv,
+        pack_rgba8(0.68, 0.97, 1.0, 0.88 * pulse),
+    );
+    tip
+}
+
+/// Appends the 3 fading cyan-white acrobatic dash rings, speed ribbons & ground landing dust ring
+/// for `HeroAnimState::DodgeRoll`.
+#[allow(clippy::too_many_arguments)]
+fn push_dungeons_dodge_roll_vfx(
+    additive_out: &mut Vec<Vertex>,
+    debug_lines: &mut Vec<[f32; 8]>,
+    hero_world_pos: Vec3,
+    roll_dir: Vec3,
+    p: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) {
+    let dir = roll_dir.normalize_or(Vec3::Z);
+    let roll_back = -dir;
+    let roll_right = dir.cross(Vec3::Y).normalize_or(Vec3::NEG_X);
+
+    // 3 fading cyan-white acrobatic dash rings trailing behind -engine.roll_dir
+    for (idx, dist) in [0.45f32, 0.95, 1.50].into_iter().enumerate() {
+        let ring_fade = ((1.0 - idx as f32 * 0.26) * (1.0 - p * 0.48)).clamp(0.05, 0.85);
+        let ring_center = hero_world_pos + Vec3::Y * (0.84 - idx as f32 * 0.08) + roll_back * dist;
+        let r_out = 0.64 - idx as f32 * 0.10;
+        let r_in = (r_out - 0.14).max(0.16);
+        let segs = 16usize;
+        let col_in = pack_rgba8(0.36, 0.90, 1.0, ring_fade * 0.14);
+        let col_out = pack_rgba8(0.84, 0.98, 1.0, ring_fade * 0.72);
+        let line_argb = pack_argb8(0.62, 0.95, 1.0, ring_fade * 0.92);
+
+        for i in 0..segs {
+            let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+            let a1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+            let radial0 = roll_right * a0.cos() + Vec3::Y * a0.sin();
+            let radial1 = roll_right * a1.cos() + Vec3::Y * a1.sin();
+            let p_in0 = ring_center + radial0 * r_in;
+            let p_in1 = ring_center + radial1 * r_in;
+            let p_out0 = ring_center + radial0 * r_out;
+            let p_out1 = ring_center + radial1 * r_out;
+            push_additive_quad_grad(
+                additive_out,
+                p_in0,
+                col_in,
+                p_in1,
+                col_in,
+                p_out1,
+                col_out,
+                p_out0,
+                col_out,
+                cam_pos,
+                white_uv,
+            );
+            push_line(debug_lines, p_out0, p_out1, cam_pos, line_argb, 2.0);
+        }
+    }
+
+    // 3 aerodynamic cyan-white dash streak ribbons
+    let streak_fade = (1.0 - p * 0.55).clamp(0.08, 0.90);
+    let head_c = pack_rgba8(0.88, 0.99, 1.0, streak_fade * 0.76);
+    let tail_c = pack_rgba8(0.28, 0.86, 1.0, 0.03);
+    let streak_argb = pack_argb8(0.68, 0.96, 1.0, streak_fade * 0.85);
+    for (y_off, side_off, len) in [
+        (0.46f32, -0.34f32, 1.65f32),
+        (0.88, 0.0, 1.95),
+        (1.24, 0.34, 1.55),
+    ] {
+        let s_head = hero_world_pos + Vec3::Y * y_off + roll_right * side_off + roll_back * 0.15;
+        let s_tail = s_head + roll_back * len;
+        let to_cam = (cam_pos - s_head).normalize_or(Vec3::Y);
+        let ribbon_perp = dir.cross(to_cam).normalize_or(Vec3::Y) * 0.085;
+        push_additive_quad_grad(
+            additive_out,
+            s_tail - ribbon_perp * 0.25,
+            tail_c,
+            s_tail + ribbon_perp * 0.25,
+            tail_c,
+            s_head + ribbon_perp,
+            head_c,
+            s_head - ribbon_perp,
+            head_c,
+            cam_pos,
+            white_uv,
+        );
+        push_line(debug_lines, s_head, s_tail, cam_pos, streak_argb, 1.9);
+    }
+
+    // Ground landing dust ring for p > 0.72
+    if p > 0.72 {
+        let land_u = ((p - 0.72) / 0.28).clamp(0.0, 1.0);
+        let land_fade = (1.0 - land_u).powf(0.68);
+        let r_out = 0.36 + land_u * 0.92;
+        let r_in = (r_out * 0.58).max(0.14);
+        let y_dust = hero_world_pos.y + 0.06;
+        let segs = 20usize;
+        let dust_in = pack_rgba8(0.76, 0.92, 0.96, land_fade * 0.10);
+        let dust_out = pack_rgba8(0.88, 0.95, 0.98, land_fade * 0.52);
+        let dust_argb = pack_argb8(0.84, 0.94, 0.98, land_fade * 0.74);
+        for i in 0..segs {
+            let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+            let a1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+            let d0 = Vec3::new(a0.cos(), 0.0, a0.sin());
+            let d1 = Vec3::new(a1.cos(), 0.0, a1.sin());
+            let gi0 = Vec3::new(hero_world_pos.x + d0.x * r_in, y_dust, hero_world_pos.z + d0.z * r_in);
+            let gi1 = Vec3::new(hero_world_pos.x + d1.x * r_in, y_dust, hero_world_pos.z + d1.z * r_in);
+            let go0 = Vec3::new(hero_world_pos.x + d0.x * r_out, y_dust, hero_world_pos.z + d0.z * r_out);
+            let go1 = Vec3::new(hero_world_pos.x + d1.x * r_out, y_dust, hero_world_pos.z + d1.z * r_out);
+            push_additive_quad_grad(
+                additive_out,
+                gi0,
+                dust_in,
+                gi1,
+                dust_in,
+                go1,
+                dust_out,
+                go0,
+                dust_out,
+                cam_pos,
+                white_uv,
+            );
+            push_line(debug_lines, go0, go1, cam_pos, dust_argb, 1.8);
+        }
+    }
+}
+
+/// Appends the glowing golden-violet overhead rune halo pulse for `HeroAnimState::CastArtifact`.
+#[allow(clippy::too_many_arguments)]
+fn push_dungeons_artifact_cast_vfx(
+    additive_out: &mut Vec<Vertex>,
+    debug_lines: &mut Vec<[f32; 8]>,
+    hero_world_pos: Vec3,
+    p: f32,
+    time_s: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    let lift = (p * std::f32::consts::PI).sin();
+    let fade = (1.0 - p * 0.65) * lift.max(0.25);
+    let rune_center = hero_world_pos + Vec3::Y * (2.32 + 0.24 * lift);
+    let rune_r = 0.46 + 0.42 * p;
+    let segs = 16usize;
+    let gold_argb = pack_argb8(1.0, 0.84, 0.28, fade);
+    let violet_argb = pack_argb8(0.76, 0.42, 1.0, fade * 0.92);
+    let ring_col = pack_rgba8(0.84, 0.54, 1.0, fade * 0.48);
+
+    for i in 0..segs {
+        let a0 = time_s * 3.5 + (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let a1 = time_s * 3.5 + ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+        let d0 = Vec3::new(a0.cos(), 0.0, a0.sin());
+        let d1 = Vec3::new(a1.cos(), 0.0, a1.sin());
+        let ri = rune_r * 0.76;
+        push_additive_quad(
+            additive_out,
+            rune_center + d0 * ri,
+            rune_center + d1 * ri,
+            rune_center + d1 * rune_r,
+            rune_center + d0 * rune_r,
+            cam_pos,
+            white_uv,
+            ring_col,
+        );
+        push_line(
+            debug_lines,
+            rune_center + d0 * rune_r,
+            rune_center + d1 * rune_r,
+            cam_pos,
+            violet_argb,
+            2.2,
+        );
+    }
+    let mut pts = [Vec3::ZERO; 4];
+    for (k, slot) in pts.iter_mut().enumerate() {
+        let a = -time_s * 4.5 + k as f32 * std::f32::consts::FRAC_PI_2;
+        *slot = rune_center + Vec3::new(a.cos(), 0.0, a.sin()) * (rune_r * 0.85);
+    }
+    for k in 0..4 {
+        push_line(debug_lines, pts[k], pts[(k + 1) % 4], cam_pos, gold_argb, 2.4);
+    }
+    push_additive_billboard(
+        additive_out,
+        rune_center,
+        0.52 * (0.65 + 0.35 * lift),
+        cam_pos,
+        cam_right,
+        cam_up,
+        white_uv,
+        pack_rgba8(1.0, 0.82, 0.42, fade * 0.75),
+    );
+}
+
+/// Appends the full textured, articulated Minecraft 26.3 Hero rig with rigidly bone-parented
+/// 3D weapons (zero floating!) across all combat/locomotion states AND 9 distinct live Dark
+/// Forest Glade campfire animations for `kai`, `steve`, `alex`, `ari`, `noor`, `sunny`,
+/// `zuri`, `makena`, and `efe`.
+#[allow(clippy::too_many_arguments)]
+pub fn push_dungeons_articulated_hero(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    debug_lines: &mut Vec<[f32; 8]>,
+    engine: &studio_gameplay::DungeonsEngine,
+    hero_world_pos: Vec3,
+    hero_yaw_deg: f32,
+    in_campfire_glade: bool,
+    skin_uv_rect: Option<[f32; 4]>,
+    time_s: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    use studio_gameplay::{EnchantmentKind, HeroAnimState};
+
+    let px = 0.058_f32;
+    let base_yaw_rad = hero_yaw_deg.to_radians();
+    let skin_lower = engine.config.hero_skin.to_ascii_lowercase();
+    let p = engine.hero_anim_progress();
+    let horiz_speed = Vec3::new(engine.player_vel.x, 0.0, engine.player_vel.z).length();
+    let equipped_style = dungeons_melee_weapon_style(&engine.equipped_melee);
+
+    let smoothstep = |t: f32| -> f32 {
+        let x = t.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+
+    // ── 1. Evaluate Articulated Pose (Glade 9-Hero Showcase vs. Live Combat/Locomotion) ──
+    let mut alex_draw = 0.0f32;
+    let pose = if in_campfire_glade {
+        let mut gp = ArticulatedHeroPose {
+            effective_yaw_rad: base_yaw_rad,
+            ..Default::default()
+        };
+
+        // Snappy spin-in + celebratory hop when cycling heroes in the Dark Forest Glade!
+        if engine.hero_switch_anim > 0.001 {
+            let sw = engine.hero_switch_anim.clamp(0.0, 1.0);
+            gp.effective_yaw_rad += sw * sw * engine.hero_switch_dir * 1.4;
+            gp.root_y_offset += (sw * std::f32::consts::PI).sin() * 0.22;
+        }
+
+        match skin_lower.as_str() {
+            "kai" => {
+                // 1. Kai: Broadsword Flourish — raises gleaming broadsword cleanly across chest/upward
+                let cyc = (time_s * 1.55).sin();
+                let lift = cyc * 0.5 + 0.5;
+                gp.torso_yaw = -0.10 + cyc * 0.08;
+                gp.torso_pitch = 0.03 * cyc;
+                gp.head_yaw = -0.18 + cyc * 0.12;
+                gp.head_pitch = -0.06 + lift * 0.10;
+                gp.head_roll = 0.08 * cyc;
+                gp.r_arm_pitch = -1.35 + lift * 0.50;
+                gp.r_arm_yaw = 0.22 + cyc * 0.20;
+                gp.r_arm_roll = -0.14 + cyc * 0.10;
+                gp.wrist_pitch = -0.16 + cyc * 0.14;
+                gp.l_arm_pitch = -0.22 - lift * 0.10;
+                gp.l_arm_roll = 0.12;
+                gp.r_leg_pitch = -0.08;
+                gp.l_leg_pitch = 0.08;
+            }
+            "steve" => {
+                // 2. Steve: Ironclad Ready Guard — planted heroic stance, confident steel sword guard
+                let breath = (time_s * 1.8).sin();
+                let guard = (time_s * 1.15).sin();
+                gp.torso_yaw = -0.14 + breath * 0.06;
+                gp.torso_pitch = 0.04 + breath * 0.025;
+                gp.head_yaw = 0.14 - breath * 0.04;
+                gp.head_pitch = 0.02 * breath;
+                gp.r_arm_pitch = -0.68 - (guard * 0.5 + 0.5) * 0.42;
+                gp.r_arm_yaw = 0.14 - guard * 0.12;
+                gp.r_arm_roll = -0.14;
+                gp.wrist_pitch = -0.14;
+                gp.l_arm_pitch = -0.34 + breath * 0.06;
+                gp.l_arm_roll = 0.14;
+                gp.r_leg_pitch = -0.10;
+                gp.l_leg_pitch = 0.12;
+            }
+            "alex" => {
+                // 3. Alex: Recurve Bow Sighting — Left arm extends bow, Right arm draws & holds aim
+                let cyc = (time_s * 0.85).fract();
+                alex_draw = if cyc < 0.35 {
+                    smoothstep(cyc / 0.35)
+                } else if cyc < 0.82 {
+                    1.0
+                } else {
+                    1.0 - smoothstep((cyc - 0.82) / 0.18)
+                };
+                let scan = (time_s * 0.9).sin() * 0.14;
+                gp.torso_yaw = -0.36 + scan * 0.4;
+                gp.head_yaw = 0.36 + scan * 0.6;
+                gp.head_pitch = -0.04;
+                gp.l_arm_pitch = -1.52;
+                gp.l_arm_yaw = 0.22 + scan * 0.45;
+                gp.r_arm_pitch = -1.46;
+                gp.r_arm_yaw = 0.92 + alex_draw * 0.28 + scan * 0.25;
+                gp.r_arm_roll = -0.05 * alex_draw;
+                gp.r_leg_pitch = -0.12;
+                gp.l_leg_pitch = 0.14;
+            }
+            "ari" => {
+                // 4. Ari: Ember Orb Conjuring — both arms raised cupping 2 orbiting fiery ember orbs
+                let pulse = (time_s * 2.4).sin();
+                gp.torso_pitch = -0.04 + pulse * 0.03;
+                gp.head_pitch = -0.06;
+                gp.head_yaw = (time_s * 1.1).sin() * 0.12;
+                gp.r_arm_pitch = -1.55 + pulse * 0.09;
+                gp.r_arm_yaw = 0.24;
+                gp.r_arm_roll = -0.10;
+                gp.l_arm_pitch = -1.55 - pulse * 0.09;
+                gp.l_arm_yaw = -0.24;
+                gp.l_arm_roll = 0.10;
+                gp.r_leg_pitch = -0.06;
+                gp.l_leg_pitch = 0.08;
+            }
+            "noor" => {
+                // 5. Noor: Twin Dagger Shadow Stance — agile crouched stance with twin shadow daggers
+                let fl = (time_s * 2.6).sin();
+                gp.root_y_offset -= 0.08;
+                gp.torso_pitch = 0.22;
+                gp.torso_yaw = fl * 0.16;
+                gp.head_pitch = -0.16;
+                gp.head_yaw = -fl * 0.14;
+                gp.r_arm_pitch = -0.95 + fl * 0.34;
+                gp.r_arm_yaw = -0.20 + fl * 0.24;
+                gp.r_arm_roll = -0.26;
+                gp.l_arm_pitch = -0.95 - fl * 0.34;
+                gp.l_arm_yaw = 0.20 + fl * 0.24;
+                gp.l_arm_roll = 0.26;
+                gp.r_leg_pitch = -0.32;
+                gp.l_leg_pitch = 0.36;
+                gp.wrist_pitch = 0.22;
+            }
+            "sunny" => {
+                // 6. Sunny: Forge Axe & Campfire Warmth — battleaxe on right shoulder, left hand warming
+                let breath = (time_s * 1.7).sin();
+                let warm = (time_s * 2.8).sin();
+                gp.torso_yaw = 0.12 + breath * 0.04;
+                gp.torso_pitch = 0.04;
+                gp.head_yaw = 0.22 + breath * 0.06;
+                gp.head_pitch = 0.06;
+                gp.r_arm_pitch = -2.05 + breath * 0.05;
+                gp.r_arm_yaw = -0.12;
+                gp.r_arm_roll = -0.18;
+                gp.wrist_pitch = -0.35;
+                gp.l_arm_pitch = -1.05 + warm * 0.06;
+                gp.l_arm_yaw = 0.48;
+                gp.l_arm_roll = 0.32;
+                gp.r_leg_pitch = -0.06;
+                gp.l_leg_pitch = 0.08;
+            }
+            "zuri" => {
+                // 7. Zuri: Runic Shield Salute — noble paladin vertical sword salute + orbiting runic halo
+                let breath = (time_s * 1.6).sin();
+                gp.torso_pitch = -0.02 + breath * 0.02;
+                gp.head_pitch = -0.03;
+                gp.head_yaw = (time_s * 0.8).sin() * 0.06;
+                gp.r_arm_pitch = -1.65 + breath * 0.04;
+                gp.r_arm_yaw = 0.34;
+                gp.r_arm_roll = -0.08;
+                gp.wrist_pitch = 0.08;
+                gp.l_arm_pitch = -0.32;
+                gp.l_arm_roll = 0.12;
+                gp.r_leg_pitch = -0.06;
+                gp.l_leg_pitch = 0.06;
+            }
+            "makena" => {
+                // 8. Makena: Storm Rod Sparking — raises electric Lightning Rod aloft with crackling bolts
+                let sway = (time_s * 1.9).sin();
+                gp.torso_yaw = -0.10 + sway * 0.05;
+                gp.torso_pitch = -0.05;
+                gp.head_pitch = -0.16;
+                gp.head_yaw = -0.18 + sway * 0.06;
+                gp.r_arm_pitch = -2.35 + sway * 0.08;
+                gp.r_arm_yaw = -0.14;
+                gp.r_arm_roll = -0.22;
+                gp.wrist_pitch = 0.78;
+                gp.l_arm_pitch = -0.44 - sway * 0.05;
+                gp.l_arm_roll = 0.24;
+                gp.r_leg_pitch = -0.10;
+                gp.l_leg_pitch = 0.12;
+            }
+            "efe" => {
+                // 9. Efe: Soul Wisp Levitation — hovers smoothly above mossy floor with 3 cyan wisps & rune ring
+                let hover = (time_s * 2.2).sin();
+                gp.root_y_offset += 0.24 + hover * 0.12;
+                gp.torso_pitch = -0.06 + hover * 0.03;
+                gp.head_pitch = -0.08 + hover * 0.05;
+                gp.head_yaw = (time_s * 0.9).sin() * 0.10;
+                gp.r_arm_pitch = -0.28 + hover * 0.08;
+                gp.r_arm_roll = -0.55 - hover * 0.06;
+                gp.l_arm_pitch = -0.28 + hover * 0.08;
+                gp.l_arm_roll = 0.55 + hover * 0.06;
+                gp.r_leg_pitch = 0.22 + hover * 0.06;
+                gp.l_leg_pitch = 0.34 - hover * 0.06;
+            }
+            _ => {
+                // Default hero glade guard
+                let breath = (time_s * 1.9).sin();
+                gp.torso_pitch = 0.03 + breath * 0.025;
+                gp.r_arm_pitch = -0.82 + breath * 0.08;
+                gp.r_arm_roll = -0.12;
+                gp.l_arm_pitch = -0.24;
+                gp.l_arm_roll = 0.12;
+                gp.wrist_pitch = -0.16;
+            }
+        }
+        gp
+    } else {
+        eval_dungeons_hero_combat_pose(engine.hero_anim, p, base_yaw_rad, horiz_speed, time_s)
+    };
+
+    let bones = compute_articulated_hero_bones(hero_world_pos, &pose, px);
+
+    // ── 2. Emit Articulated Minecraft 26.3 Body Geometry (Textured Skin Atlas or Fallback) ──
+    let torso_box_mat = bones.torso_mat * Mat4::from_translation(Vec3::new(0.0, 6.0 * px, 0.0));
+    let head_box_mat = bones.head_mat * Mat4::from_translation(Vec3::new(0.0, 4.0 * px, 0.0));
+    let r_arm_box_mat = bones.right_shoulder_mat * Mat4::from_translation(Vec3::new(0.0, -4.0 * px, 0.0));
+    let l_arm_box_mat = bones.left_shoulder_mat * Mat4::from_translation(Vec3::new(0.0, -4.0 * px, 0.0));
+    let r_leg_box_mat = bones.right_leg_mat * Mat4::from_translation(Vec3::new(0.0, -6.0 * px, 0.0));
+    let l_leg_box_mat = bones.left_leg_mat * Mat4::from_translation(Vec3::new(0.0, -6.0 * px, 0.0));
+
+    let torso_sz = Vec3::new(8.0 * px, 12.0 * px, 4.0 * px);
+    let head_sz = Vec3::new(8.0 * px, 8.0 * px, 8.0 * px);
+    let limb_sz = Vec3::new(4.0 * px, 12.0 * px, 4.0 * px);
+
+    if let Some(skin_rect) = skin_uv_rect {
+        let white_rgba = pack_rgba8(1.0, 1.0, 1.0, 1.0);
+        // Base inner skin boxes
+        push_entity_box_uv(
+            entity_out,
+            torso_box_mat,
+            torso_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::Torso, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            head_box_mat,
+            head_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::Head, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            r_arm_box_mat,
+            limb_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::RightArmFull, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            l_arm_box_mat,
+            limb_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::LeftArmFull, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            r_leg_box_mat,
+            limb_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::RightLegFull, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            l_leg_box_mat,
+            limb_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::LeftLegFull, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        // Second-layer 3D skin jacket & hat overlays
+        push_entity_box_uv(
+            entity_out,
+            torso_box_mat,
+            Vec3::new(8.5 * px, 12.5 * px, 4.5 * px),
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::TorsoOverlay, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            head_box_mat,
+            Vec3::new(8.9 * px, 8.9 * px, 8.9 * px),
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::HeadOverlay, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+    } else {
+        // Stylized shaded fallback character when skin atlas rect is unavailable
+        let pal = dungeons_hero_fallback_palette(&skin_lower);
+        push_shaded_voxel_box(entity_out, torso_box_mat, torso_sz, cam_pos, white_uv, pal.tunic, 1.0);
+        push_shaded_voxel_box(
+            entity_out,
+            torso_box_mat * Mat4::from_translation(Vec3::new(0.0, -4.2 * px, 0.0)),
+            Vec3::new(8.3 * px, 1.5 * px, 4.3 * px),
+            cam_pos,
+            white_uv,
+            [0.24, 0.16, 0.11],
+            1.0,
+        );
+        push_shaded_voxel_box(
+            entity_out,
+            torso_box_mat * Mat4::from_translation(Vec3::new(0.0, -4.2 * px, 2.2 * px)),
+            Vec3::new(2.0 * px, 1.3 * px, 0.3 * px),
+            cam_pos,
+            white_uv,
+            [0.94, 0.78, 0.24],
+            1.0,
+        );
+        push_shaded_voxel_box(entity_out, head_box_mat, head_sz, cam_pos, white_uv, pal.skin, 1.0);
+        push_shaded_voxel_box(
+            entity_out,
+            head_box_mat * Mat4::from_translation(Vec3::new(0.0, 2.9 * px, 0.0)),
+            Vec3::new(8.5 * px, 2.8 * px, 8.5 * px),
+            cam_pos,
+            white_uv,
+            pal.hair,
+            1.0,
+        );
+        push_shaded_voxel_box(
+            entity_out,
+            head_box_mat * Mat4::from_translation(Vec3::new(0.0, 0.4 * px, -3.4 * px)),
+            Vec3::new(8.4 * px, 5.8 * px, 1.8 * px),
+            cam_pos,
+            white_uv,
+            pal.hair,
+            1.0,
+        );
+        for sx in [-2.0 * px, 2.0 * px] {
+            push_shaded_voxel_box(
+                entity_out,
+                head_box_mat * Mat4::from_translation(Vec3::new(sx, 0.2 * px, 4.05 * px)),
+                Vec3::new(1.6 * px, 1.0 * px, 0.2 * px),
+                cam_pos,
+                white_uv,
+                [0.96, 0.97, 0.99],
+                1.0,
+            );
+            push_shaded_voxel_box(
+                entity_out,
+                head_box_mat * Mat4::from_translation(Vec3::new(sx * 0.88, 0.15 * px, 4.15 * px)),
+                Vec3::new(0.95 * px, 0.9 * px, 0.2 * px),
+                cam_pos,
+                white_uv,
+                pal.eyes,
+                1.0,
+            );
+        }
+        push_shaded_voxel_box(entity_out, r_arm_box_mat, limb_sz, cam_pos, white_uv, pal.arms, 1.0);
+        push_shaded_voxel_box(entity_out, l_arm_box_mat, limb_sz, cam_pos, white_uv, pal.arms, 1.0);
+        push_shaded_voxel_box(entity_out, r_leg_box_mat, limb_sz, cam_pos, white_uv, pal.pants, 1.0);
+        push_shaded_voxel_box(entity_out, l_leg_box_mat, limb_sz, cam_pos, white_uv, pal.pants, 1.0);
+    }
+
+    // ── 3. Rigid Bone-Parented Weapons, Props & Live VFX ──
+    let right_weapon_mat = bones.right_hand_mat
+        * Mat4::from_rotation_x(pose.wrist_pitch)
+        * Mat4::from_rotation_z(pose.wrist_roll);
+
+    if in_campfire_glade {
+        // Quick golden sparkle burst around boots on hero switch spin-in
+        if engine.hero_switch_anim > 0.12 {
+            let sw = engine.hero_switch_anim.clamp(0.0, 1.0);
+            for k in 0..6 {
+                let a = time_s * 6.0 + k as f32 * (std::f32::consts::TAU / 6.0);
+                let r = 0.55 + (1.0 - sw) * 0.45;
+                let sp = hero_world_pos + Vec3::new(a.cos() * r, 0.18 + (1.0 - sw) * 0.65, a.sin() * r);
+                push_additive_billboard(
+                    additive_out,
+                    sp,
+                    0.16 * sw,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(1.0, 0.88, 0.36, sw * 0.85),
+                );
+            }
+        }
+
+        match skin_lower.as_str() {
+            "kai" => {
+                // Gleaming broadsword flourish + subtle golden blade glint sparkles
+                let mut kai_sword = equipped_style;
+                kai_sword.is_axe = false;
+                kai_sword.has_glint = true;
+                kai_sword.glint_rgb = [1.0, 0.86, 0.34];
+                let (blade_base, blade_tip) = push_dungeons_voxel_sword(
+                    entity_out,
+                    additive_out,
+                    right_weapon_mat,
+                    &kai_sword,
+                    time_s,
+                    white_uv,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                );
+                for k in 0..3 {
+                    let u = ((time_s * 0.85) + k as f32 * 0.33).fract();
+                    let sp = blade_base.lerp(blade_tip, u);
+                    let fade = (u * std::f32::consts::PI).sin();
+                    push_additive_billboard(
+                        additive_out,
+                        sp,
+                        0.15 * fade,
+                        cam_pos,
+                        cam_right,
+                        cam_up,
+                        white_uv,
+                        pack_rgba8(1.0, 0.92, 0.46, 0.78 * fade),
+                    );
+                }
+            }
+            "steve" => {
+                // Classic forged steel broadsword in confident Ironclad guard
+                let steve_sword = DungeonsMeleeWeaponStyle {
+                    blade_main: [0.80, 0.86, 0.92],
+                    blade_edge: [0.96, 0.98, 1.0],
+                    guard_rgb: [0.92, 0.74, 0.22],
+                    grip_rgb: [0.38, 0.22, 0.12],
+                    pommel_rgb: [0.90, 0.72, 0.20],
+                    glint_rgb: [0.74, 0.90, 1.0],
+                    blade_len: 1.06,
+                    blade_w: 0.155,
+                    guard_w: 0.36,
+                    is_axe: false,
+                    has_glint: true,
+                };
+                push_dungeons_voxel_sword(
+                    entity_out,
+                    additive_out,
+                    right_weapon_mat,
+                    &steve_sword,
+                    time_s,
+                    white_uv,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                );
+            }
+            "alex" => {
+                // Curved 3D wooden recurve bow rigidly in Left Hand + taut string to Right Hand
+                let bow_mat = bones.left_hand_mat
+                    * Mat4::from_rotation_x(-pose.l_arm_pitch)
+                    * Mat4::from_rotation_y(-(pose.torso_yaw + pose.l_arm_yaw) * 0.35);
+                let right_hand_world = bones.right_hand_mat.w_axis.truncate();
+                push_dungeons_curved_bow(
+                    entity_out,
+                    additive_out,
+                    debug_lines,
+                    bow_mat,
+                    engine.equipped_ranged.rarity,
+                    alex_draw,
+                    Some(right_hand_world),
+                    true,
+                    None,
+                    white_uv,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                );
+            }
+            "ari" => {
+                // 2 fiery orange-gold ember orbs orbiting right between both hands + rising flame sparks
+                let r_hand = bones.right_hand_mat.w_axis.truncate();
+                let l_hand = bones.left_hand_mat.w_axis.truncate();
+                let fwd = bones.torso_mat.z_axis.truncate().normalize_or(Vec3::Z);
+                let right = bones.torso_mat.x_axis.truncate().normalize_or(Vec3::X);
+                let orb_center = (r_hand + l_hand) * 0.5 + fwd * 0.14 + Vec3::Y * 0.08;
+
+                for k in 0..2 {
+                    let ang = time_s * 3.4 + k as f32 * std::f32::consts::PI;
+                    let orb_pos = orb_center
+                        + right * (ang.cos() * 0.22)
+                        + Vec3::Y * (ang.sin() * 0.14)
+                        + fwd * ((ang * 1.5).sin() * 0.07);
+                    let orb_mat = Mat4::from_translation(orb_pos)
+                        * Mat4::from_rotation_y(time_s * 4.5 + k as f32)
+                        * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_4);
+                    push_entity_box_uv(
+                        entity_out,
+                        orb_mat,
+                        Vec3::splat(0.14),
+                        cam_pos,
+                        [white_uv; 6],
+                        pack_rgba8(1.0, 0.72, 0.18, 1.0),
+                        FULL_BRIGHT_LIGHT,
+                    );
+                    push_additive_billboard(
+                        additive_out,
+                        orb_pos,
+                        0.32,
+                        cam_pos,
+                        cam_right,
+                        cam_up,
+                        white_uv,
+                        pack_rgba8(1.0, 0.46, 0.12, 0.76),
+                    );
+                    push_additive_billboard(
+                        additive_out,
+                        orb_pos,
+                        0.17,
+                        cam_pos,
+                        cam_right,
+                        cam_up,
+                        white_uv,
+                        pack_rgba8(1.0, 0.94, 0.60, 0.94),
+                    );
+                }
+                // Rising ember flame sparks drifting upward between hands
+                for k in 0..6 {
+                    let phase = ((time_s * 1.15) + k as f32 / 6.0).fract();
+                    let a = time_s * 2.6 + k as f32 * 1.7;
+                    let r = 0.08 + (1.0 - phase) * 0.18;
+                    let sp = orb_center + Vec3::new(a.cos() * r, phase * 0.85, a.sin() * r);
+                    let fade = (1.0 - phase) * (phase * 5.0).min(1.0);
+                    push_additive_billboard(
+                        additive_out,
+                        sp,
+                        0.10 * (1.0 - phase * 0.4),
+                        cam_pos,
+                        cam_right,
+                        cam_up,
+                        white_uv,
+                        pack_rgba8(1.0, 0.64, 0.18, fade * 0.86),
+                    );
+                }
+            }
+            "noor" => {
+                // Twin gleaming shadow daggers: right hand + left hand!
+                push_dungeons_shadow_dagger(
+                    entity_out,
+                    additive_out,
+                    right_weapon_mat,
+                    time_s,
+                    white_uv,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                );
+                let left_dagger_mat = bones.left_hand_mat * Mat4::from_rotation_x(0.22);
+                push_dungeons_shadow_dagger(
+                    entity_out,
+                    additive_out,
+                    left_dagger_mat,
+                    time_s + 0.7,
+                    white_uv,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                );
+            }
+            "sunny" => {
+                // Heavy double-bit forged battleaxe resting on right shoulder + warm campfire glow on left palm
+                let forge_axe = DungeonsMeleeWeaponStyle {
+                    blade_main: [0.84, 0.56, 0.22],
+                    blade_edge: [1.0, 0.90, 0.54],
+                    guard_rgb: [0.34, 0.28, 0.26],
+                    grip_rgb: [0.42, 0.24, 0.14],
+                    pommel_rgb: [0.96, 0.74, 0.22],
+                    glint_rgb: [1.0, 0.66, 0.22],
+                    blade_len: 1.24,
+                    blade_w: 0.27,
+                    guard_w: 0.34,
+                    is_axe: true,
+                    has_glint: true,
+                };
+                push_dungeons_voxel_sword(
+                    entity_out,
+                    additive_out,
+                    right_weapon_mat,
+                    &forge_axe,
+                    time_s,
+                    white_uv,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                );
+                // Warm flickering hearth glow on Sunny's outstretched left hand
+                let l_hand = bones.left_hand_mat.w_axis.truncate();
+                let flicker = 0.76 + 0.24 * (time_s * 8.5).sin();
+                push_additive_billboard(
+                    additive_out,
+                    l_hand,
+                    0.26 * flicker,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(1.0, 0.62, 0.20, 0.42 * flicker),
+                );
+            }
+            "zuri" => {
+                // Noble paladin runic sword salute + orbiting golden-violet runic shield halo & sparks
+                let runic_sword = DungeonsMeleeWeaponStyle {
+                    blade_main: [0.86, 0.88, 0.96],
+                    blade_edge: [1.0, 0.96, 0.74],
+                    guard_rgb: [0.98, 0.80, 0.26],
+                    grip_rgb: [0.36, 0.18, 0.42],
+                    pommel_rgb: [0.76, 0.40, 1.0],
+                    glint_rgb: [0.96, 0.76, 1.0],
+                    blade_len: 1.16,
+                    blade_w: 0.175,
+                    guard_w: 0.42,
+                    is_axe: false,
+                    has_glint: true,
+                };
+                push_dungeons_voxel_sword(
+                    entity_out,
+                    additive_out,
+                    right_weapon_mat,
+                    &runic_sword,
+                    time_s,
+                    white_uv,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                );
+
+                // Serene orbiting golden-violet runic shield halo around Zuri
+                let halo_center = hero_world_pos + Vec3::Y * (1.08 + pose.root_y_offset);
+                let segs = 16usize;
+                let r_out = 0.88f32;
+                let r_in = 0.72f32;
+                let ring_col = pack_rgba8(0.84, 0.56, 1.0, 0.34);
+                let gold_argb = pack_argb8(1.0, 0.84, 0.32, 0.86);
+                let violet_argb = pack_argb8(0.76, 0.42, 1.0, 0.82);
+                for i in 0..segs {
+                    let a0 = time_s * 1.4 + (i as f32 / segs as f32) * std::f32::consts::TAU;
+                    let a1 = time_s * 1.4 + ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+                    let dy0 = a0.sin() * 0.20;
+                    let dy1 = a1.sin() * 0.20;
+                    let i0 = halo_center + Vec3::new(a0.cos() * r_in, dy0, a0.sin() * r_in);
+                    let i1 = halo_center + Vec3::new(a1.cos() * r_in, dy1, a1.sin() * r_in);
+                    let o0 = halo_center + Vec3::new(a0.cos() * r_out, dy0, a0.sin() * r_out);
+                    let o1 = halo_center + Vec3::new(a1.cos() * r_out, dy1, a1.sin() * r_out);
+                    push_additive_quad_grad(
+                        additive_out,
+                        i0,
+                        pack_rgba8(1.0, 0.82, 0.30, 0.14),
+                        i1,
+                        pack_rgba8(1.0, 0.82, 0.30, 0.14),
+                        o1,
+                        ring_col,
+                        o0,
+                        ring_col,
+                        cam_pos,
+                        white_uv,
+                    );
+                    push_line(
+                        debug_lines,
+                        o0,
+                        o1,
+                        cam_pos,
+                        if i % 2 == 0 { gold_argb } else { violet_argb },
+                        2.0,
+                    );
+                }
+                for k in 0..6 {
+                    let a = -time_s * 2.1 + k as f32 * (std::f32::consts::TAU / 6.0);
+                    let sp = halo_center + Vec3::new(a.cos() * 0.90, (a * 2.0).sin() * 0.26, a.sin() * 0.90);
+                    let col = if k % 2 == 0 {
+                        pack_rgba8(1.0, 0.86, 0.34, 0.86)
+                    } else {
+                        pack_rgba8(0.78, 0.44, 1.0, 0.82)
+                    };
+                    push_additive_billboard(additive_out, sp, 0.12, cam_pos, cam_right, cam_up, white_uv, col);
+                }
+            }
+            "makena" => {
+                // Gleaming electric Lightning Rod aloft + crackling cyan-white mini lightning bolts
+                let tip = push_dungeons_lightning_rod(
+                    entity_out,
+                    additive_out,
+                    right_weapon_mat,
+                    time_s,
+                    white_uv,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                );
+                let step = (time_s * 16.0).floor();
+                let bolt_argb = pack_argb8(0.68, 0.97, 1.0, 0.96);
+                let core_argb = pack_argb8(0.95, 0.99, 1.0, 1.0);
+                for k in 0..3 {
+                    let s = step * 5.7 + k as f32 * 13.3;
+                    let ang = (k as f32 / 3.0) * std::f32::consts::TAU + (s * 1.9).sin() * 0.65;
+                    let mid = tip
+                        + Vec3::new(
+                            ang.cos() * 0.24 + (s * 7.1).sin() * 0.08,
+                            0.18 + (s * 3.9).cos().abs() * 0.18,
+                            ang.sin() * 0.24 + (s * 9.3).cos() * 0.08,
+                        );
+                    let end = mid
+                        + Vec3::new(
+                            ang.cos() * 0.28 + (s * 11.1).cos() * 0.10,
+                            -0.14 + (s * 5.3).sin() * 0.22,
+                            ang.sin() * 0.28 + (s * 13.7).sin() * 0.10,
+                        );
+                    push_line(debug_lines, tip, mid, cam_pos, core_argb, 2.5);
+                    push_line(debug_lines, mid, end, cam_pos, bolt_argb, 1.9);
+                    push_additive_billboard(
+                        additive_out,
+                        end,
+                        0.11,
+                        cam_pos,
+                        cam_right,
+                        cam_up,
+                        white_uv,
+                        pack_rgba8(0.54, 0.96, 1.0, 0.85),
+                    );
+                }
+            }
+            "efe" => {
+                // 3 orbiting glowing cyan soul wisps + spinning violet rune ring beneath Efe's floating feet
+                let wisp_center = hero_world_pos + Vec3::Y * (1.02 + pose.root_y_offset);
+                for k in 0..3 {
+                    let ang = time_s * 2.4 + k as f32 * (std::f32::consts::TAU / 3.0);
+                    let bob = (time_s * 3.2 + k as f32 * 2.1).sin() * 0.24;
+                    let pos = wisp_center + Vec3::new(ang.cos() * 0.82, bob, ang.sin() * 0.82);
+                    let prev_ang = ang - 0.42;
+                    let prev_pos = wisp_center
+                        + Vec3::new(
+                            prev_ang.cos() * 0.82,
+                            (time_s * 3.2 + k as f32 * 2.1 - 0.5).sin() * 0.24,
+                            prev_ang.sin() * 0.82,
+                        );
+
+                    push_entity_box_uv(
+                        entity_out,
+                        Mat4::from_translation(pos)
+                            * Mat4::from_rotation_y(time_s * 4.0 + k as f32)
+                            * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_4),
+                        Vec3::splat(0.14),
+                        cam_pos,
+                        [white_uv; 6],
+                        pack_rgba8(0.46, 0.96, 1.0, 1.0),
+                        FULL_BRIGHT_LIGHT,
+                    );
+                    push_additive_billboard(
+                        additive_out,
+                        pos,
+                        0.32,
+                        cam_pos,
+                        cam_right,
+                        cam_up,
+                        white_uv,
+                        pack_rgba8(0.24, 0.90, 1.0, 0.64),
+                    );
+                    push_line(
+                        debug_lines,
+                        prev_pos,
+                        pos,
+                        cam_pos,
+                        pack_argb8(0.40, 0.94, 1.0, 0.78),
+                        2.0,
+                    );
+                }
+
+                // Spinning violet arcane rune ring on the mossy ground beneath Efe
+                let ring_y = hero_world_pos.y + 0.055;
+                let segs = 20usize;
+                let r_out = 0.92f32;
+                let r_in = 0.72f32;
+                let ring_in_c = pack_rgba8(0.56, 0.22, 0.96, 0.14);
+                let ring_out_c = pack_rgba8(0.76, 0.36, 1.0, 0.62);
+                let rune_argb = pack_argb8(0.78, 0.44, 1.0, 0.90);
+                let cyan_argb = pack_argb8(0.36, 0.92, 1.0, 0.82);
+                for i in 0..segs {
+                    let a0 = time_s * 1.5 + (i as f32 / segs as f32) * std::f32::consts::TAU;
+                    let a1 = time_s * 1.5 + ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+                    let i0 = Vec3::new(hero_world_pos.x + a0.cos() * r_in, ring_y, hero_world_pos.z + a0.sin() * r_in);
+                    let i1 = Vec3::new(hero_world_pos.x + a1.cos() * r_in, ring_y, hero_world_pos.z + a1.sin() * r_in);
+                    let o0 = Vec3::new(hero_world_pos.x + a0.cos() * r_out, ring_y, hero_world_pos.z + a0.sin() * r_out);
+                    let o1 = Vec3::new(hero_world_pos.x + a1.cos() * r_out, ring_y, hero_world_pos.z + a1.sin() * r_out);
+                    push_additive_quad_grad(
+                        additive_out,
+                        i0,
+                        ring_in_c,
+                        i1,
+                        ring_in_c,
+                        o1,
+                        ring_out_c,
+                        o0,
+                        ring_out_c,
+                        cam_pos,
+                        white_uv,
+                    );
+                    push_line(debug_lines, o0, o1, cam_pos, rune_argb, 2.0);
+                }
+                // Counter-rotating inner arcane triangle star
+                for tri in 0..2 {
+                    let base_a = -time_s * 1.8 + tri as f32 * (std::f32::consts::PI / 3.0);
+                    let pts: [Vec3; 3] = std::array::from_fn(|k| {
+                        let a = base_a + k as f32 * (std::f32::consts::TAU / 3.0);
+                        Vec3::new(
+                            hero_world_pos.x + a.cos() * 0.74,
+                            ring_y + 0.015,
+                            hero_world_pos.z + a.sin() * 0.74,
+                        )
+                    });
+                    for k in 0..3 {
+                        push_line(debug_lines, pts[k], pts[(k + 1) % 3], cam_pos, cyan_argb, 1.8);
+                    }
+                }
+            }
+            _ => {
+                push_dungeons_voxel_sword(
+                    entity_out,
+                    additive_out,
+                    right_weapon_mat,
+                    &equipped_style,
+                    time_s,
+                    white_uv,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                );
+            }
+        }
+        return;
+    }
+
+    // ── 4. Combat & Locomotion Weapons + Action VFX (!in_campfire_glade) ──
+    match engine.hero_anim {
+        HeroAnimState::BowShoot => {
+            let draw = if p < 0.36 {
+                let u = (p / 0.36).clamp(0.0, 1.0);
+                1.0 - (1.0 - u).powi(2)
+            } else {
+                0.0
+            };
+            let release_u = if p >= 0.36 {
+                Some(((p - 0.36) / 0.64).clamp(0.0, 1.0))
+            } else {
+                None
+            };
+            let bow_mat = bones.left_hand_mat
+                * Mat4::from_rotation_x(-pose.l_arm_pitch)
+                * Mat4::from_rotation_y(-(pose.torso_yaw + pose.l_arm_yaw));
+            let right_hand_world = bones.right_hand_mat.w_axis.truncate();
+            push_dungeons_curved_bow(
+                entity_out,
+                additive_out,
+                debug_lines,
+                bow_mat,
+                engine.equipped_ranged.rarity,
+                draw,
+                Some(right_hand_world),
+                p < 0.36,
+                release_u,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+
+            // Equipped melee sword rests slung diagonally across the Hero's back (parented to torso_mat!)
+            let back_sword_mat = bones.torso_mat
+                * Mat4::from_translation(Vec3::new(1.5 * px, 7.5 * px, -2.8 * px))
+                * Mat4::from_rotation_x(-2.25)
+                * Mat4::from_rotation_z(0.58);
+            push_dungeons_voxel_sword(
+                entity_out,
+                additive_out,
+                back_sword_mat,
+                &equipped_style,
+                time_s,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+        }
+
+        HeroAnimState::MeleeCombo1 | HeroAnimState::MeleeCombo2 => {
+            let (blade_base, blade_tip) = push_dungeons_voxel_sword(
+                entity_out,
+                additive_out,
+                right_weapon_mat,
+                &equipped_style,
+                time_s,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+
+            let is_combo1 = engine.hero_anim == HeroAnimState::MeleeCombo1;
+            let active_start = if is_combo1 { 0.18 } else { 0.15 };
+            if p >= active_start && p < 0.68 {
+                let u = ((p - active_start) / (0.68 - active_start)).clamp(0.0, 1.0);
+                let swing_glow = (u * std::f32::consts::PI).sin();
+                if swing_glow > 0.06 {
+                    // Evaluate exact lagged skeletal hand transform so the smear ribbon locks 100% to the blade!
+                    let lag_p = (p - 0.085).max(active_start);
+                    let lag_pose = eval_dungeons_hero_combat_pose(
+                        engine.hero_anim,
+                        lag_p,
+                        base_yaw_rad,
+                        horiz_speed,
+                        time_s,
+                    );
+                    let lag_bones = compute_articulated_hero_bones(hero_world_pos, &lag_pose, px);
+                    let lag_weapon_mat = lag_bones.right_hand_mat
+                        * Mat4::from_rotation_x(lag_pose.wrist_pitch)
+                        * Mat4::from_rotation_z(lag_pose.wrist_roll);
+                    let prev_base = lag_weapon_mat.transform_point3(Vec3::new(0.0, 0.0, 0.17));
+                    let prev_tip =
+                        lag_weapon_mat.transform_point3(Vec3::new(0.0, 0.0, 0.11 + equipped_style.blade_len));
+
+                    let (lead_c, base_c, trail_c, tip_c, line_argb) = if is_combo1 {
+                        (
+                            pack_rgba8(0.92, 0.99, 1.0, (swing_glow * 0.85).min(0.95)),
+                            pack_rgba8(0.46, 0.90, 1.0, swing_glow * 0.45),
+                            pack_rgba8(0.36, 0.86, 1.0, 0.04),
+                            pack_rgba8(0.95, 0.99, 1.0, (swing_glow * 0.96).min(1.0)),
+                            pack_argb8(0.76, 0.96, 1.0, swing_glow * 0.94),
+                        )
+                    } else {
+                        (
+                            pack_rgba8(1.0, 0.94, 0.64, (swing_glow * 0.88).min(0.96)),
+                            pack_rgba8(1.0, 0.72, 0.24, swing_glow * 0.48),
+                            pack_rgba8(0.45, 0.88, 1.0, 0.05),
+                            pack_rgba8(1.0, 0.92, 0.58, (swing_glow * 0.96).min(1.0)),
+                            pack_argb8(1.0, 0.84, 0.34, swing_glow * 0.95),
+                        )
+                    };
+                    push_additive_quad_grad(
+                        additive_out,
+                        prev_base,
+                        trail_c,
+                        blade_base,
+                        base_c,
+                        blade_tip,
+                        lead_c,
+                        prev_tip,
+                        trail_c,
+                        cam_pos,
+                        white_uv,
+                    );
+                    push_additive_billboard(
+                        additive_out,
+                        blade_tip,
+                        0.36 * swing_glow,
+                        cam_pos,
+                        cam_right,
+                        cam_up,
+                        white_uv,
+                        tip_c,
+                    );
+                    push_line(debug_lines, blade_tip, prev_tip, cam_pos, line_argb, 2.8);
+                }
+            }
+        }
+
+        HeroAnimState::MeleeCombo3Spin => {
+            let (_blade_base, blade_tip) = push_dungeons_voxel_sword(
+                entity_out,
+                additive_out,
+                right_weapon_mat,
+                &equipped_style,
+                time_s,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+            let swirling = engine.equipped_melee.enchantment_tier(EnchantmentKind::Swirling) > 0;
+            let (vortex_rgb, core_rgb) = if swirling {
+                ([0.38, 0.88, 1.0], [0.92, 0.68, 1.0])
+            } else {
+                ([1.0, 0.62, 0.18], [0.56, 0.96, 1.0])
+            };
+
+            if p < 0.16 {
+                let charge = (p / 0.16).clamp(0.0, 1.0);
+                push_additive_billboard(
+                    additive_out,
+                    blade_tip,
+                    0.22 + 0.26 * charge,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(core_rgb[0], core_rgb[1], core_rgb[2], 0.42 + 0.50 * charge),
+                );
+            } else if p < 0.86 {
+                let spin_u = ((p - 0.16) / 0.70).clamp(0.0, 1.0);
+                let spin_fade = (1.0 - spin_u * 0.28).clamp(0.35, 1.0);
+                let y_vortex = blade_tip.y;
+                let ring_segs = 20usize;
+                let rv_out = (Vec3::new(blade_tip.x - hero_world_pos.x, 0.0, blade_tip.z - hero_world_pos.z)
+                    .length())
+                .clamp(1.15, 2.25);
+                let rv_in = rv_out * 0.64;
+                let ring_col = pack_rgba8(vortex_rgb[0], vortex_rgb[1], vortex_rgb[2], 0.42 * spin_fade);
+                let ring_line = pack_argb8(core_rgb[0], core_rgb[1], core_rgb[2], 0.76 * spin_fade);
+
+                for i in 0..ring_segs {
+                    let a0 = pose.effective_yaw_rad + (i as f32 / ring_segs as f32) * std::f32::consts::TAU;
+                    let a1 =
+                        pose.effective_yaw_rad + ((i + 1) as f32 / ring_segs as f32) * std::f32::consts::TAU;
+                    let d0 = Vec3::new(a0.cos(), 0.0, a0.sin());
+                    let d1 = Vec3::new(a1.cos(), 0.0, a1.sin());
+                    let gi0 = Vec3::new(hero_world_pos.x + d0.x * rv_in, y_vortex - 0.06, hero_world_pos.z + d0.z * rv_in);
+                    let gi1 = Vec3::new(hero_world_pos.x + d1.x * rv_in, y_vortex - 0.06, hero_world_pos.z + d1.z * rv_in);
+                    let go0 = Vec3::new(hero_world_pos.x + d0.x * rv_out, y_vortex - 0.06, hero_world_pos.z + d0.z * rv_out);
+                    let go1 = Vec3::new(hero_world_pos.x + d1.x * rv_out, y_vortex - 0.06, hero_world_pos.z + d1.z * rv_out);
+                    push_additive_quad(additive_out, gi0, gi1, go1, go0, cam_pos, white_uv, ring_col);
+                    push_line(debug_lines, go0, go1, cam_pos, ring_line, 2.0);
+                }
+
+                // Trailing arc behind the real blade tip
+                let trail_segs = 6usize;
+                let tip_ang = (blade_tip.z - hero_world_pos.z).atan2(blade_tip.x - hero_world_pos.x);
+                for i in 0..trail_segs {
+                    let f0 = i as f32 / trail_segs as f32;
+                    let f1 = (i + 1) as f32 / trail_segs as f32;
+                    let a0 = tip_ang + 1.45 * f0;
+                    let a1 = tip_ang + 1.45 * f1;
+                    let d0 = Vec3::new(a0.cos(), 0.0, a0.sin());
+                    let d1 = Vec3::new(a1.cos(), 0.0, a1.sin());
+                    let p_in0 = Vec3::new(hero_world_pos.x + d0.x * rv_in, y_vortex, hero_world_pos.z + d0.z * rv_in);
+                    let p_in1 = Vec3::new(hero_world_pos.x + d1.x * rv_in, y_vortex, hero_world_pos.z + d1.z * rv_in);
+                    let p_out0 = Vec3::new(hero_world_pos.x + d0.x * rv_out, y_vortex, hero_world_pos.z + d0.z * rv_out);
+                    let p_out1 = Vec3::new(hero_world_pos.x + d1.x * rv_out, y_vortex, hero_world_pos.z + d1.z * rv_out);
+                    push_additive_quad_grad(
+                        additive_out,
+                        p_in0,
+                        pack_rgba8(vortex_rgb[0], vortex_rgb[1], vortex_rgb[2], (1.0 - f0) * 0.22),
+                        p_in1,
+                        pack_rgba8(vortex_rgb[0], vortex_rgb[1], vortex_rgb[2], (1.0 - f1) * 0.16),
+                        p_out1,
+                        pack_rgba8(core_rgb[0], core_rgb[1], core_rgb[2], (1.0 - f1) * 0.68 * spin_fade),
+                        p_out0,
+                        pack_rgba8(core_rgb[0], core_rgb[1], core_rgb[2], (1.0 - f0) * 0.86 * spin_fade),
+                        cam_pos,
+                        white_uv,
+                    );
+                    push_line(
+                        debug_lines,
+                        p_out0,
+                        p_out1,
+                        cam_pos,
+                        pack_argb8(core_rgb[0], core_rgb[1], core_rgb[2], (1.0 - f0) * 0.95),
+                        2.8,
+                    );
+                }
+
+                push_additive_billboard(
+                    additive_out,
+                    blade_tip,
+                    0.46 * spin_fade,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(core_rgb[0], core_rgb[1], core_rgb[2], 0.96),
+                );
+            }
+        }
+
+        HeroAnimState::DodgeRoll => {
+            // Sword stays 100% locked inside right hand throughout the forward somersault
+            push_dungeons_voxel_sword(
+                entity_out,
+                additive_out,
+                right_weapon_mat,
+                &equipped_style,
+                time_s,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+            push_dungeons_dodge_roll_vfx(
+                additive_out,
+                debug_lines,
+                hero_world_pos,
+                engine.roll_dir,
+                p,
+                white_uv,
+                cam_pos,
+            );
+        }
+
+        HeroAnimState::CastArtifact => {
+            push_dungeons_voxel_sword(
+                entity_out,
+                additive_out,
+                right_weapon_mat,
+                &equipped_style,
+                time_s,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+            push_dungeons_artifact_cast_vfx(
+                additive_out,
+                debug_lines,
+                hero_world_pos,
+                p,
+                time_s,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+        }
+
+        HeroAnimState::Idle | HeroAnimState::Run | HeroAnimState::Hurt => {
+            push_dungeons_voxel_sword(
+                entity_out,
+                additive_out,
+                right_weapon_mat,
+                &equipped_style,
+                time_s,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+        }
+    }
+}
+
+/// Helper appending a crisp inward-pointing 3D ground chevron arrow (additive blade quads + bold V-lines).
+#[allow(clippy::too_many_arguments)]
+fn push_dungeons_inward_chevron(
+    additive_out: &mut Vec<Vertex>,
+    debug_lines: &mut Vec<[f32; 8]>,
+    center: Vec3,
+    y: f32,
+    angle: f32,
+    radius: f32,
+    size: f32,
+    quad_col: u32,
+    line_argb: u32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) {
+    let rad = Vec3::new(angle.cos(), 0.0, angle.sin());
+    let tan = Vec3::new(-angle.sin(), 0.0, angle.cos());
+    let c = Vec3::new(center.x, y, center.z);
+
+    // Arrowhead pointing INWARD toward `center`
+    let tip = c + rad * (radius - size * 0.85);
+    let notch = c + rad * (radius - size * 0.18);
+    let wing_l = c + rad * (radius + size * 0.45) + tan * (size * 0.92);
+    let wing_r = c + rad * (radius + size * 0.45) - tan * (size * 0.92);
+    let wing_l_in = wing_l - rad * (size * 0.32) - tan * (size * 0.16);
+    let wing_r_in = wing_r - rad * (size * 0.32) + tan * (size * 0.16);
+
+    push_ground_quad_up(additive_out, tip, notch, wing_l, wing_l_in, cam_pos, white_uv, quad_col);
+    push_ground_quad_up(additive_out, tip, wing_r_in, wing_r, notch, cam_pos, white_uv, quad_col);
+
+    push_line(debug_lines, wing_l, tip, cam_pos, line_argb, 2.6);
+    push_line(debug_lines, wing_r, tip, cam_pos, line_argb, 2.6);
+}
+
+/// Appends tactile Minecraft Dungeons 3D Click-to-Move / Attack-Target / Interact ground markers
+/// with animated ripple rings, inward-sliding chevron arrows, and rising center beacon pins.
+#[allow(clippy::too_many_arguments)]
+pub fn push_dungeons_click_marker(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    debug_lines: &mut Vec<[f32; 8]>,
+    marker: &studio_gameplay::DungeonsClickMarker,
+    time_s: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    use studio_gameplay::DungeonsClickMarkerKind;
+
+    let p = marker.progress();
+    let fade = (1.0 - p).powf(0.75);
+    if fade <= 0.02 {
+        return;
+    }
+
+    let y = marker.pos.y + 0.06;
+    let center = Vec3::new(marker.pos.x, y, marker.pos.z);
+    let ease_out = 1.0 - (1.0 - p).powi(2);
+    let ease_in_out = p * p * (3.0 - 2.0 * p);
+
+    let push_ring = |additive_out: &mut Vec<Vertex>,
+                     debug_lines: &mut Vec<[f32; 8]>,
+                     r_out: f32,
+                     band_w: f32,
+                     rgb: [f32; 3],
+                     alpha: f32,
+                     line_w: f32,
+                     y_lift: f32| {
+        let segs = 24usize;
+        let r_in = (r_out - band_w).max(0.04);
+        let col_in = pack_rgba8(rgb[0], rgb[1], rgb[2], (alpha * 0.14).clamp(0.02, 0.40));
+        let col_out = pack_rgba8(rgb[0], rgb[1], rgb[2], alpha.clamp(0.04, 0.95));
+        let line_argb = pack_argb8(rgb[0], rgb[1], rgb[2], (alpha * 1.15).clamp(0.08, 1.0));
+        for i in 0..segs {
+            let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+            let a1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+            let d0 = Vec3::new(a0.cos(), 0.0, a0.sin());
+            let d1 = Vec3::new(a1.cos(), 0.0, a1.sin());
+            let yi = y + y_lift;
+            let i0 = Vec3::new(center.x + d0.x * r_in, yi, center.z + d0.z * r_in);
+            let i1 = Vec3::new(center.x + d1.x * r_in, yi, center.z + d1.z * r_in);
+            let o0 = Vec3::new(center.x + d0.x * r_out, yi, center.z + d0.z * r_out);
+            let o1 = Vec3::new(center.x + d1.x * r_out, yi, center.z + d1.z * r_out);
+            push_additive_quad_grad(
+                additive_out,
+                i0,
+                col_in,
+                i1,
+                col_in,
+                o1,
+                col_out,
+                o0,
+                col_out,
+                cam_pos,
+                white_uv,
+            );
+            push_line(debug_lines, o0, o1, cam_pos, line_argb, line_w);
+        }
+    };
+
+    match marker.kind {
+        DungeonsClickMarkerKind::WalkGround => {
+            let emerald = [0.22, 0.96, 0.52];
+            let gold = [1.0, 0.88, 0.36];
+
+            if marker.is_drag_ripple {
+                // Compact subtle continuous mouse-drag steering ripple + crisp bright dot
+                let r = 0.25 + (0.72 - 0.25) * ease_out;
+                push_ring(additive_out, debug_lines, r, 0.11, emerald, fade * 0.62, 1.9, 0.0);
+                push_additive_billboard(
+                    additive_out,
+                    center + Vec3::Y * 0.05,
+                    0.14 * (1.0 - p * 0.45),
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(gold[0], gold[1], gold[2], fade * 0.88),
+                );
+            } else {
+                // 1. Outer Expanding Ripple Ring (0.35 -> 1.18)
+                let r_outer = 0.35 + (1.18 - 0.35) * ease_out;
+                push_ring(additive_out, debug_lines, r_outer, 0.16, emerald, fade * 0.72, 2.2, 0.0);
+
+                // 2. Inner Contracting Lock-In Ring (0.78 -> 0.22)
+                let r_inner = 0.78 + (0.22 - 0.78) * ease_in_out;
+                let inner_rgb = [
+                    emerald[0] * 0.45 + gold[0] * 0.55,
+                    emerald[1] * 0.45 + gold[1] * 0.55,
+                    emerald[2] * 0.45 + gold[2] * 0.55,
+                ];
+                push_ring(additive_out, debug_lines, r_inner, 0.10, inner_rgb, fade * 0.86, 2.4, 0.015);
+
+                // 3. 4 Animated Inward-Pointing Ground Chevron Arrows at 0°, 90°, 180°, 270°
+                let r_chev = 0.95 + (0.36 - 0.95) * ease_out;
+                let chev_quad = pack_rgba8(emerald[0], emerald[1], emerald[2], (fade * 0.80).min(0.92));
+                let chev_line = pack_argb8(gold[0], gold[1], gold[2], fade);
+                for k in 0..4 {
+                    let ang = k as f32 * std::f32::consts::FRAC_PI_2;
+                    push_dungeons_inward_chevron(
+                        additive_out,
+                        debug_lines,
+                        center,
+                        y + 0.025,
+                        ang,
+                        r_chev,
+                        0.17,
+                        chev_quad,
+                        chev_line,
+                        white_uv,
+                        cam_pos,
+                    );
+                }
+
+                // 4. Center Ground Beacon Pin (rises 0.0..0.38 then shrinks cleanly into the floor)
+                let rise = (p * std::f32::consts::PI).sin();
+                let pin_scale = ((p * 6.0).min(1.0) * (1.0 - p * 0.65)).max(0.0);
+                if pin_scale > 0.05 {
+                    let pin_pos = center + Vec3::Y * (0.04 + 0.38 * rise);
+                    let spin = time_s * 4.2 + marker.id as f32;
+                    let pin_mat = Mat4::from_translation(pin_pos)
+                        * Mat4::from_rotation_y(spin)
+                        * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_4)
+                        * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4);
+                    push_entity_box_uv(
+                        entity_out,
+                        pin_mat,
+                        Vec3::splat(0.15 * pin_scale),
+                        cam_pos,
+                        [white_uv; 6],
+                        pack_rgba8(emerald[0], emerald[1], emerald[2], 1.0),
+                        FULL_BRIGHT_LIGHT,
+                    );
+                    push_entity_box_uv(
+                        entity_out,
+                        Mat4::from_translation(pin_pos) * Mat4::from_rotation_y(-spin),
+                        Vec3::new(0.09 * pin_scale, 0.24 * pin_scale, 0.09 * pin_scale),
+                        cam_pos,
+                        [white_uv; 6],
+                        pack_rgba8(gold[0], gold[1], gold[2], 1.0),
+                        FULL_BRIGHT_LIGHT,
+                    );
+                    push_additive_billboard(
+                        additive_out,
+                        pin_pos,
+                        0.28 * rise.max(0.25) * fade,
+                        cam_pos,
+                        cam_right,
+                        cam_up,
+                        white_uv,
+                        pack_rgba8(gold[0], gold[1], gold[2], fade * 0.78),
+                    );
+                }
+            }
+        }
+
+        DungeonsClickMarkerKind::AttackTarget => {
+            let crimson = [1.0, 0.24, 0.20];
+            let orange = [1.0, 0.68, 0.22];
+
+            // Pulsing contracting combat target ring (0.85 -> 0.52)
+            let pulse = 0.04 * (time_s * 16.0).sin();
+            let r_target = (0.85 + (0.52 - 0.85) * ease_out + pulse).max(0.32);
+            push_ring(additive_out, debug_lines, r_target, 0.14, crimson, fade * 0.86, 2.6, 0.0);
+            push_ring(
+                additive_out,
+                debug_lines,
+                (r_target * 0.74).max(0.20),
+                0.08,
+                orange,
+                fade * 0.72,
+                2.0,
+                0.015,
+            );
+
+            // 4 crisp inward-pointing crimson cross/bracket chevrons rotating slightly around enemy
+            let rot = 0.35 + p * 0.65;
+            let r_chev = 1.02 + (0.56 - 1.02) * ease_out;
+            let chev_quad = pack_rgba8(crimson[0], crimson[1], crimson[2], (fade * 0.84).min(0.95));
+            let chev_line = pack_argb8(orange[0], orange[1], orange[2], fade);
+            for k in 0..4 {
+                let ang = rot + k as f32 * std::f32::consts::FRAC_PI_2;
+                push_dungeons_inward_chevron(
+                    additive_out,
+                    debug_lines,
+                    center,
+                    y + 0.025,
+                    ang,
+                    r_chev,
+                    0.20,
+                    chev_quad,
+                    chev_line,
+                    white_uv,
+                    cam_pos,
+                );
+            }
+
+            // Hot orange lock-on center flash
+            push_additive_billboard(
+                additive_out,
+                center + Vec3::Y * 0.10,
+                0.28 * fade,
+                cam_pos,
+                cam_right,
+                cam_up,
+                white_uv,
+                pack_rgba8(orange[0], orange[1], orange[2], fade * 0.76),
+            );
+        }
+
+        DungeonsClickMarkerKind::InteractTarget => {
+            let gold = [1.0, 0.84, 0.26];
+            let cream = [1.0, 0.96, 0.68];
+
+            // Warm gold pulsing outer & inner rings
+            let r_out = 0.44 + (0.96 - 0.44) * ease_out;
+            let r_in = 0.72 + (0.34 - 0.72) * ease_in_out;
+            push_ring(additive_out, debug_lines, r_out, 0.14, gold, fade * 0.76, 2.2, 0.0);
+            push_ring(additive_out, debug_lines, r_in, 0.09, cream, fade * 0.82, 2.2, 0.015);
+
+            // 4 golden inward chevrons
+            let r_chev = 0.90 + (0.42 - 0.90) * ease_out;
+            let rot = time_s * 1.1;
+            let chev_quad = pack_rgba8(gold[0], gold[1], gold[2], (fade * 0.80).min(0.92));
+            let chev_line = pack_argb8(cream[0], cream[1], cream[2], fade);
+            for k in 0..4 {
+                let ang = rot + k as f32 * std::f32::consts::FRAC_PI_2;
+                push_dungeons_inward_chevron(
+                    additive_out,
+                    debug_lines,
+                    center,
+                    y + 0.025,
+                    ang,
+                    r_chev,
+                    0.18,
+                    chev_quad,
+                    chev_line,
+                    white_uv,
+                    cam_pos,
+                );
+            }
+
+            // Soft rising golden beacon sparkle
+            let rise = (p * std::f32::consts::PI).sin();
+            let spark_pos = center + Vec3::Y * (0.12 + 0.56 * p);
+            let pin_scale = ((p * 5.0).min(1.0) * (1.0 - p * 0.55)).max(0.0);
+            if pin_scale > 0.05 {
+                let pin_mat = Mat4::from_translation(spark_pos)
+                    * Mat4::from_rotation_y(time_s * 3.8 + marker.id as f32)
+                    * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_4)
+                    * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4);
+                push_entity_box_uv(
+                    entity_out,
+                    pin_mat,
+                    Vec3::splat(0.14 * pin_scale),
+                    cam_pos,
+                    [white_uv; 6],
+                    pack_rgba8(gold[0], gold[1], gold[2], 1.0),
+                    FULL_BRIGHT_LIGHT,
+                );
+            }
+            push_additive_billboard(
+                additive_out,
+                spark_pos,
+                0.34 * (0.5 + 0.5 * rise) * fade,
+                cam_pos,
+                cam_right,
+                cam_up,
+                white_uv,
+                pack_rgba8(cream[0], cream[1], cream[2], fade * 0.85),
+            );
+            push_line(
+                debug_lines,
+                center + Vec3::Y * 0.04,
+                spark_pos + Vec3::Y * 0.25,
+                cam_pos,
+                pack_argb8(gold[0], gold[1], gold[2], fade * 0.78),
+                2.0,
+            );
+        }
+    }
+}
+
+/// Appends a kinetic white-hot 3D hit impact flash billboard and 6 radial flying spark streaks
+/// at `spark.pos` upon melee, ranged, or artifact strikes.
+#[allow(clippy::too_many_arguments)]
+pub fn push_dungeons_impact_spark(
+    additive_out: &mut Vec<Vertex>,
+    debug_lines: &mut Vec<[f32; 8]>,
+    spark: &studio_gameplay::DungeonsImpactSpark,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    let p = spark.progress();
+    let fade = (1.0 - p).powf(0.7);
+    if fade <= 0.02 {
+        return;
+    }
+
+    let ease_out = 1.0 - (1.0 - p).powi(2);
+
+    // 1. Bright white-hot impact flash billboard + colored outer halo
+    let size = if spark.is_crit { 0.85 } else { 0.52 } * (1.0 - p * 0.45);
+    let halo_size = size * 1.42;
+    push_additive_billboard(
+        additive_out,
+        spark.pos,
+        halo_size,
+        cam_pos,
+        cam_right,
+        cam_up,
+        white_uv,
+        pack_rgba8(spark.rgb[0], spark.rgb[1], spark.rgb[2], (fade * 0.62).min(0.85)),
+    );
+    push_additive_billboard(
+        additive_out,
+        spark.pos,
+        size,
+        cam_pos,
+        cam_right,
+        cam_up,
+        white_uv,
+        pack_rgba8(1.0, 0.98, 0.92, (fade * 0.95).min(1.0)),
+    );
+
+    // Extra crisp X-starburst cross flare on Critical Hits
+    if spark.is_crit {
+        let diag_a = (cam_right + cam_up).normalize_or(cam_right);
+        let diag_b = (cam_right - cam_up).normalize_or(cam_up);
+        let cross_len = size * 2.15;
+        let cross_w = size * 0.16;
+        let crit_col = pack_rgba8(1.0, 0.94, 0.56, (fade * 0.88).min(0.98));
+        for (axis, perp) in [(diag_a, diag_b), (diag_b, diag_a)] {
+            push_additive_quad_grad(
+                additive_out,
+                spark.pos - axis * cross_len - perp * cross_w,
+                crit_col,
+                spark.pos + axis * cross_len - perp * cross_w,
+                crit_col,
+                spark.pos + axis * cross_len + perp * cross_w,
+                crit_col,
+                spark.pos - axis * cross_len + perp * cross_w,
+                crit_col,
+                cam_pos,
+                white_uv,
+            );
+        }
+    }
+
+    // 2. 6 radial flying spark streaks fanning outward along spark.dir + orthogonal spray vectors
+    let dir = spark.dir.normalize_or(Vec3::Y);
+    let up_hint = if dir.y.abs() > 0.90 { Vec3::X } else { Vec3::Y };
+    let ortho_u = dir.cross(up_hint).normalize_or(Vec3::X);
+    let ortho_v = dir.cross(ortho_u).normalize_or(Vec3::Z);
+
+    let max_travel = if spark.is_crit { 1.65 } else { 1.15 };
+    let base_streak_len = (if spark.is_crit { 0.54 } else { 0.38 }) * (1.0 - p * 0.42);
+    let half_w = (if spark.is_crit { 0.068 } else { 0.048 }) * fade.max(0.28);
+    let line_w = if spark.is_crit { 2.6 } else { 2.0 };
+    let head_col = pack_rgba8(1.0, 0.97, 0.86, (fade * 0.95).min(1.0));
+    let tail_col = pack_rgba8(spark.rgb[0], spark.rgb[1], spark.rgb[2], (fade * 0.14).min(0.35));
+    let line_argb = pack_argb8(
+        (spark.rgb[0] * 0.55 + 0.45).min(1.0),
+        (spark.rgb[1] * 0.55 + 0.45).min(1.0),
+        (spark.rgb[2] * 0.55 + 0.45).min(1.0),
+        fade * 0.96,
+    );
+
+    for k in 0..6 {
+        let seed = spark.id as f32 * 2.17 + k as f32 * 1.618_034;
+        let ang = (k as f32 / 6.0) * std::f32::consts::TAU + (spark.id as f32 * 0.93);
+        let speed_var = 0.78 + 0.46 * (seed * 12.9898).sin().abs();
+        let spread = 0.62 + 0.34 * (seed * 78.233).cos().abs();
+
+        let spray_dir = (dir * 0.62
+            + (ortho_u * ang.cos() + ortho_v * ang.sin()) * spread
+            + Vec3::Y * 0.16)
+            .normalize_or(dir);
+
+        let dist = 0.16 + ease_out * max_travel * speed_var;
+        let droop = Vec3::Y * (p * p * 0.36);
+        let head = spark.pos + spray_dir * dist - droop;
+        let tail = head - spray_dir * (base_streak_len * speed_var);
+
+        let to_cam = (cam_pos - head).normalize_or(Vec3::Y);
+        let perp = spray_dir.cross(to_cam).normalize_or(cam_right) * half_w;
+        push_additive_quad_grad(
+            additive_out,
+            tail - perp * 0.25,
+            tail_col,
+            tail + perp * 0.25,
+            tail_col,
+            head + perp,
+            head_col,
+            head - perp,
+            head_col,
+            cam_pos,
+            white_uv,
+        );
+        push_line(debug_lines, tail, head, cam_pos, line_argb, line_w);
+    }
+}
+
+/// Appends the 3D cinematic set pieces & volumetric VFX for *"The Sign in the Dark"*
+/// (`ShowcasePreset::CaveFallShort`), anchored cleanly relative to `origin` (typically `(0, 64, 0)`):
+///
+/// - **Element A**: High-detail 3D oak wooden signpost at `origin + (0.5, 0.0, 3.25)` facing `-Z`
+///   with a raised 3D carved dark-ink sad face `:(`, worried eyebrows, eye glints, and teardrop,
+///   plus an ominous shiver/tilt right before the floor gives way (`timeline_t in 4.6..6.2`).
+/// - **Element B**: Expanding pre-shatter stress cracks & jittering stone dust across the trap
+///   floor block (`origin + (0.5, -0.5, 0.5)`) during `5.3..break_time`, transitioning into 16
+///   deterministic slow-motion tumbling stone/deepslate/mossy-cobble debris chunks and a dusty
+///   cave-in puff cloud once `timeline_t >= break_time`.
+/// - **Element C**: Blinding sunlit ceiling opening portal, dual-layer 35-block volumetric
+///   spotlight cones, 3 crossed vertical god-ray ribbon sheets, and 28 drifting sunlit dust motes
+///   pouring down into the dark cavern after `break_time`.
+#[allow(clippy::too_many_arguments)]
+pub fn push_cave_fall_set_and_vfx(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    debug_lines: &mut Vec<[f32; 8]>,
+    origin: Vec3,
+    timeline_t: f32,
+    break_time: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    // ────────────────────────────────────────────────────────────────────────────────────────────
+    // Element A — High-Detail 3D Wooden Signpost with Carved Sad Face `:(`
+    // ────────────────────────────────────────────────────────────────────────────────────────────
+    let sign_base = origin + Vec3::new(0.5, 0.0, 3.25);
+    let wobble = if (4.6..=6.2).contains(&timeline_t) {
+        let ramp_in = ((timeline_t - 4.6) / 0.35).clamp(0.0, 1.0);
+        let ramp_out = ((6.2 - timeline_t) / 0.35).clamp(0.0, 1.0);
+        let ramp = ramp_in * ramp_out;
+        (timeline_t * 28.0).sin() * 0.03 * ramp
+    } else {
+        0.0
+    };
+    let sign_root = Mat4::from_translation(sign_base)
+        * Mat4::from_rotation_z(wobble)
+        * Mat4::from_rotation_x(wobble * 0.45);
+
+    let dark_oak = [0.42, 0.27, 0.14];
+    let post_oak = [0.36, 0.23, 0.12];
+    let warm_oak = [0.68, 0.49, 0.28];
+    let seam_oak = [0.50, 0.34, 0.18];
+    let ink_dark = [0.12, 0.08, 0.06];
+    let glint_rgb = [0.85, 0.90, 0.95];
+    let tear_rgb = [0.42, 0.78, 1.0];
+
+    // Grounded wooden post collar + vertical dark oak post (0.16 x 1.15 x 0.16, center y = 0.575)
+    push_shaded_voxel_box(
+        entity_out,
+        sign_root * Mat4::from_translation(Vec3::new(0.0, 0.045, 0.0)),
+        Vec3::new(0.22, 0.09, 0.22),
+        cam_pos,
+        white_uv,
+        [0.30, 0.19, 0.10],
+        1.0,
+    );
+    push_shaded_voxel_box(
+        entity_out,
+        sign_root * Mat4::from_translation(Vec3::new(0.0, 0.575, 0.0)),
+        Vec3::new(0.16, 1.15, 0.16),
+        cam_pos,
+        white_uv,
+        post_oak,
+        1.0,
+    );
+
+    // Wide oak plank signboard centered at y = 1.48
+    let board_mat = sign_root * Mat4::from_translation(Vec3::new(0.0, 1.48, 0.0));
+    // Outer dark oak frame border (1.50 x 0.92 x 0.09)
+    push_shaded_voxel_box(
+        entity_out,
+        board_mat,
+        Vec3::new(1.50, 0.92, 0.09),
+        cam_pos,
+        white_uv,
+        dark_oak,
+        1.0,
+    );
+    // Inner warm oak plank face (1.36 x 0.78 x 0.12)
+    push_shaded_voxel_box(
+        entity_out,
+        board_mat,
+        Vec3::new(1.36, 0.78, 0.12),
+        cam_pos,
+        white_uv,
+        warm_oak,
+        1.0,
+    );
+    // Two subtle horizontal wood-plank seam grooves across the signboard
+    for seam_y in [0.13f32, -0.13f32] {
+        push_shaded_voxel_box(
+            entity_out,
+            board_mat * Mat4::from_translation(Vec3::new(0.0, seam_y, 0.0)),
+            Vec3::new(1.35, 0.018, 0.126),
+            cam_pos,
+            white_uv,
+            seam_oak,
+            1.0,
+        );
+    }
+    // Four subtle corner wood-peg rivets on the -Z front face
+    for sx in [-0.62f32, 0.62f32] {
+        for sy in [-0.33f32, 0.33f32] {
+            push_shaded_voxel_box(
+                entity_out,
+                board_mat * Mat4::from_translation(Vec3::new(sx, sy, -0.062)),
+                Vec3::new(0.045, 0.045, 0.018),
+                cam_pos,
+                white_uv,
+                [0.34, 0.21, 0.11],
+                1.0,
+            );
+        }
+    }
+
+    // Carved 3D dark-ink sad face `:(` raised on the -Z front face (facing Steve & Shot 2 camera)
+    let face_z = -0.075f32;
+    for side in [-1.0f32, 1.0f32] {
+        // Left & Right sad eyes (0.13 x 0.15 x 0.04 at x = +/-0.26, y = +0.11)
+        push_shaded_voxel_box(
+            entity_out,
+            board_mat * Mat4::from_translation(Vec3::new(side * 0.26, 0.11, face_z)),
+            Vec3::new(0.13, 0.15, 0.04),
+            cam_pos,
+            white_uv,
+            ink_dark,
+            1.0,
+        );
+        // Tiny bright sad eye glint at top-inner corner
+        push_shaded_voxel_box(
+            entity_out,
+            board_mat
+                * Mat4::from_translation(Vec3::new(
+                    side * (0.26 - 0.032),
+                    0.11 + 0.040,
+                    face_z - 0.014,
+                )),
+            Vec3::new(0.042, 0.042, 0.022),
+            cam_pos,
+            white_uv,
+            glint_rgb,
+            1.0,
+        );
+        // Worried sad eyebrows angled downward outward above each eye
+        push_shaded_voxel_box(
+            entity_out,
+            board_mat
+                * Mat4::from_translation(Vec3::new(side * 0.27, 0.245, face_z))
+                * Mat4::from_rotation_z(-side * 0.28),
+            Vec3::new(0.18, 0.052, 0.04),
+            cam_pos,
+            white_uv,
+            ink_dark,
+            1.0,
+        );
+    }
+
+    // Subtle glowing cyan teardrop pixel below the left eye (viewer's left on -Z face)
+    push_shaded_voxel_box(
+        entity_out,
+        board_mat * Mat4::from_translation(Vec3::new(0.28, -0.018, face_z)),
+        Vec3::new(0.062, 0.088, 0.04),
+        cam_pos,
+        white_uv,
+        tear_rgb,
+        1.0,
+    );
+    push_shaded_voxel_box(
+        entity_out,
+        board_mat * Mat4::from_translation(Vec3::new(0.268, 0.002, face_z - 0.014)),
+        Vec3::new(0.024, 0.028, 0.020),
+        cam_pos,
+        white_uv,
+        [0.82, 0.96, 1.0],
+        1.0,
+    );
+
+    // Bold downturned sad frown arc: 7 connected dark voxel blocks across x = -0.34..+0.34,
+    // peaking at y = -0.09 in the center and curving down to y = -0.24 at both outer corners.
+    for k in 0..7usize {
+        let u = (k as f32 - 3.0) / 3.0;
+        let fx = u * 0.34;
+        let fy = -0.09 - 0.15 * u * u;
+        push_shaded_voxel_box(
+            entity_out,
+            board_mat * Mat4::from_translation(Vec3::new(fx, fy, face_z)),
+            Vec3::new(0.135, 0.088, 0.04),
+            cam_pos,
+            white_uv,
+            ink_dark,
+            1.0,
+        );
+    }
+
+    // ────────────────────────────────────────────────────────────────────────────────────────────
+    // Element B — Trap Floor Cracks & Slow-Motion Shattering Stone Debris
+    // ────────────────────────────────────────────────────────────────────────────────────────────
+    let trap = origin + Vec3::new(0.5, -0.5, 0.5);
+
+    if break_time > 5.3 && timeline_t >= 5.3 && timeline_t < break_time {
+        // Pre-shatter expanding dark fracture lines & jittering dust sparks across top surface
+        let crack_p = ((timeline_t - 5.3) / (break_time - 5.3)).clamp(0.0, 1.0);
+        let surf_y = trap.y + 0.53; // origin.y + 0.03
+        let surf_center = Vec3::new(trap.x, surf_y, trap.z);
+        let jitter_amp = 0.008 + 0.022 * crack_p;
+        let crack_argb = pack_argb8(0.06, 0.05, 0.05, 0.85 + 0.15 * crack_p);
+        let crack_w = 2.4 + 2.0 * crack_p;
+
+        let mut outer_pts = [Vec3::ZERO; 6];
+        for (i, slot) in outer_pts.iter_mut().enumerate() {
+            let fi = i as f32;
+            let base_ang = (fi / 6.0) * std::f32::consts::TAU + 0.27;
+            let bend_ang = base_ang + if i % 2 == 0 { 0.24 } else { -0.22 };
+            let reach = 0.16 + 0.52 * crack_p * (0.82 + 0.24 * (fi * 2.13).sin().abs());
+            let jx = (timeline_t * 54.0 + fi * 3.7).sin() * jitter_amp;
+            let jz = (timeline_t * 49.0 + fi * 5.1).cos() * jitter_amp;
+
+            let mid = surf_center
+                + Vec3::new(
+                    base_ang.cos() * reach * 0.48 + jx * 0.5,
+                    0.0,
+                    base_ang.sin() * reach * 0.48 + jz * 0.5,
+                );
+            let tip = surf_center
+                + Vec3::new(
+                    bend_ang.cos() * reach + jx,
+                    0.0,
+                    bend_ang.sin() * reach + jz,
+                );
+            *slot = tip;
+
+            push_line(debug_lines, surf_center, mid, cam_pos, crack_argb, crack_w);
+            push_line(debug_lines, mid, tip, cam_pos, crack_argb, crack_w * 0.88);
+
+            // Crisp 3D dark fracture strips embedded flush on top of the stone trap block
+            for (seg_a, seg_b, seg_scale) in [(surf_center, mid, 1.0f32), (mid, tip, 0.78f32)] {
+                let delta = seg_b - seg_a;
+                let seg_len = delta.length();
+                if seg_len > 1e-3 {
+                    let yaw = delta.x.atan2(delta.z);
+                    let seg_mid = (seg_a + seg_b) * 0.5 - Vec3::Y * 0.006;
+                    let strip_mat =
+                        Mat4::from_translation(seg_mid) * Mat4::from_rotation_y(yaw);
+                    push_shaded_voxel_box(
+                        entity_out,
+                        strip_mat,
+                        Vec3::new((0.028 + 0.024 * crack_p) * seg_scale, 0.014, seg_len),
+                        cam_pos,
+                        white_uv,
+                        [0.09, 0.08, 0.08],
+                        1.0,
+                    );
+                }
+            }
+        }
+
+        // Cross-fracture spiderweb ring as stress peaks
+        if crack_p > 0.35 {
+            let ring_fade = ((crack_p - 0.35) / 0.65).clamp(0.0, 1.0);
+            let ring_argb = pack_argb8(0.08, 0.07, 0.07, 0.75 * ring_fade);
+            for i in 0..6usize {
+                let a = surf_center.lerp(outer_pts[i], 0.62);
+                let b = surf_center.lerp(outer_pts[(i + 1) % 6], 0.62);
+                push_line(debug_lines, a, b, cam_pos, ring_argb, 1.8 + ring_fade);
+            }
+        }
+
+        // Jittering glowing dust sparks + tiny rattling stone chips across the cracking surface
+        for i in 0..10usize {
+            let seed = 17.3 + i as f32 * 2.618;
+            let h1 = (seed * 12.9898).sin().fract().abs();
+            let h2 = (seed * 78.233).sin().fract().abs();
+            let ang = h1 * std::f32::consts::TAU + timeline_t * (1.8 + h2 * 2.4);
+            let rad = (0.10 + 0.44 * h2) * (0.45 + 0.55 * crack_p);
+            let hop = ((timeline_t * (12.0 + 9.0 * h1) + seed).sin().abs()) * (0.04 + 0.20 * crack_p);
+            let spark_pos = surf_center + Vec3::new(ang.cos() * rad, hop, ang.sin() * rad);
+            push_additive_billboard(
+                additive_out,
+                spark_pos,
+                0.045 + 0.045 * crack_p,
+                cam_pos,
+                cam_right,
+                cam_up,
+                white_uv,
+                pack_rgba8(0.96, 0.88, 0.66, 0.35 + 0.50 * crack_p),
+            );
+
+            if i < 4 {
+                let chip_mat = Mat4::from_translation(spark_pos + Vec3::Y * 0.02)
+                    * Mat4::from_rotation_x(timeline_t * 9.0 + seed)
+                    * Mat4::from_rotation_y(timeline_t * 7.5 + seed * 1.4);
+                let sz = 0.055 + 0.032 * h1;
+                push_shaded_voxel_box(
+                    entity_out,
+                    chip_mat,
+                    Vec3::new(sz, sz * 0.72, sz * 0.92),
+                    cam_pos,
+                    white_uv,
+                    if i % 2 == 0 {
+                        [0.48, 0.49, 0.52]
+                    } else {
+                        [0.34, 0.35, 0.38]
+                    },
+                    1.0,
+                );
+            }
+        }
+    } else if timeline_t >= break_time {
+        // Post-shatter slow-motion tumbling stone debris + cave-in dust cloud
+        let raw_age = (timeline_t - break_time).max(0.0);
+        let slow_age = if raw_age <= 0.6 {
+            raw_age
+        } else {
+            0.6 + (raw_age - 0.6) * 0.22
+        };
+
+        let burst_origin = origin + Vec3::new(0.5, -0.4, 0.5);
+        let debris_palette: [[f32; 3]; 5] = [
+            [0.52, 0.53, 0.55], // Stone
+            [0.44, 0.45, 0.47], // Cobblestone
+            [0.29, 0.30, 0.34], // Deepslate
+            [0.36, 0.46, 0.32], // Mossy cobble
+            [0.45, 0.35, 0.25], // Cracked earth / turf
+        ];
+
+        for i in 0..16usize {
+            let fi = i as f32;
+            let seed = 41.7 + fi * 1.618_034;
+            let h1 = (seed * 12.9898).sin().fract().abs();
+            let h2 = (seed * 78.233).sin().fract().abs();
+            let h3 = (seed * 37.719).sin().fract().abs();
+
+            let angle = (fi / 16.0) * std::f32::consts::TAU + (h3 - 0.5) * 0.42;
+            let r_init = 0.08 + 0.34 * h1;
+            let r_burst = (0.34 + 0.84 * h2) * (1.0 - (-slow_age * 2.1).exp());
+            let r = r_init + r_burst;
+
+            let grav_scale = 0.88 + 0.24 * h1;
+            let y_init_off = (h2 - 0.45) * 0.36;
+            let chunk_pos = Vec3::new(
+                burst_origin.x + angle.cos() * r,
+                burst_origin.y + y_init_off - 0.5 * 12.5 * grav_scale * slow_age * slow_age,
+                burst_origin.z + angle.sin() * r,
+            );
+
+            let rx0 = h1 * std::f32::consts::TAU;
+            let ry0 = h2 * std::f32::consts::TAU;
+            let rz0 = h3 * std::f32::consts::TAU;
+            let wx = (if i % 2 == 0 { 1.0 } else { -1.0 }) * (2.6 + 3.4 * h1);
+            let wy = (if i % 3 == 0 { -1.0 } else { 1.0 }) * (2.2 + 3.1 * h2);
+            let wz = (if i % 4 < 2 { 1.0 } else { -1.0 }) * (1.9 + 2.9 * h3);
+
+            let chunk_mat = Mat4::from_translation(chunk_pos)
+                * Mat4::from_rotation_x(rx0 + wx * slow_age)
+                * Mat4::from_rotation_y(ry0 + wy * slow_age)
+                * Mat4::from_rotation_z(rz0 + wz * slow_age);
+
+            let base_sz = 0.16 + 0.22 * h3;
+            let chunk_size = Vec3::new(
+                base_sz,
+                base_sz * (0.76 + 0.28 * h2),
+                base_sz * (0.82 + 0.26 * h1),
+            );
+            push_shaded_voxel_box(
+                entity_out,
+                chunk_mat,
+                chunk_size,
+                cam_pos,
+                white_uv,
+                debris_palette[i % debris_palette.len()],
+                1.0,
+            );
+        }
+
+        // Soft dusty cave-in puff cloud at the broken hole during raw_age in 0.0..1.4
+        if raw_age < 1.4 {
+            let dust_p = (raw_age / 1.4).clamp(0.0, 1.0);
+            let dust_in = (raw_age / 0.12).clamp(0.0, 1.0);
+            let dust_fade = (1.0 - dust_p).powf(1.35) * dust_in;
+            let puff_origin = origin + Vec3::new(0.5, -0.25, 0.5);
+
+            for i in 0..12usize {
+                let fi = i as f32;
+                let seed = 89.1 + fi * 2.37;
+                let h1 = (seed * 12.9898).sin().fract().abs();
+                let h2 = (seed * 78.233).sin().fract().abs();
+                let ang = (fi / 12.0) * std::f32::consts::TAU + h1 * 0.5;
+                let spread = (0.30 + 1.25 * dust_p) * (0.65 + 0.45 * h2);
+                let drift_y = (h1 - 0.62) * (0.35 + 1.10 * dust_p);
+                let puff_pos = puff_origin + Vec3::new(ang.cos() * spread, drift_y, ang.sin() * spread);
+                let half_sz = (0.24 + 0.40 * dust_p) * (0.82 + 0.32 * h1);
+                push_additive_billboard(
+                    additive_out,
+                    puff_pos,
+                    half_sz,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(0.76, 0.72, 0.64, (0.34 * dust_fade).clamp(0.0, 0.45)),
+                );
+            }
+        }
+    }
+
+    // ────────────────────────────────────────────────────────────────────────────────────────────
+    // Element C — Volumetric Spotlight God-Ray Beam from the Broken Ceiling Hole
+    // ────────────────────────────────────────────────────────────────────────────────────────────
+    if timeline_t >= break_time {
+        let beam_fade = ((timeline_t - break_time) / 0.35).clamp(0.0, 1.0);
+        if beam_fade > 1e-3 {
+            // 1. Sunlit Sky Opening Portal right inside the broken ceiling hole
+            let hole_pos = origin + Vec3::new(0.5, -0.15, 0.5);
+            let portal_half = 0.72f32; // 1.44 x 1.44
+            let portal_col = pack_rgba8(1.0, 0.96, 0.84, (0.58 * beam_fade).clamp(0.0, 0.75));
+            push_additive_quad_grad(
+                additive_out,
+                hole_pos + Vec3::new(-portal_half, 0.0, -portal_half),
+                portal_col,
+                hole_pos + Vec3::new(portal_half, 0.0, -portal_half),
+                portal_col,
+                hole_pos + Vec3::new(portal_half, 0.0, portal_half),
+                portal_col,
+                hole_pos + Vec3::new(-portal_half, 0.0, portal_half),
+                portal_col,
+                cam_pos,
+                white_uv,
+            );
+            // Warm inner sky core
+            let core_half = 0.48f32;
+            let core_col = pack_rgba8(1.0, 0.99, 0.92, (0.82 * beam_fade).clamp(0.0, 0.90));
+            let core_pos = hole_pos + Vec3::Y * 0.03;
+            push_additive_quad_grad(
+                additive_out,
+                core_pos + Vec3::new(-core_half, 0.0, -core_half),
+                core_col,
+                core_pos + Vec3::new(core_half, 0.0, -core_half),
+                core_col,
+                core_pos + Vec3::new(core_half, 0.0, core_half),
+                core_col,
+                core_pos + Vec3::new(-core_half, 0.0, core_half),
+                core_col,
+                cam_pos,
+                white_uv,
+            );
+            // Soft sunlit bloom halo beneath the opening
+            push_additive_billboard(
+                additive_out,
+                hole_pos - Vec3::Y * 0.25,
+                1.20,
+                cam_pos,
+                cam_right,
+                cam_up,
+                white_uv,
+                pack_rgba8(1.0, 0.93, 0.74, (0.20 * beam_fade).clamp(0.0, 0.30)),
+            );
+
+            // 2. Translucent Dual-Layer Volumetric Spotlight Cone beaming straight down 34 blocks
+            //    Keep alpha >= 0.16 so Iris/Complementary shader packs never alpha-discard the
+            //    cone, while controlling volumetric luminance cleanly via warm golden RGB!
+            let apex = origin + Vec3::new(0.5, 0.8, 0.5);
+            push_volumetric_spot_cone(
+                additive_out,
+                apex,
+                Vec3::NEG_Y,
+                34.0,
+                14.0,
+                [0.24, 0.21, 0.13],
+                0.38 * beam_fade,
+                white_uv,
+                cam_pos,
+            );
+            push_volumetric_spot_cone(
+                additive_out,
+                apex,
+                Vec3::NEG_Y,
+                33.0,
+                6.8,
+                [0.40, 0.35, 0.22],
+                0.42 * beam_fade,
+                white_uv,
+                cam_pos,
+            );
+
+            // 3. Two Crossed Vertical God-Ray Ribbon Sheets (0° and 90°)
+            //    Alpha stays >= 0.14 across the visible shaft while RGB fades smoothly downward.
+            let stops: [(f32, f32, f32, [f32; 3]); 4] = [
+                (0.10, 0.68, 0.28, [0.46, 0.41, 0.28]),
+                (9.50, 1.70, 0.22, [0.34, 0.30, 0.19]),
+                (21.50, 2.75, 0.18, [0.22, 0.19, 0.12]),
+                (35.00, 3.80, 0.14, [0.06, 0.05, 0.03]),
+            ];
+            let shaft_xz = Vec3::new(origin.x + 0.5, 0.0, origin.z + 0.5);
+            for plane_idx in 0..2usize {
+                let ang = (plane_idx as f32) * std::f32::consts::FRAC_PI_2 + 0.38;
+                let dir_xz = Vec3::new(ang.cos(), 0.0, ang.sin());
+                for seg in 0..3usize {
+                    let (d0, hw0, a0, rgb0) = stops[seg];
+                    let (d1, hw1, a1, rgb1) = stops[seg + 1];
+                    let y0 = origin.y - d0;
+                    let y1 = origin.y - d1;
+                    let c_top = Vec3::new(shaft_xz.x, y0, shaft_xz.z);
+                    let c_bot = Vec3::new(shaft_xz.x, y1, shaft_xz.z);
+                    let col_top = pack_rgba8(rgb0[0], rgb0[1], rgb0[2], (a0 * beam_fade).clamp(0.0, 0.40));
+                    let col_bot = pack_rgba8(rgb1[0], rgb1[1], rgb1[2], (a1 * beam_fade).clamp(0.0, 0.40));
+                    push_additive_quad_grad(
+                        additive_out,
+                        c_bot - dir_xz * hw1,
+                        col_bot,
+                        c_bot + dir_xz * hw1,
+                        col_bot,
+                        c_top + dir_xz * hw0,
+                        col_top,
+                        c_top - dir_xz * hw0,
+                        col_top,
+                        cam_pos,
+                        white_uv,
+                    );
+                }
+            }
+
+            // 4. 28 Sunlit Floating Dust Motes drifting slowly inside the spotlight cone
+            let tan_outer = 14.0_f32.to_radians().tan();
+            let y_min = origin.y - 30.0;
+            let y_max = origin.y - 1.5;
+            for i in 0..28usize {
+                let fi = i as f32;
+                let seed = 131.4 + fi * 1.618_034;
+                let h1 = (seed * 12.9898).sin().fract().abs();
+                let h2 = (seed * 78.233).sin().fract().abs();
+                let h3 = (seed * 37.719).sin().fract().abs();
+
+                let y_base = y_max - ((fi + h1) / 28.0) * (y_max - y_min);
+                let bob = (timeline_t * (0.42 + 0.34 * h2) + seed).sin() * 0.34;
+                let mote_y = (y_base + bob).clamp(y_min, y_max);
+
+                let depth = (apex.y - mote_y).max(0.5);
+                let cone_r_at_y = 0.14 + depth * tan_outer;
+                let max_r = (cone_r_at_y * 0.82).min(3.6);
+                let rad = (0.14 + 0.86 * h2.sqrt()) * max_r;
+                let ang = h3 * std::f32::consts::TAU
+                    + timeline_t * (0.18 + 0.16 * h1) * if i % 2 == 0 { 1.0 } else { -1.0 };
+
+                let mote_pos = Vec3::new(
+                    apex.x + ang.cos() * rad,
+                    mote_y,
+                    apex.z + ang.sin() * rad,
+                );
+                let twinkle = 0.45 + 0.55 * (timeline_t * (2.1 + 2.3 * h3) + seed * 3.1).sin().abs();
+                let half_sz = (0.045 + 0.055 * h1) * (0.85 + 0.25 * twinkle);
+                let alpha = ((0.40 + 0.45 * twinkle) * beam_fade).clamp(0.0, 0.90);
+                push_additive_billboard(
+                    additive_out,
+                    mote_pos,
+                    half_sz,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(1.0, 0.93, 0.72, alpha),
+                );
+                // Crisp sunlit 3D dust mote micro-cube inside `entity_out` so sparkling motes
+                // are also visible under Iris/Complementary shader packs!
+                let cube_sz = 0.042 + 0.036 * h1;
+                push_shaded_voxel_box(
+                    entity_out,
+                    Mat4::from_translation(mote_pos)
+                        * Mat4::from_rotation_y(timeline_t * 0.8 + seed),
+                    Vec3::splat(cube_sz),
+                    cam_pos,
+                    white_uv,
+                    [1.0, 0.94, 0.72],
+                    1.0,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_actor_parts() -> Vec<EvaluatedMeshPart> {
+        vec![
+            EvaluatedMeshPart {
+                bone: BoneId::Body,
+                skin_part: SkinPart::Torso,
+                world_matrix: Mat4::from_translation(Vec3::new(0.5, 65.1, 0.2)),
+                size: Vec3::new(0.5, 0.75, 0.25),
+                fallback_color: [0.16, 0.62, 0.68],
+                is_overlay: false,
+            },
+            EvaluatedMeshPart {
+                bone: BoneId::Head,
+                skin_part: SkinPart::Head,
+                world_matrix: Mat4::from_translation(Vec3::new(0.5, 65.7, 0.2)),
+                size: Vec3::splat(0.5),
+                fallback_color: [0.82, 0.63, 0.48],
+                is_overlay: false,
+            },
+            EvaluatedMeshPart {
+                bone: BoneId::Head,
+                skin_part: SkinPart::HeadOverlay,
+                world_matrix: Mat4::from_translation(Vec3::new(0.5, 65.7, 0.2)),
+                size: Vec3::splat(0.5625),
+                fallback_color: [0.26, 0.16, 0.10],
+                is_overlay: true,
+            },
+        ]
+    }
+
+    #[test]
+    fn textured_timeline_actor_maps_skin_uvs_and_falls_back_when_none() {
+        let parts = sample_actor_parts();
+        let skin_rect = [0.25, 0.50, 0.50, 0.75];
+        let white_uv = [0.0, 0.0, 0.01, 0.01];
+        let fx = ActorVisualFx {
+            tint_rgb: [0.9, 0.95, 1.0],
+            opacity: 0.9,
+            scale: 1.2,
+            glitch_jitter: 0.2,
+            emissive_boost: 0.8,
+        };
+
+        let mut out_tex = Vec::new();
+        let mut add_tex = Vec::new();
+        push_textured_timeline_actor(
+            &mut out_tex,
+            &mut add_tex,
+            &parts,
+            Some(skin_rect),
+            white_uv,
+            Some(BoneId::Head),
+            Vec3::new(0.5, 65.5, -2.5),
+            Some(&fx),
+            1.25,
+        );
+        // 3 boxes * 24 vertices each (includes HeadOverlay when textured)
+        assert_eq!(out_tex.len(), 3 * 24);
+        // Emissive shell on 2 non-overlay parts + selected-bone glow on 1 non-overlay Head part
+        assert_eq!(add_tex.len(), 3 * 24);
+        // All textured UVs lie strictly inside skin_rect
+        for v in &out_tex {
+            assert!(v.uv[0] >= skin_rect[0] - 1e-5 && v.uv[0] <= skin_rect[2] + 1e-5);
+            assert!(v.uv[1] >= skin_rect[1] - 1e-5 && v.uv[1] <= skin_rect[3] + 1e-5);
+        }
+
+        // None delegates identically to push_stylized_timeline_actor
+        let mut out_fallback = Vec::new();
+        let mut add_fallback = Vec::new();
+        let mut out_stylized = Vec::new();
+        let mut add_stylized = Vec::new();
+        push_textured_timeline_actor(
+            &mut out_fallback,
+            &mut add_fallback,
+            &parts,
+            None,
+            white_uv,
+            Some(BoneId::Head),
+            Vec3::new(0.5, 65.5, -2.5),
+            Some(&fx),
+            1.25,
+        );
+        push_stylized_timeline_actor(
+            &mut out_stylized,
+            &mut add_stylized,
+            &parts,
+            white_uv,
+            Some(BoneId::Head),
+            Vec3::new(0.5, 65.5, -2.5),
+            Some(&fx),
+            1.25,
+        );
+        assert_eq!(out_fallback.len(), out_stylized.len());
+        assert_eq!(add_fallback.len(), add_stylized.len());
+    }
+
+    #[test]
+    fn cave_fall_set_and_vfx_emits_sign_cracks_debris_and_spotlight_across_phases() {
+        let origin = Vec3::new(0.0, 64.0, 0.0);
+        let white_uv = [0.0, 0.0, 0.01, 0.01];
+        let cam_pos = Vec3::new(0.5, 65.5, -2.0);
+        let cam_right = Vec3::X;
+        let cam_up = Vec3::Y;
+        let break_time = 6.2;
+
+        // Phase 1: Idle signpost only (t = 2.0)
+        let (mut e1, mut a1, mut l1) = (Vec::new(), Vec::new(), Vec::new());
+        push_cave_fall_set_and_vfx(
+            &mut e1,
+            &mut a1,
+            &mut l1,
+            origin,
+            2.0,
+            break_time,
+            white_uv,
+            cam_pos,
+            cam_right,
+            cam_up,
+        );
+        assert!(!e1.is_empty(), "signpost must emit 3D entity geometry");
+        assert!(a1.is_empty(), "no spotlight or sparks before cracks");
+        assert!(l1.is_empty(), "no stress crack lines before t=5.3");
+
+        // Phase 2: Pre-shatter stress cracks + jittering sparks (t = 5.8)
+        let (mut e2, mut a2, mut l2) = (Vec::new(), Vec::new(), Vec::new());
+        push_cave_fall_set_and_vfx(
+            &mut e2,
+            &mut a2,
+            &mut l2,
+            origin,
+            5.8,
+            break_time,
+            white_uv,
+            cam_pos,
+            cam_right,
+            cam_up,
+        );
+        assert!(e2.len() > e1.len(), "cracks & chips add entity geometry");
+        assert!(!a2.is_empty(), "dust sparks emit additive quads");
+        assert!(!l2.is_empty(), "fracture cracks emit debug lines");
+
+        // Phase 3: Post-shatter slow-mo debris + volumetric spotlight beam + 28 dust motes (t = 7.2)
+        let (mut e3, mut a3, mut l3) = (Vec::new(), Vec::new(), Vec::new());
+        push_cave_fall_set_and_vfx(
+            &mut e3,
+            &mut a3,
+            &mut l3,
+            origin,
+            7.2,
+            break_time,
+            white_uv,
+            Vec3::new(3.0, 56.0, 3.0),
+            cam_right,
+            cam_up,
+        );
+        // Signpost + 16 tumbling debris chunks + 28 crisp 3D dust mote micro-cubes ((16 + 28) * 24)
+        assert_eq!(e3.len(), e1.len() + (16 + 28) * 24);
+        // Additive quads: 12 dust puffs + 3 portal/halo + 2*12 cone segments + 2*3 crossed sheets + 28 dust motes = 73 quads * 4 = 292 verts
+        assert_eq!(a3.len(), (12 + 3 + 24 + 6 + 28) * 4);
+        assert!(l3.is_empty());
+    }
+
+    #[test]
+    fn smooth_bent_limb_is_watertight_with_continuous_uvs() {
+        use studio_timeline::{BoneId, Interpolation, RigTrack};
+
+        let mut rig = RigTrack {
+            name: "Steve".to_string(),
+            skin_name: "steve".to_string(),
+            bendable_limbs: true,
+            ..Default::default()
+        };
+        rig.set_limb_bend(BoneId::RightArm, 0.0, -90.0, Interpolation::Linear);
+        rig.set_limb_bend(BoneId::LeftLeg, 0.0, 60.0, Interpolation::Linear);
+        rig.set_limb_bend(BoneId::LeftArm, 0.0, 0.0, Interpolation::Linear);
+
+        let (parts, _) = rig.evaluate_full(0.0);
+        let skin_rect = [0.0f32, 0.0, 1.0, 1.0];
+        let white_uv = [0.0f32, 0.0, 0.01, 0.01];
+        let mut out = Vec::new();
+        let mut add = Vec::new();
+
+        push_textured_timeline_actor(
+            &mut out,
+            &mut add,
+            &parts,
+            Some(skin_rect),
+            white_uv,
+            None,
+            Vec3::ZERO,
+            None,
+            0.0,
+        );
+
+        assert!(!out.is_empty());
+        assert_eq!(out.len() % 4, 0, "all emitted vertices must form complete quads");
+        for v in &out {
+            assert!(v.pos.iter().all(|x| x.is_finite()));
+            assert!(v.uv[0] >= -1e-5 && v.uv[0] <= 1.0 + 1e-5);
+            assert!(v.uv[1] >= -1e-5 && v.uv[1] <= 1.0 + 1e-5);
+        }
+
+        // Direct isolated 90-degree bent arm test: verify adjacent ring bands share exact edge vertices (0.0 gap!)
+        let seg_len = 0.375f32;
+        let seg_size = Vec3::new(0.25, seg_len, 0.25);
+        let upper_mat = Mat4::from_translation(Vec3::new(0.0, -seg_len * 0.5, 0.0));
+        let lower_mat = Mat4::from_translation(Vec3::new(0.0, -seg_len, 0.0))
+            * Mat4::from_rotation_x((-90.0f32).to_radians())
+            * Mat4::from_translation(Vec3::new(0.0, -seg_len * 0.5, 0.0));
+        let face_uvs = map_mc_skin_face_uvs(SkinPart::RightArmFull, skin_rect);
+
+        let mut limb_verts = Vec::new();
+        push_smooth_bent_limb_uv(
+            &mut limb_verts,
+            upper_mat,
+            seg_size,
+            lower_mat,
+            seg_size,
+            Vec3::ZERO,
+            face_uvs,
+            0xFFFF_FFFF,
+            FULL_BRIGHT_LIGHT,
+        );
+        // 9 rings -> 8 bands * 4 side faces + 2 caps = 34 quads = 136 vertices
+        assert_eq!(limb_verts.len(), 34 * 4);
+
+        // Verify front face (face 0) band k bottom-left == band k+1 top-left (bit-exact watertight join!)
+        for band in 0..7usize {
+            let quad_a = &limb_verts[(band * 4) * 4..(band * 4 + 1) * 4];
+            let quad_b = &limb_verts[((band + 1) * 4) * 4..((band + 1) * 4 + 1) * 4];
+            let a_bl = Vec3::from_array(quad_a[0].pos);
+            let a_br = Vec3::from_array(quad_a[1].pos);
+            let b_tl = Vec3::from_array(quad_b[3].pos);
+            let b_tr = Vec3::from_array(quad_b[2].pos);
+            assert!(
+                (a_bl - b_tl).length() < 1e-5 && (a_br - b_tr).length() < 1e-5,
+                "band {band} and {} must share exact edge corners with zero gap",
+                band + 1
+            );
+            // Continuous UV along V with zero seam jump
+            assert!((quad_a[0].uv[1] - quad_b[3].uv[1]).abs() < 1e-6);
+        }
     }
 }

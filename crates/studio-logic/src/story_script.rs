@@ -907,9 +907,16 @@ fn parse_directive(rest: &str, line_no: usize) -> Result<NodeKind, String> {
                     .map_err(|_| format!("Line {line_no}: invalid sound volume '{v}'"))?,
                 None => 1.0,
             };
+            let pitch = match parts.get(2) {
+                Some(p) => p
+                    .parse::<f32>()
+                    .map_err(|_| format!("Line {line_no}: invalid sound pitch '{p}'"))?,
+                None => 1.0,
+            };
             Ok(NodeKind::PlaySound {
                 sound,
                 volume: volume.clamp(0.0, 2.0),
+                pitch: pitch.clamp(0.25, 2.5),
             })
         }
         "cutscene" => {

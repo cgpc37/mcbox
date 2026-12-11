@@ -136,7 +136,7 @@ impl NewWorldProjectDraft {
     }
 }
 
-/// Identifies whether a saved Horizon world folder corresponds to one of the 7 built-in
+/// Identifies whether a saved Horizon world folder corresponds to one of the 8 built-in
 /// Studio Showcase experiences so it can be cleanly tagged instead of duplicated.
 fn matching_showcase_preset(project: &WorldProject) -> Option<ShowcasePreset> {
     let folder = project.folder_name.trim().to_ascii_lowercase();
@@ -419,7 +419,7 @@ pub fn world_projects_panel(
         ui,
         "world_projects_quick_showcase",
         "Quick Showcase Launch",
-        Some(("7", PillTone::Info)),
+        Some(("8", PillTone::Info)),
         false,
         |ui| {
             egui::Frame::new()
@@ -431,11 +431,12 @@ pub fn world_projects_panel(
                     ui.set_width(ui.available_width());
                     for preset in ShowcasePreset::ALL {
                         let tone = match preset {
-                            ShowcasePreset::AnimationSandbox | ShowcasePreset::SideScroller2D => {
-                                PillTone::Warn
-                            }
+                            ShowcasePreset::AnimationSandbox
+                            | ShowcasePreset::SideScroller2D
+                            | ShowcasePreset::MinecraftDungeons => PillTone::Warn,
                             ShowcasePreset::NarrativeAdventure
-                            | ShowcasePreset::RiverfrontFishing => PillTone::Info,
+                            | ShowcasePreset::RiverfrontFishing
+                            | ShowcasePreset::CaveFallShort => PillTone::Info,
                             ShowcasePreset::MinecraftSurfer | ShowcasePreset::EmeraldValeRpg => {
                                 PillTone::Success
                             }
@@ -701,13 +702,23 @@ mod tests {
         });
         out_empty.textures_delta.clear();
 
-        // Populated with showcase + duplicate folder renders cleanly
+        // Populated with showcase + duplicate folder (including Minecraft Dungeons) renders cleanly
+        assert_eq!(ShowcasePreset::ALL.len(), 9);
         let mut rpg = WorldProject::new("Emerald Vale RPG", WorldTemplate::default());
         rpg.folder_name = "emerald_vale_rpg".to_owned();
         rpg.id = "emerald_vale_rpg".to_owned();
         let mut rpg_dup = rpg.clone();
         rpg_dup.id = "emerald_vale_rpg_copy".to_owned();
-        mgr.sync_from_disk_list(vec![rpg, rpg_dup]);
+        let mut dungeons = WorldProject::new("Minecraft Dungeons — Creeper Woods", WorldTemplate::default());
+        dungeons.folder_name = "minecraft_dungeons".to_owned();
+        dungeons.id = "minecraft_dungeons".to_owned();
+        assert_eq!(
+            matching_showcase_preset(&dungeons),
+            Some(ShowcasePreset::MinecraftDungeons)
+        );
+        let mut dungeons_dup = dungeons.clone();
+        dungeons_dup.id = "minecraft_dungeons_dup".to_owned();
+        mgr.sync_from_disk_list(vec![rpg, rpg_dup, dungeons, dungeons_dup]);
 
         let mut out_pop = ctx.run_ui(egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {

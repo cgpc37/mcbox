@@ -683,6 +683,14 @@ fn draw_play_menu(state: &mut StudioState, ui: &mut egui::Ui) {
     });
 }
 
+fn showcase_menu_label(kind: StudioShowcaseKind) -> &'static str {
+    match kind {
+        StudioShowcaseKind::MinecraftDungeons => "Minecraft Dungeons (Isometric ARPG)",
+        StudioShowcaseKind::CaveFallShort => "The Sign in the Dark (Animation)",
+        _ => kind.short_label(),
+    }
+}
+
 fn draw_window_menu(state: &mut StudioState, ui: &mut egui::Ui) {
     ui.menu_button("Window", |ui| {
         ui.set_min_width(230.0);
@@ -700,6 +708,28 @@ fn draw_window_menu(state: &mut StudioState, ui: &mut egui::Ui) {
                 }
             }
         });
+
+        if menu_action(ui, "Open AI Chat", Some("Ctrl+0")) {
+            state.forced_workspace = None;
+            state.set_workspace(Workspace::AiChat);
+            ensure_tab_open_and_focused(state, StudioTab::AiChat);
+            state.status_message = "Opened AI Chat & ACP Workspace".to_string();
+            ui.close();
+        }
+
+        if menu_action(ui, "Open UI Designer", Some("Ctrl+4")) {
+            state.forced_workspace = None;
+            state.set_workspace(Workspace::Ui);
+            ensure_tab_open_and_focused(state, StudioTab::UiCanvas);
+            state.status_message = "Opened Visual UI & Menu Designer".to_string();
+            ui.close();
+        }
+
+        if menu_action(ui, "Open Audio & MC Sound Browser", None) {
+            state.open_audio_browser_for(super::AudioBrowserTab::MinecraftSounds, None);
+            state.status_message = "Opened Audio & Legal Minecraft Sound Browser".to_string();
+            ui.close();
+        }
 
         if menu_action(ui, "Reset Current Workspace Layout", None) {
             state.reset_workspace_layout();
@@ -722,7 +752,7 @@ fn draw_window_menu(state: &mut StudioState, ui: &mut egui::Ui) {
         ui.separator();
 
         ui.menu_button("Showcases & Templates", |ui| {
-            ui.set_min_width(290.0);
+            ui.set_min_width(330.0);
             ui.label(
                 RichText::new("Flagship Showcases")
                     .size(11.0)
@@ -759,7 +789,7 @@ fn draw_window_menu(state: &mut StudioState, ui: &mut egui::Ui) {
                     }
 
                     if ui
-                        .button(kind.short_label())
+                        .button(showcase_menu_label(kind))
                         .on_hover_text(kind.label())
                         .clicked()
                     {
@@ -838,6 +868,15 @@ fn draw_help_menu(state: &mut StudioState, ui: &mut egui::Ui) {
     });
 }
 
+const EDITOR_WORKSPACES: [Workspace; 6] = [
+    Workspace::Build,
+    Workspace::Animate,
+    Workspace::Logic,
+    Workspace::Ui,
+    Workspace::Game,
+    Workspace::Playtest,
+];
+
 /// Row 2: Slim 3-Zone Header (`32px`, `BG_PANEL`, `1px BORDER_SUBTLE` bottom border).
 /// Allocates 3 strictly disjoint horizontal zone rects so widgets can NEVER collide.
 fn draw_slim_header_row(state: &mut StudioState, ui: &mut egui::Ui) {
@@ -854,9 +893,15 @@ fn draw_slim_header_row(state: &mut StudioState, ui: &mut egui::Ui) {
             let avail_w = full_rect.width().max(320.0);
             let row_h = full_rect.height().max(24.0);
 
-            // Compute exact centered width for the segmented workspace switcher and disjoint side zones
+            // Compute exact centered width for AI Chat pill + segmented 6-workspace switcher
             let ws_font = FontId::proportional(11.5);
-            let ws_inner_w: f32 = Workspace::ALL
+            let ai_chat_text_w = ui
+                .painter()
+                .layout_no_wrap("AI Chat".to_owned(), ws_font.clone(), Color32::WHITE)
+                .size()
+                .x;
+            let ai_chat_pill_w = ai_chat_text_w + 26.0;
+            let ws_inner_w: f32 = EDITOR_WORKSPACES
                 .iter()
                 .map(|ws| {
                     ui.painter()
@@ -866,9 +911,9 @@ fn draw_slim_header_row(state: &mut StudioState, ui: &mut egui::Ui) {
                         + 18.0
                 })
                 .sum::<f32>()
-                + (Workspace::ALL.len().saturating_sub(1) as f32 * 2.0)
+                + (EDITOR_WORKSPACES.len().saturating_sub(1) as f32 * 2.0)
                 + 8.0;
-            let center_w = ws_inner_w.min((avail_w * 0.36).max(240.0));
+            let center_w = (ai_chat_pill_w + 6.0 + ws_inner_w).min((avail_w * 0.44).max(280.0));
             let gap = 8.0f32;
             let side_w = ((avail_w - center_w - gap * 2.0) * 0.5).max(120.0);
 
@@ -896,7 +941,7 @@ fn draw_slim_header_row(state: &mut StudioState, ui: &mut egui::Ui) {
             );
             draw_header_left_zone(state, &mut left_ui, side_w);
 
-            // --- Center Zone: Segmented Workspace Switcher (Build | Animate | Logic | Game | Playtest) ---
+            // --- Center Zone: Segmented Workspace Switcher (Build | Animate | Logic | UI | Game | Playtest) ---
             let mut center_ui = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(center_rect)
@@ -1090,6 +1135,21 @@ fn draw_world_pill(state: &mut StudioState, ui: &mut egui::Ui, name: &str, max_w
 fn draw_header_workspace_switcher(state: &mut StudioState, ui: &mut egui::Ui) {
     let mut switch_to: Option<Workspace> = None;
 
+    ui.spacing_mut().item_spacing.x = 6.0;
+
+    // 1. Sleek Unity Spark-style AI Chat pill button (distinct subtle steel-blue highlight + live emerald bridge dot)
+    if draw_ai_chat_workspace_pill(
+        ui,
+        state.workspace == Workspace::AiChat,
+        state.acp_chat.bridge_listening,
+        state.acp_chat.bridge_port,
+    )
+    .clicked()
+    {
+        switch_to = Some(Workspace::AiChat);
+    }
+
+    // 2. Clean 6-workspace segmented switcher (Build | Animate | Logic | UI | Game | Playtest)
     Frame::new()
         .fill(theme::BG_VOID)
         .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
@@ -1099,7 +1159,7 @@ fn draw_header_workspace_switcher(state: &mut StudioState, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 ui.spacing_mut().button_padding = Vec2::new(8.0, 2.0);
-                for ws in Workspace::ALL {
+                for ws in EDITOR_WORKSPACES {
                     let active = state.workspace == ws;
                     let btn = egui::Button::new(
                         RichText::new(ws.label())
@@ -1142,6 +1202,87 @@ fn draw_header_workspace_switcher(state: &mut StudioState, ui: &mut egui::Ui) {
         state.forced_workspace = None;
         state.set_workspace(ws);
     }
+}
+
+fn draw_ai_chat_workspace_pill(
+    ui: &mut egui::Ui,
+    active: bool,
+    bridge_listening: bool,
+    bridge_port: u16,
+) -> egui::Response {
+    let font = FontId::proportional(11.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap("AI Chat".to_owned(), font, Color32::PLACEHOLDER);
+    let dot_space = 11.0;
+    let pad_x = 8.0;
+    let desired = Vec2::new(pad_x * 2.0 + dot_space + galley.size().x, 22.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        let (fill, border, fg) = if active {
+            (
+                Color32::from_rgb(44, 68, 108),
+                Color32::from_rgb(112, 156, 220),
+                Color32::WHITE,
+            )
+        } else if hovered {
+            (
+                Color32::from_rgb(38, 46, 62),
+                Color32::from_rgb(84, 112, 158),
+                Color32::WHITE,
+            )
+        } else {
+            (
+                Color32::from_rgb(28, 32, 42),
+                Color32::from_rgb(56, 68, 90),
+                theme::TEXT_PRIMARY,
+            )
+        };
+
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(11),
+            fill,
+            Stroke::new(1.0, border),
+            StrokeKind::Inside,
+        );
+
+        let dot_center = Pos2::new(rect.left() + pad_x + 3.0, rect.center().y);
+        if bridge_listening {
+            let emerald = Color32::from_rgb(76, 184, 114);
+            painter.circle_filled(
+                dot_center,
+                4.8,
+                Color32::from_rgba_unmultiplied(emerald.r(), emerald.g(), emerald.b(), 64),
+            );
+            painter.circle_filled(dot_center, 2.8, emerald);
+        } else {
+            let idle_dot = if active {
+                Color32::from_rgb(142, 180, 232)
+            } else {
+                theme::TEXT_MUTED
+            };
+            painter.circle_filled(dot_center, 2.5, idle_dot);
+        }
+
+        let text_pos = Pos2::new(
+            rect.left() + pad_x + dot_space,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        painter.galley_with_override_text_color(text_pos, galley, fg);
+    }
+
+    let bridge_tip = if bridge_listening {
+        format!("ACP Bridge LIVE on 127.0.0.1:{bridge_port}")
+    } else {
+        format!("Local Studio Director (Bridge port :{bridge_port})")
+    };
+    resp.on_hover_text(format!(
+        "AI Chat Workspace (Ctrl+0)\nClean 2-pane Unity Spark-style AI Chat + interactive 3D Viewport\n{bridge_tip}"
+    ))
 }
 
 fn draw_header_right_zone(state: &mut StudioState, ui: &mut egui::Ui, total_header_w: f32) {
@@ -1989,5 +2130,19 @@ mod tests {
         // Calling a second time must keep it open (unlike toggle_or_focus_tab)
         ensure_tab_open_and_focused(&mut state, StudioTab::CinematicsFx);
         assert!(state.dock_state.find_tab(&StudioTab::CinematicsFx).is_some());
+    }
+
+    #[test]
+    fn showcases_menu_includes_minecraft_dungeons_isometric_arpg() {
+        assert!(StudioShowcaseKind::ALL.contains(&StudioShowcaseKind::MinecraftDungeons));
+        assert!(StudioShowcaseKind::ALL.contains(&StudioShowcaseKind::CaveFallShort));
+        assert_eq!(
+            showcase_menu_label(StudioShowcaseKind::MinecraftDungeons),
+            "Minecraft Dungeons (Isometric ARPG)"
+        );
+        assert_eq!(
+            showcase_menu_label(StudioShowcaseKind::CaveFallShort),
+            "The Sign in the Dark (Animation)"
+        );
     }
 }

@@ -1108,6 +1108,32 @@ fn draw_tool_rail(
                 }
 
                 // -----------------------------------------------------------------
+                // Quick Block Construction expander when outside Build workspace
+                // -----------------------------------------------------------------
+                if !show_voxel_groups {
+                    draw_rail_hairline(ui, sep_w, sep_h);
+                    let (_, clicked) = paint_icon_btn(
+                        ui,
+                        &mut out,
+                        false,
+                        Some(theme::AMBER),
+                        "Block Sculpt Tools (Place / Break / Extrude / Fill)\nClick to show Minecraft block editing tools right in this workspace",
+                        &|painter, r, col| draw_voxel_tool_icon(painter, r, VoxelEditTool::Place, col),
+                    );
+                    if clicked {
+                        state.voxel.enabled = true;
+                        state.voxel.tool = VoxelEditTool::Place;
+                        state.voxel.box_anchor = None;
+                        state.voxel.extrude_anchor = None;
+                        state.voxel.wall_anchor = None;
+                        state.gizmo.clear_axis_lock();
+                        state.status_message =
+                            "Block Sculpt Tools enabled — click blocks to Place/Break/Extrude, or press V for Select"
+                                .to_string();
+                    }
+                }
+
+                // -----------------------------------------------------------------
                 // Group 4 — Camera: First-Person Fly (F)
                 // -----------------------------------------------------------------
                 if !two_col {

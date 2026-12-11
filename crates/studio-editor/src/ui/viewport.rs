@@ -9,16 +9,17 @@
 //!   World-Space Speech Bubbles, Interaction Prompts, Narrative Dialogue Box) -- ZERO fake Minecraft HUD!
 
 use super::theme;
-use super::viewport_overlays::draw_viewport_overlays;
+use super::viewport_overlays::{OverlayInteraction, draw_viewport_overlays};
 use super::workspace::Workspace;
 use super::{
-    BuiltinPropKind, PRIMARY_VIEWPORT_ID, Selection, StudioCommand, StudioState,
+    BuiltinPropKind, PRIMARY_VIEWPORT_ID, Selection, StudioCommand, StudioState, StudioTab,
     ViewportCameraBinding, ViewportId, ViewportLayoutPreset,
 };
+use crate::acp_chat::AcpUiAction;
 use crate::camera::{EditorCamera, ortho_basis};
 use crate::gizmo::{
-    GizmoDragEvent, GizmoMode, GizmoSpace, draw_and_interact_gizmos_ex, project_world_to_screen,
-    screen_to_world_ray,
+    GizmoDragEvent, GizmoMode, GizmoSpace, draw_and_interact_gizmos_with_helpers,
+    project_world_to_screen, screen_to_world_ray,
 };
 use crate::runtime_bridge;
 use egui::{
@@ -28,13 +29,16 @@ use egui::{
 use glam::{Mat4, Vec3};
 use studio_cinematics::{AspectRatioGuide, ParticleKind, PostFxPreset, PostFxStack};
 use studio_gameplay::{
-    DEFAULT_INTERACTION_COLOR_RGB, DoomEndAction, DoomMenuAction, DoomPhase, FishingMenuAction,
-    FishingPhase, InteractionKind, MenuButtonAction, RpgCommand, SideScrollerPhase,
-    SideScrollerUiAction, StyledDialogueAction, SurferBustedAction, SurferMenuAction, SurferPhase,
-    TextStylePreset, WorldInteraction, draw_custom_hud_overlay, draw_doom_end_overlay,
-    draw_doom_hud_and_weapon_overlay, draw_doom_menu_overlay, draw_fishing_hud_overlay,
-    draw_fishing_menu_overlay, draw_interaction_prompt, draw_inventory_overlay,
-    draw_main_menu_overlay, draw_quest_tracker_hud, draw_shop_overlay,
+    DEFAULT_INTERACTION_COLOR_RGB, DoomEndAction, DoomMenuAction, DoomPhase, DungeonsPhase,
+    DungeonsUiAction, FishingMenuAction, FishingPhase, InteractionKind, MenuButtonAction,
+    RpgCommand, SideScrollerPhase, SideScrollerUiAction, StyledDialogueAction, SurferBustedAction,
+    SurferMenuAction, SurferPhase, TextStylePreset, WorldInteraction, draw_custom_hud_overlay,
+    draw_doom_end_overlay, draw_doom_hud_and_weapon_overlay, draw_doom_menu_overlay,
+    draw_dungeons_camp_shop_overlay, draw_dungeons_controls_overlay, draw_dungeons_end_overlay,
+    draw_dungeons_floating_numbers, draw_dungeons_hero_select_overlay, draw_dungeons_hud_overlay,
+    draw_dungeons_inventory_overlay, draw_dungeons_title_overlay, draw_dungeons_world_labels,
+    draw_fishing_hud_overlay, draw_fishing_menu_overlay, draw_interaction_prompt,
+    draw_inventory_overlay, draw_main_menu_overlay, draw_quest_tracker_hud, draw_shop_overlay,
     draw_sidescroller_end_overlay, draw_sidescroller_hud_overlay, draw_sidescroller_menu_overlay,
     draw_stat_bars_hud, draw_styled_typewriter_box, draw_surfer_busted_overlay,
     draw_surfer_hud_overlay, draw_surfer_menu_overlay, draw_title_card_overlay, draw_toasts,
@@ -173,14 +177,53 @@ fn draw_viewport_slot_body(
     show_gizmos: bool,
 ) {
     let is_active = state.active_viewport_id == vp_id;
+    let in_play = state.is_playing_experience();
+    let owns_story_overlays =
+        vp_id == PRIMARY_VIEWPORT_ID || (is_active && !state.open_viewport_ids().contains(&PRIMARY_VIEWPORT_ID));
     let aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
-    let (view_proj, _) = state
+    let (mut view_proj, _) = state
         .viewport(vp_id)
         .unwrap_or_else(|| state.primary_viewport())
         .view_proj(&state.sequence, &state.telemetry, aspect);
+    let mut dungeons_view_proj: Option<Mat4> = None;
+    if state.dungeons_active && in_play && owns_story_overlays {
+        let cam = state.dungeons_engine.camera_pose(
+            state.engine_overrides.iso_yaw_deg,
+            state.engine_overrides.iso_pitch_deg,
+            state.engine_overrides.iso_distance,
+            state.engine_overrides.iso_fov_deg,
+            state.dungeons_engine.menu_time_s,
+        );
+        let view = Mat4::look_at_rh(cam.position, cam.target, Vec3::Y);
+        let proj = Mat4::perspective_rh(cam.fov_deg.to_radians(), aspect.max(0.01), 0.05, 512.0);
+        view_proj = proj * view;
+        dungeons_view_proj = Some(view_proj);
+    }
+
+    // 3b. Cinematic 3D-projected volumetric spotlight god-ray beam for "The Sign in the Dark"
+    //     Shot 4 (renders smoothly across Vanilla AND Iris/Complementary shader packs, clipped
+    //     strictly inside the active cinema letterbox aperture!).
+    if state.cave_fall_active
+        && state.sequence.current_time >= state.cave_fall_break_time
+        && state.sequence.current_time >= 6.79
+    {
+        draw_cave_fall_volumetric_spotlight(state, ui.painter(), rect, view_proj);
+    }
 
     // 4. Floating Editor overlays (tool rail, hotbar, axis gizmo, status pill)
-    let overlay = draw_viewport_overlays(state, ui, rect, vp_id);
+    let mut overlay = draw_viewport_overlays(state, ui, rect, vp_id);
+
+    // 4b. Unity Spark-inspired AI Chat Workspace floating pills (bottom-left activity + bottom-center transport/snap)
+    if state.workspace == Workspace::AiChat
+        && !in_play
+        && vp_id == PRIMARY_VIEWPORT_ID
+        && !state.standalone_mode
+        && !state.show_main_menu
+    {
+        let spark_overlay = draw_ai_chat_viewport_pills(state, ui.ctx(), rect);
+        overlay.consumed_pointer |= spark_overlay.consumed_pointer;
+        overlay.hovered_overlay |= spark_overlay.hovered_overlay;
+    }
 
     // 5. Update hover focus & world ray for `studio-engine` input routing & raycasting
     if response.hovered() && !overlay.hovered_overlay {
@@ -192,10 +235,7 @@ fn draw_viewport_slot_body(
     }
 
     let dialogue_open = state.has_open_dialogue();
-    let in_play = state.is_playing_experience();
     let menu_open = state.show_main_menu;
-    let owns_story_overlays =
-        vp_id == PRIMARY_VIEWPORT_ID || (is_active && !state.open_viewport_ids().contains(&PRIMARY_VIEWPORT_ID));
 
     // 5b. Minecraft Surfer Infinite Runner Custom Arcade Overlays (Menu, Live HUD, Busted Screen)
     if state.surfer_active && in_play && owns_story_overlays {
@@ -390,6 +430,68 @@ fn draw_viewport_slot_body(
         return;
     }
 
+    // 5d-3. Minecraft Dungeons — Creeper Woods (Isometric ARPG Overlays, Hero Selector & World Labels)
+    if state.dungeons_active && in_play && owns_story_overlays {
+        let prev_phase = state.dungeons_engine.phase;
+        if prev_phase != DungeonsPhase::InventoryOpen {
+            state.dungeons_hero_preview_request = None;
+        }
+        let dungeons_action = match prev_phase {
+            DungeonsPhase::TitleMenu => {
+                draw_dungeons_title_overlay(ui, rect, &state.dungeons_engine)
+            }
+            DungeonsPhase::HeroSelect => {
+                // HeroSelect renders the live articulated 3D Hero directly in the Dark Forest Glade!
+                draw_dungeons_hero_select_overlay(ui, rect, &state.dungeons_engine, None)
+            }
+            DungeonsPhase::Playing => {
+                if rect.width() >= 280.0 && rect.height() >= 180.0 {
+                    if let Some(vp) = dungeons_view_proj {
+                        draw_dungeons_world_labels(ui, rect, &state.dungeons_engine, vp);
+                        draw_dungeons_floating_numbers(
+                            ui.painter(),
+                            rect,
+                            &state.dungeons_engine,
+                            |w| project_world_to_screen(vp, rect, w),
+                        );
+                    }
+                    draw_dungeons_hud_overlay(ui, rect, &state.dungeons_engine)
+                } else {
+                    None
+                }
+            }
+            DungeonsPhase::InventoryOpen => {
+                state.dungeons_hero_preview_request = Some((
+                    format!("actor:{}", state.dungeons_engine.config.hero_skin),
+                    state.dungeons_engine.hero_preview_yaw,
+                    0.14,
+                ));
+                draw_dungeons_inventory_overlay(
+                    ui,
+                    rect,
+                    &state.dungeons_engine,
+                    state.dungeons_hero_preview_texture,
+                )
+            }
+            DungeonsPhase::CampShop { vendor } => {
+                draw_dungeons_camp_shop_overlay(ui, rect, &state.dungeons_engine, vendor)
+            }
+            DungeonsPhase::ControlsModal => {
+                draw_dungeons_controls_overlay(ui, rect, &state.dungeons_engine)
+            }
+            DungeonsPhase::Victory | DungeonsPhase::Defeat => {
+                draw_dungeons_end_overlay(ui, rect, &state.dungeons_engine)
+            }
+        };
+        if let Some(action) = dungeons_action {
+            handle_dungeons_ui_action(state, action, prev_phase);
+        }
+        if state.standalone_mode && state.standalone_pause_open {
+            draw_standalone_pause_overlay(state, ui, rect);
+        }
+        return;
+    }
+
     // 5e. Aspect Ratio Safe-Frame Guides in Editor Mode (16:9, 9:16 Vertical, 1:1, 4:3, 2.39:1)
     if !in_play && state.cinematics.lens.aspect_guide != AspectRatioGuide::Free {
         draw_aspect_ratio_guide_overlay(ui.painter(), rect, state.cinematics.lens.aspect_guide);
@@ -521,21 +623,22 @@ fn draw_viewport_slot_body(
             false
         };
 
-        // 3D Gizmos & Scene Handles work seamlessly in Select mode (`!is_sculpting`)
-        // AND while sculpting (dragging a GizmoAxis handle or Alt+clicking a 3D object).
-        let gizmo_consumed = if show_gizmos
-            && !overlay.consumed_pointer
+        // 3D Selection Picking & Active Transform Gizmo ALWAYS work in Editor Mode (even when
+        // decorative world helper overlays `show_gizmos` are hidden, e.g. in clean AI Chat or
+        // cinematic showcases!). `show_gizmos` only toggles unselected world helper markers.
+        let gizmo_consumed = if !overlay.consumed_pointer
             && !overlay.hovered_overlay
             && !dialogue_open
             && !popup_blocking
         {
-            draw_and_interact_gizmos_ex(
+            draw_and_interact_gizmos_with_helpers(
                 state,
                 ui,
                 rect,
                 response,
                 vp_id,
                 allow_click_pick && !trigger_label_consumed,
+                show_gizmos,
             )
         } else {
             false
@@ -642,6 +745,7 @@ fn draw_viewport_slot_body(
                 && !state.doom_active
                 && !state.fishing_active
                 && !state.sidescroller_active
+                && !state.dungeons_active
             {
                 draw_start_here_checklist(state, ui, rect, camera_binding);
             }
@@ -659,6 +763,7 @@ fn draw_viewport_slot_body(
             && !state.doom_active
             && !state.fishing_active
             && !state.sidescroller_active
+            && !state.dungeons_active
         {
             let mut deferred_rpg_cmd: Option<RpgCommand> = None;
             if let Some(sess) = &state.rpg_session {
@@ -808,6 +913,243 @@ fn draw_viewport_slot_body(
     }
 }
 
+fn handle_dungeons_ui_action(
+    state: &mut StudioState,
+    action: DungeonsUiAction,
+    prev_phase: DungeonsPhase,
+) {
+    match action {
+        DungeonsUiAction::StartRun => {
+            state.show_main_menu = false;
+            state.dungeons_engine.start_run();
+            state.pending_commands.push(StudioCommand::PlaySound {
+                sound: "trigger_chime".to_string(),
+                volume: 0.85,
+            });
+            state.status_message =
+                "Minecraft Dungeons — Creeper Woods mission started!".to_string();
+        }
+        DungeonsUiAction::OpenInventory => {
+            if matches!(prev_phase, DungeonsPhase::Victory | DungeonsPhase::Defeat) {
+                state.dungeons_engine.return_to_camp();
+            }
+            state
+                .dungeons_engine
+                .apply_ui_action(DungeonsUiAction::OpenInventory);
+            state.pending_commands.push(StudioCommand::PlaySound {
+                sound: "ui_click".to_string(),
+                volume: 0.75,
+            });
+        }
+        DungeonsUiAction::OpenHeroSelect => {
+            state
+                .dungeons_engine
+                .apply_ui_action(DungeonsUiAction::OpenHeroSelect);
+            state.dungeons_hero_preview_texture = None;
+            state.pending_commands.push(StudioCommand::PlaySound {
+                sound: "ui_click".to_string(),
+                volume: 0.75,
+            });
+        }
+        DungeonsUiAction::CloseModal => {
+            state.dungeons_hero_preview_request = None;
+            if prev_phase == DungeonsPhase::HeroSelect {
+                state.dungeons_engine.phase = if state.dungeons_engine.elapsed_s <= 0.01 {
+                    DungeonsPhase::TitleMenu
+                } else {
+                    DungeonsPhase::Playing
+                };
+            } else {
+                state
+                    .dungeons_engine
+                    .apply_ui_action(DungeonsUiAction::CloseModal);
+            }
+            state.pending_commands.push(StudioCommand::PlaySound {
+                sound: "ui_click".to_string(),
+                volume: 0.70,
+            });
+        }
+        DungeonsUiAction::EquipItem(idx) => {
+            if state
+                .dungeons_engine
+                .apply_ui_action(DungeonsUiAction::EquipItem(idx))
+            {
+                state.pending_commands.push(StudioCommand::PlaySound {
+                    sound: "dialogue_confirm".to_string(),
+                    volume: 0.85,
+                });
+                state.status_message = format!(
+                    "Equipped gear — Power Level {}",
+                    state.dungeons_engine.power_level()
+                );
+            }
+        }
+        DungeonsUiAction::SalvageItem(idx) => {
+            if state
+                .dungeons_engine
+                .apply_ui_action(DungeonsUiAction::SalvageItem(idx))
+            {
+                state.pending_commands.push(StudioCommand::PlaySound {
+                    sound: "coin_pickup".to_string(),
+                    volume: 0.85,
+                });
+                state.status_message = format!(
+                    "Salvaged gear — {} Emeralds",
+                    state.dungeons_engine.emeralds
+                );
+            }
+        }
+        DungeonsUiAction::EnchantItem(item_idx, ench_idx) => {
+            if state
+                .dungeons_engine
+                .apply_ui_action(DungeonsUiAction::EnchantItem(item_idx, ench_idx))
+            {
+                state.pending_commands.push(StudioCommand::PlaySound {
+                    sound: "trigger_chime".to_string(),
+                    volume: 0.90,
+                });
+                state.status_message = format!(
+                    "Enchantment upgraded! ({} Enchantment Pts remaining)",
+                    state.dungeons_engine.enchantment_points
+                );
+            }
+        }
+        DungeonsUiAction::BuyShopItem(idx) => {
+            if state
+                .dungeons_engine
+                .apply_ui_action(DungeonsUiAction::BuyShopItem(idx))
+            {
+                state.pending_commands.push(StudioCommand::PlaySound {
+                    sound: "coin_pickup".to_string(),
+                    volume: 0.85,
+                });
+                state.status_message = format!(
+                    "Purchased gear from Village Merchant ({} Emeralds left)",
+                    state.dungeons_engine.emeralds
+                );
+            }
+        }
+        DungeonsUiAction::UpgradeEquippedGear(slot) => {
+            if state
+                .dungeons_engine
+                .apply_ui_action(DungeonsUiAction::UpgradeEquippedGear(slot))
+            {
+                state.pending_commands.push(StudioCommand::PlaySound {
+                    sound: "trigger_chime".to_string(),
+                    volume: 0.90,
+                });
+                state.status_message = format!(
+                    "Blacksmith forged {} — Power Level {}",
+                    slot.label(),
+                    state.dungeons_engine.power_level()
+                );
+            }
+        }
+        DungeonsUiAction::ResetRun => {
+            state.show_main_menu = false;
+            state.dungeons_hero_preview_request = None;
+            state
+                .dungeons_engine
+                .apply_ui_action(DungeonsUiAction::ResetRun);
+            state.pending_commands.push(StudioCommand::PlaySound {
+                sound: "trigger_chime".to_string(),
+                volume: 0.85,
+            });
+            state.status_message = "Minecraft Dungeons — Run reset to Hero's Camp".to_string();
+        }
+        DungeonsUiAction::BackToEditor => {
+            state.show_main_menu = false;
+            state.dungeons_hero_preview_request = None;
+            state.pending_commands.push(StudioCommand::PlaySound {
+                sound: "ui_click".to_string(),
+                volume: 0.75,
+            });
+            state.exit_play_mode();
+        }
+        DungeonsUiAction::ToggleControls => {
+            state
+                .dungeons_engine
+                .apply_ui_action(DungeonsUiAction::ToggleControls);
+            state.pending_commands.push(StudioCommand::PlaySound {
+                sound: "ui_click".to_string(),
+                volume: 0.70,
+            });
+        }
+        DungeonsUiAction::ToggleMinimap => {
+            state
+                .dungeons_engine
+                .apply_ui_action(DungeonsUiAction::ToggleMinimap);
+            state.sync_ui_studio_from_dungeons();
+            state.pending_commands.push(StudioCommand::PlaySound {
+                sound: "ui_click".to_string(),
+                volume: 0.65,
+            });
+        }
+        DungeonsUiAction::CycleHero(_) | DungeonsUiAction::SelectHeroSkin(_) => {
+            if state.dungeons_engine.apply_ui_action(action) {
+                state.dungeons_hero_preview_texture = None;
+                let (_, hero_name, hero_title) = state.dungeons_engine.active_hero_info();
+                state.pending_commands.push(StudioCommand::PlaySound {
+                    sound: "ui_click".to_string(),
+                    volume: 0.75,
+                });
+                state.status_message = format!("Hero Selected: {hero_name} — {hero_title}");
+            }
+        }
+        DungeonsUiAction::CycleMinimapCorner => {
+            if state.dungeons_engine.apply_ui_action(action) {
+                state.sync_ui_studio_from_dungeons();
+                state.pending_commands.push(StudioCommand::PlaySound {
+                    sound: "ui_click".to_string(),
+                    volume: 0.65,
+                });
+                state.status_message = format!(
+                    "Dungeons Minimap: {}",
+                    state.dungeons_engine.minimap_corner.label()
+                );
+            }
+        }
+        DungeonsUiAction::OpenUiDesigner => {
+            state.show_main_menu = false;
+            state.standalone_mode = false;
+            state.standalone_pause_open = false;
+            state.dungeons_hero_preview_request = None;
+            state.exit_play_mode();
+            state.forced_workspace = None;
+            state.set_workspace(Workspace::Ui);
+            state.focus_tab(super::StudioTab::UiCanvas);
+            state.pending_commands.push(StudioCommand::PlaySound {
+                sound: "ui_click".to_string(),
+                volume: 0.75,
+            });
+            state.status_message = "Opened Visual UI & Menu Designer".to_string();
+        }
+        DungeonsUiAction::CycleDifficulty(_) => {
+            if state.dungeons_engine.apply_ui_action(action) {
+                state.pending_commands.push(StudioCommand::PlaySound {
+                    sound: "ui_click".to_string(),
+                    volume: 0.75,
+                });
+                state.status_message = format!(
+                    "Difficulty: {}",
+                    state.dungeons_engine.config.difficulty.label()
+                );
+            }
+        }
+        DungeonsUiAction::SelectInventoryCategory(_) | DungeonsUiAction::SelectInventorySlot(_) => {
+            if state.dungeons_engine.apply_ui_action(action) {
+                state.pending_commands.push(StudioCommand::PlaySound {
+                    sound: "ui_click".to_string(),
+                    volume: 0.60,
+                });
+            }
+        }
+        DungeonsUiAction::RotateHeroPreview(_) => {
+            let _ = state.dungeons_engine.apply_ui_action(action);
+        }
+    }
+}
+
 fn draw_standalone_pause_overlay(state: &mut StudioState, ui: &mut egui::Ui, rect: Rect) {
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(8, 10, 14, 178));
@@ -901,6 +1243,8 @@ fn draw_standalone_pause_overlay(state: &mut StudioState, ui: &mut egui::Ui, rec
                         state
                             .pending_commands
                             .push(StudioCommand::RestartSideScrollerRun);
+                    } else if state.dungeons_active {
+                        state.dungeons_engine.reset_run();
                     } else if let Some(kind) = state.active_showcase {
                         state.pending_commands.push(StudioCommand::LaunchShowcase(kind));
                     } else {
@@ -1366,6 +1710,20 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
     let mut clear_axis_lock = false;
     let mut toggle_mirror_x = false;
     let mut toggle_mirror_z = false;
+    let mut requested_open_tab: Option<StudioTab> = None;
+
+    let open_tabs_snapshot = [
+        (StudioTab::AiChat, state.dock_state.find_tab(&StudioTab::AiChat).is_some()),
+        (StudioTab::Outliner, state.dock_state.find_tab(&StudioTab::Outliner).is_some()),
+        (StudioTab::Inspector, state.dock_state.find_tab(&StudioTab::Inspector).is_some()),
+        (StudioTab::Timeline, state.dock_state.find_tab(&StudioTab::Timeline).is_some()),
+        (StudioTab::GraphEditor, state.dock_state.find_tab(&StudioTab::GraphEditor).is_some()),
+        (StudioTab::AudioBrowser, state.dock_state.find_tab(&StudioTab::AudioBrowser).is_some()),
+        (StudioTab::NodeGraph, state.dock_state.find_tab(&StudioTab::NodeGraph).is_some()),
+        (StudioTab::UiCanvas, state.dock_state.find_tab(&StudioTab::UiCanvas).is_some()),
+        (StudioTab::EntityLibrary, state.dock_state.find_tab(&StudioTab::EntityLibrary).is_some()),
+        (StudioTab::Schematics, state.dock_state.find_tab(&StudioTab::Schematics).is_some()),
+    ];
 
     let current_layout = state.viewport_layout;
     let current_gizmo_mode = state.gizmo_mode;
@@ -1610,14 +1968,99 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
                         | ViewportCameraBinding::DirectorTimeline
                 );
                 let show_transform_strip =
-                    !in_play && is_persp_or_dir && header_w >= 540.0 && rem_w >= 296.0;
+                    !in_play && is_persp_or_dir && header_w >= 580.0 && rem_w >= 368.0;
                 let show_aspect_badge = !in_play
                     && aspect_guide != AspectRatioGuide::Free
-                    && rem_w >= if show_transform_strip { 340.0 } else { 150.0 };
+                    && rem_w >= if show_transform_strip { 412.0 } else { 210.0 };
 
                 // Right + Center-Right controls (right-to-left places rightmost controls first)
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
+
+                    // Right 0: Unity Spark-inspired `+ Window` quick panel pop-open menu
+                    if !in_play {
+                        let win_label = if header_w >= 380.0 {
+                            "+ Window"
+                        } else {
+                            "+ Win"
+                        };
+                        let win_resp = draw_header_dropdown_chip(
+                            ui,
+                            ("vp_add_window_btn", vp_id),
+                            win_label,
+                            false,
+                            "Pop open any Studio panel in 1 click without leaving your flow",
+                        );
+                        egui::Popup::menu(&win_resp).show(|ui| {
+                            ui.set_min_width(168.0);
+                            let is_open = |t: StudioTab| -> bool {
+                                open_tabs_snapshot
+                                    .iter()
+                                    .find_map(|&(tab, open)| (tab == t).then_some(open))
+                                    .unwrap_or(false)
+                            };
+                            let sections: [(&str, &[(&str, StudioTab)]); 5] = [
+                                ("AI & Chat", &[("AI Chat", StudioTab::AiChat)]),
+                                (
+                                    "Scene",
+                                    &[
+                                        ("Outliner", StudioTab::Outliner),
+                                        ("Inspector", StudioTab::Inspector),
+                                    ],
+                                ),
+                                (
+                                    "Animation",
+                                    &[
+                                        ("Timeline", StudioTab::Timeline),
+                                        ("Graph Editor", StudioTab::GraphEditor),
+                                        ("Audio & MC Sounds", StudioTab::AudioBrowser),
+                                    ],
+                                ),
+                                (
+                                    "Logic & UI",
+                                    &[
+                                        ("Node Graph", StudioTab::NodeGraph),
+                                        ("UI Canvas", StudioTab::UiCanvas),
+                                    ],
+                                ),
+                                (
+                                    "Assets",
+                                    &[
+                                        ("Entity Library", StudioTab::EntityLibrary),
+                                        ("Schematics", StudioTab::Schematics),
+                                    ],
+                                ),
+                            ];
+                            for (sec_idx, (heading, entries)) in sections.into_iter().enumerate() {
+                                if sec_idx > 0 {
+                                    ui.separator();
+                                }
+                                ui.label(
+                                    RichText::new(heading)
+                                        .size(10.0)
+                                        .strong()
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                for &(label, tab) in entries {
+                                    let open = is_open(tab);
+                                    let row_txt = if open {
+                                        RichText::new(format!("{label}  [open]"))
+                                            .size(11.5)
+                                            .color(Color32::from_rgb(142, 180, 232))
+                                    } else {
+                                        RichText::new(label)
+                                            .size(11.5)
+                                            .color(theme::TEXT_PRIMARY)
+                                    };
+                                    if ui.selectable_label(open, row_txt).clicked() {
+                                        requested_open_tab = Some(tab);
+                                        clicked_focus = true;
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        });
+                    }
 
                     // Right 1: Camera Reset / Focus vector icon button
                     let focus_tip = if new_binding.is_ortho() {
@@ -1827,6 +2270,332 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
     if let Some(force_reset) = focus_or_reset_camera {
         focus_or_reset_viewport_camera(state, vp_id, force_reset);
     }
+    if let Some(tab) = requested_open_tab {
+        super::toolbar::ensure_tab_open_and_focused(state, tab);
+    }
+}
+
+/// Renders the Unity Spark-inspired bottom-left floating activity pill and bottom-center
+/// transport/snapshot pill inside the primary 3D viewport while in `Workspace::AiChat`.
+fn draw_ai_chat_viewport_pills(
+    state: &mut StudioState,
+    ctx: &egui::Context,
+    rect: Rect,
+) -> OverlayInteraction {
+    let mut out = OverlayInteraction::default();
+    if rect.width() < 260.0 || rect.height() < 120.0 {
+        return out;
+    }
+
+    let pill_h = 28.0f32;
+    let bottom_y = (rect.bottom() - pill_h - 10.0).max(rect.top() + 8.0);
+    let pointer_pos = ctx.input(|i| i.pointer.hover_pos().or(i.pointer.interact_pos()));
+
+    // 1. Bottom-center compact floating transport & snapshot pill
+    let dur = state.sequence.duration.max(0.1);
+    let time_readout = format!("t = {:.1}s / {:.1}s", state.sequence.current_time, dur);
+    let center_est_w = 236.0f32.min((rect.width() - 24.0).max(180.0));
+    let center_pos = Pos2::new(
+        (rect.center().x - center_est_w * 0.5).clamp(
+            rect.left() + 8.0,
+            (rect.right() - center_est_w - 8.0).max(rect.left() + 8.0),
+        ),
+        bottom_y,
+    );
+
+    let mut toggle_play = false;
+    let mut scrub_delta_px = 0.0f32;
+    let mut snap_clicked = false;
+    let is_playing = state.sequence.playing;
+
+    let center_area = Area::new(Id::unique("studio_ai_chat_vp_center_pill"))
+        .order(Order::Foreground)
+        .fixed_pos(center_pos)
+        .interactable(true)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(20, 22, 28, 236))
+                .stroke(Stroke::new(1.0, Color32::from_rgb(66, 72, 88)))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(egui::Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.set_height(pill_h - 6.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
+
+                        // Play / Pause vector icon button
+                        let (play_rect, play_resp) =
+                            ui.allocate_exact_size(Vec2::new(22.0, 20.0), Sense::click());
+                        if ui.is_rect_visible(play_rect) {
+                            let hovered = play_resp.hovered();
+                            let fill = if is_playing {
+                                Color32::from_rgb(44, 72, 114)
+                            } else if hovered {
+                                Color32::from_rgb(48, 52, 64)
+                            } else {
+                                Color32::from_rgb(32, 35, 44)
+                            };
+                            let stroke = if is_playing {
+                                Color32::from_rgb(106, 148, 212)
+                            } else if hovered {
+                                theme::BORDER_STRONG
+                            } else {
+                                Color32::from_rgb(56, 60, 74)
+                            };
+                            ui.painter().rect(
+                                play_rect,
+                                CornerRadius::same(10),
+                                fill,
+                                Stroke::new(1.0, stroke),
+                                StrokeKind::Inside,
+                            );
+                            let icon_r = Rect::from_center_size(play_rect.center(), Vec2::splat(9.0));
+                            if is_playing {
+                                paint_pause_bars(ui.painter(), icon_r, Color32::WHITE);
+                            } else {
+                                theme::paint_play(
+                                    ui.painter(),
+                                    icon_r,
+                                    if hovered {
+                                        Color32::WHITE
+                                    } else {
+                                        theme::TEXT_PRIMARY
+                                    },
+                                );
+                            }
+                        }
+                        let play_tip = if is_playing {
+                            "Pause timeline playback (Shift+Space)"
+                        } else {
+                            "Play timeline playback (Shift+Space)"
+                        };
+                        if play_resp.on_hover_text(play_tip).clicked() {
+                            toggle_play = true;
+                        }
+
+                        // Monospace time / duration scrub readout (drag horizontally to scrub!)
+                        let readout_resp = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(&time_readout)
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(theme::TEXT_PRIMARY),
+                                )
+                                .sense(Sense::click_and_drag()),
+                            )
+                            .on_hover_text("Timeline playhead — drag horizontally to scrub");
+                        if readout_resp.hovered() || readout_resp.dragged() {
+                            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                        }
+                        if readout_resp.dragged() {
+                            scrub_delta_px += readout_resp.drag_delta().x;
+                        }
+
+                        // Subtle 1px divider
+                        let (sep_r, _) =
+                            ui.allocate_exact_size(Vec2::new(1.0, 14.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [sep_r.center_top(), sep_r.center_bottom()],
+                            Stroke::new(1.0, Color32::from_rgb(54, 58, 70)),
+                        );
+
+                        // Snap camera icon button
+                        let snap_font = FontId::proportional(11.0);
+                        let snap_galley = ui.painter().layout_no_wrap(
+                            "Snap".to_owned(),
+                            snap_font,
+                            Color32::PLACEHOLDER,
+                        );
+                        let (snap_rect, snap_resp) = ui.allocate_exact_size(
+                            Vec2::new(snap_galley.size().x + 26.0, 20.0),
+                            Sense::click(),
+                        );
+                        if ui.is_rect_visible(snap_rect) {
+                            let hovered = snap_resp.hovered();
+                            let fill = if hovered {
+                                Color32::from_rgb(48, 52, 64)
+                            } else {
+                                Color32::from_rgb(32, 35, 44)
+                            };
+                            let stroke = if hovered {
+                                Color32::from_rgb(106, 148, 212)
+                            } else {
+                                Color32::from_rgb(56, 60, 74)
+                            };
+                            let fg = if hovered {
+                                Color32::WHITE
+                            } else {
+                                theme::TEXT_PRIMARY
+                            };
+                            ui.painter().rect(
+                                snap_rect,
+                                CornerRadius::same(10),
+                                fill,
+                                Stroke::new(1.0, stroke),
+                                StrokeKind::Inside,
+                            );
+                            let cam_r = Rect::from_center_size(
+                                Pos2::new(snap_rect.left() + 11.0, snap_rect.center().y),
+                                Vec2::splat(11.0),
+                            );
+                            paint_snap_camera_icon(ui.painter(), cam_r, fg);
+                            ui.painter().galley_with_override_text_color(
+                                Pos2::new(
+                                    snap_rect.left() + 20.0,
+                                    snap_rect.center().y - snap_galley.size().y * 0.5,
+                                ),
+                                snap_galley,
+                                fg,
+                            );
+                        }
+                        if snap_resp
+                            .on_hover_text("Capture 3D viewport snapshot into AI Chat")
+                            .clicked()
+                        {
+                            snap_clicked = true;
+                        }
+                    });
+                });
+        });
+
+    let center_rect = center_area.response.rect;
+    if pointer_pos.is_some_and(|p| center_rect.contains(p)) {
+        out.hovered_overlay = true;
+        if ctx.input(|i| i.pointer.any_down() || i.pointer.any_pressed()) {
+            out.consumed_pointer = true;
+        }
+    }
+
+    if toggle_play {
+        state.sequence.playing = !state.sequence.playing;
+        out.consumed_pointer = true;
+    }
+    if scrub_delta_px.abs() > 0.0 {
+        let dt_s = (scrub_delta_px as f64 / 180.0) * dur;
+        state.sequence.current_time = (state.sequence.current_time + dt_s).clamp(0.0, dur);
+        out.consumed_pointer = true;
+    }
+    if snap_clicked {
+        state
+            .acp_chat
+            .pending_actions
+            .push(AcpUiAction::CaptureViewportSnapshot);
+        out.consumed_pointer = true;
+    }
+
+    // 2. Bottom-left subtle Unity Spark activity pill (only if enough room left of center pill)
+    let left_avail_w = (center_rect.left() - 10.0) - (rect.left() + 12.0);
+    if left_avail_w >= 110.0 {
+        let activity_text = if !state.acp_chat.last_activity_pill.trim().is_empty() {
+            state.acp_chat.last_activity_pill.trim().to_string()
+        } else if state.acp_chat.bridge_listening {
+            format!("ACP Bridge :{}  |  Ready", state.acp_chat.bridge_port)
+        } else {
+            format!("Local Director :{}  |  Ready", state.acp_chat.bridge_port)
+        };
+        let accent_border = if state.acp_chat.busy {
+            theme::AMBER
+        } else if state.acp_chat.bridge_listening {
+            Color32::from_rgb(106, 148, 212)
+        } else {
+            Color32::from_rgb(168, 114, 72)
+        };
+        let spark_dot_col = if state.acp_chat.busy {
+            theme::AMBER
+        } else if state.acp_chat.bridge_listening {
+            Color32::from_rgb(76, 184, 114)
+        } else {
+            Color32::from_rgb(232, 168, 92)
+        };
+
+        let left_pos = Pos2::new(rect.left() + 12.0, bottom_y);
+        let max_pill_w = left_avail_w.min(280.0);
+        let mut focus_chat = false;
+
+        let left_area = Area::new(Id::unique("studio_ai_chat_vp_activity_pill"))
+            .order(Order::Foreground)
+            .fixed_pos(left_pos)
+            .interactable(true)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(18, 20, 26, 232))
+                    .stroke(Stroke::new(1.0, accent_border))
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(egui::Margin::symmetric(9, 3))
+                    .show(ui, |ui| {
+                        ui.set_max_width((max_pill_w - 18.0).max(80.0));
+                        ui.set_height(pill_h - 6.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (star_r, _) =
+                                ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
+                            theme::paint_star_dot(ui.painter(), star_r, spark_dot_col);
+                            let lbl_resp = ui.add(
+                                egui::Label::new(
+                                    RichText::new(&activity_text)
+                                        .size(11.0)
+                                        .color(theme::TEXT_PRIMARY),
+                                )
+                                .truncate()
+                                .sense(Sense::click()),
+                            );
+                            if lbl_resp
+                                .on_hover_text(format!(
+                                    "{activity_text}\nClick to focus AI Chat panel"
+                                ))
+                                .clicked()
+                            {
+                                focus_chat = true;
+                            }
+                        });
+                    });
+            });
+
+        if pointer_pos.is_some_and(|p| left_area.response.rect.contains(p)) {
+            out.hovered_overlay = true;
+            if ctx.input(|i| i.pointer.any_down() || i.pointer.any_pressed()) {
+                out.consumed_pointer = true;
+            }
+        }
+        if focus_chat {
+            state.focus_tab(StudioTab::AiChat);
+            out.consumed_pointer = true;
+        }
+    }
+
+    out
+}
+
+/// Paints a crisp two-bar pure-vector pause icon inside `rect`.
+fn paint_pause_bars(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let bar_w = (rect.width() * 0.28).max(2.0);
+    let left_bar = Rect::from_min_max(
+        Pos2::new(rect.left() + rect.width() * 0.14, rect.top() + 0.5),
+        Pos2::new(rect.left() + rect.width() * 0.14 + bar_w, rect.bottom() - 0.5),
+    );
+    let right_bar = Rect::from_min_max(
+        Pos2::new(rect.right() - rect.width() * 0.14 - bar_w, rect.top() + 0.5),
+        Pos2::new(rect.right() - rect.width() * 0.14, rect.bottom() - 0.5),
+    );
+    painter.rect_filled(left_bar, CornerRadius::same(1), color);
+    painter.rect_filled(right_bar, CornerRadius::same(1), color);
+}
+
+/// Paints a crisp pure-vector snapshot camera icon inside `rect`.
+fn paint_snap_camera_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let st = Stroke::new(1.2, color);
+    let body = Rect::from_min_max(
+        Pos2::new(rect.left() + 0.5, rect.top() + rect.height() * 0.24),
+        Pos2::new(rect.right() - 0.5, rect.bottom() - 0.5),
+    );
+    painter.rect_stroke(body, CornerRadius::same(2), st, StrokeKind::Inside);
+    let hump = Rect::from_min_max(
+        Pos2::new(rect.center().x - rect.width() * 0.20, rect.top() + 0.5),
+        Pos2::new(rect.center().x + rect.width() * 0.20, body.top() + 1.0),
+    );
+    painter.rect_filled(hump, CornerRadius::same(1), color);
+    painter.circle_stroke(body.center(), (body.height() * 0.27).max(1.8), st);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2057,6 +2826,13 @@ fn selected_focus_world_pos(state: &StudioState) -> Option<Vec3> {
             .interactions
             .get(idx)
             .map(|i| i.position),
+        Selection::WorldBlock(pos) => Some(pos.as_vec3() + Vec3::splat(0.5)),
+        Selection::AudioClip(id) => state
+            .sequence
+            .audio_clip_by_id(id)
+            .and_then(|c| c.spatial_pos)
+            .map(Vec3::from),
+        Selection::AudioTrack(_) => None,
     }
 }
 
@@ -2976,12 +3752,33 @@ fn handle_viewport_camera_navigation(
         .map(|v| v.camera_binding)
         .unwrap_or_default();
 
-    // DirectorTimeline and LiveMinecraftPlayer are externally controlled
-    if matches!(
-        binding,
-        ViewportCameraBinding::DirectorTimeline | ViewportCameraBinding::LiveMinecraftPlayer
-    ) {
+    // LiveMinecraftPlayer is owned by Horizon; DirectorTimeline smoothly detaches into
+    // EditorPerspective whenever the user intentionally orbits/pans/zooms in Editor Mode so
+    // the camera never feels locked when editing pre-made animations!
+    if binding == ViewportCameraBinding::LiveMinecraftPlayer {
         return;
+    }
+    if binding == ViewportCameraBinding::DirectorTimeline {
+        let user_nav = response.dragged_by(egui::PointerButton::Secondary)
+            || response.dragged_by(egui::PointerButton::Middle)
+            || (allow_primary_drag && response.dragged_by(egui::PointerButton::Primary))
+            || (response.hovered() && wheel_notches_y(ui).abs() > 0.001);
+        if !user_nav {
+            return;
+        }
+        let pose = state
+            .sequence
+            .camera
+            .sample(state.sequence.current_time);
+        if let Some(slot) = state.viewport_mut(vp_id) {
+            slot.editor_camera
+                .sync_from_look_at(pose.position, pose.target, pose.fov_degrees);
+            slot.camera_binding = ViewportCameraBinding::EditorPerspective;
+        }
+        state.sequence.playing = false;
+        state.status_message =
+            "Free Editor Camera (detached from Director Cam — re-select Director Cam anytime)"
+                .to_string();
     }
 
     // Orthographic Top / Front / Right: drag pans on plane, wheel adjusts ortho_half_height
@@ -3120,6 +3917,205 @@ fn wheel_notches_y(ui: &egui::Ui) -> f32 {
         }
         total
     })
+}
+
+/// Renders a 3D-projected, soft-feathered volumetric golden spotlight god-ray cone for
+/// *"The Sign in the Dark"* Shot 4, clipped strictly inside the active cinema letterbox frame
+/// so it looks equally cinematic under both Vanilla and Iris/Complementary shader packs.
+fn draw_cave_fall_volumetric_spotlight(
+    state: &StudioState,
+    painter: &egui::Painter,
+    rect: Rect,
+    view_proj: Mat4,
+) {
+    let t = state.sequence.current_time as f32;
+    let break_t = state.cave_fall_break_time as f32;
+    let fade = ((t - break_t) / 0.45).clamp(0.0, 1.0);
+    if fade <= 1e-3 || rect.width() < 16.0 || rect.height() < 16.0 {
+        return;
+    }
+
+    // Clip strictly to the active cinema letterbox aperture so top/bottom matte bars stay pure black
+    let clip_rect = if state.cinematics.postfx.enabled
+        && state.cinematics.postfx.letterbox_aspect > 0.1
+    {
+        let target_aspect = state.cinematics.postfx.letterbox_aspect;
+        let cur_aspect = rect.width() / rect.height().max(1.0);
+        if target_aspect > cur_aspect + 0.01 {
+            let inner_h = (rect.width() / target_aspect).clamp(2.0, rect.height());
+            let pad = ((rect.height() - inner_h) * 0.5).max(0.0);
+            Rect::from_min_max(
+                Pos2::new(rect.left(), rect.top() + pad),
+                Pos2::new(rect.right(), rect.bottom() - pad),
+            )
+        } else {
+            rect
+        }
+    } else {
+        rect
+    };
+
+    let p = painter.with_clip_rect(clip_rect);
+    let orig = state.cave_fall_origin.as_vec3();
+    let shaft_x = orig.x + 0.5;
+    let shaft_z = orig.z + 0.5;
+
+    // Camera right vector in XZ plane derived directly from the active Director camera pose
+    let cam_pose = state.sequence.camera.sample(state.sequence.current_time);
+    let cam_fwd = (cam_pose.target - cam_pose.position).normalize_or(Vec3::Z);
+    let cam_right = cam_fwd.cross(Vec3::Y).normalize_or(Vec3::X);
+
+    // Project a world-space point into viewport screen coordinates without culling off-screen
+    // heights (only requiring the point to be in front of the near plane, clip.w > 0.05).
+    let proj_unclamped = |world: Vec3| -> Option<Pos2> {
+        let clip = view_proj * world.extend(1.0);
+        if clip.w <= 0.05 {
+            return None;
+        }
+        let ndc = clip.truncate() / clip.w;
+        Some(Pos2::new(
+            rect.left() + (ndc.x * 0.5 + 0.5) * rect.width(),
+            rect.top() + (0.5 - ndc.y * 0.5) * rect.height(),
+        ))
+    };
+
+    // Helper: emit a smooth 3-column feathered beam strip (left alpha=0 -> spine peak -> right alpha=0)
+    let emit_feathered_beam = |stops: &[(f32, f32, f32)], rgb: [u8; 3], peak_scale: f32| {
+        let mut rows: Vec<(Pos2, Pos2, Pos2, Color32, Color32)> = Vec::with_capacity(stops.len());
+        for &(depth, half_w, alpha_norm) in stops {
+            let wy = orig.y - depth;
+            let c_w = Vec3::new(shaft_x, wy, shaft_z);
+            let l_w = c_w - cam_right * half_w;
+            let r_w = c_w + cam_right * half_w;
+            if let (Some(lp), Some(cp), Some(rp)) =
+                (proj_unclamped(l_w), proj_unclamped(c_w), proj_unclamped(r_w))
+            {
+                let a = (alpha_norm * peak_scale * fade * 255.0).clamp(0.0, 220.0) as u8;
+                let center_col = Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], a);
+                let edge_col = Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 0);
+                rows.push((lp, cp, rp, edge_col, center_col));
+            }
+        }
+        if rows.len() < 2 {
+            return;
+        }
+        let mut mesh = egui::Mesh::default();
+        for (lp, cp, rp, edge_col, center_col) in &rows {
+            mesh.colored_vertex(*lp, *edge_col);
+            mesh.colored_vertex(*cp, *center_col);
+            mesh.colored_vertex(*rp, *edge_col);
+        }
+        for r in 0..(rows.len() - 1) {
+            let a = (r * 3) as u32;
+            let b = ((r + 1) * 3) as u32;
+            // Left half: (a0, a1, b1) & (a0, b1, b0)
+            mesh.add_triangle(a, a + 1, b + 1);
+            mesh.add_triangle(a, b + 1, b);
+            // Right half: (a1, a2, b2) & (a1, b2, b1)
+            mesh.add_triangle(a + 1, a + 2, b + 2);
+            mesh.add_triangle(a + 1, b + 2, b + 1);
+        }
+        p.add(egui::Shape::mesh(mesh));
+    };
+
+    // 1. Wide atmospheric outer golden spotlight cone pouring down from the ceiling hole (y = 64 -> 30)
+    let outer_stops: [(f32, f32, f32); 6] = [
+        (0.0, 0.90, 0.34),
+        (6.0, 1.85, 0.25),
+        (12.0, 2.75, 0.20),
+        (16.0, 3.35, 0.17),
+        (22.0, 4.20, 0.11),
+        (32.0, 5.40, 0.03),
+    ];
+    emit_feathered_beam(&outer_stops, [255, 224, 152], 0.92);
+
+    // 2. Crisp inner warm-white spotlight core shaft illuminating Steve directly from above
+    let inner_stops: [(f32, f32, f32); 6] = [
+        (0.0, 0.45, 0.56),
+        (6.0, 0.95, 0.40),
+        (12.0, 1.45, 0.30),
+        (16.0, 1.78, 0.24),
+        (22.0, 2.25, 0.14),
+        (32.0, 2.95, 0.04),
+    ];
+    emit_feathered_beam(&inner_stops, [255, 246, 212], 0.90);
+
+    // 3. Three subtle crepuscular light shafts fanning slightly off-axis from the broken ceiling hole
+    for (ray_idx, lateral_slope) in [-0.055f32, 0.015f32, 0.062f32].iter().enumerate() {
+        let mut ray_rows: Vec<(Pos2, Pos2, Pos2, Color32, Color32)> = Vec::with_capacity(5);
+        let shimmer = 0.85 + 0.15 * (t * (1.2 + ray_idx as f32 * 0.4) + ray_idx as f32).sin();
+        for &(depth, base_w, alpha_norm) in &[
+            (0.0f32, 0.24f32, 0.22f32),
+            (8.0, 0.44, 0.16),
+            (15.0, 0.62, 0.12),
+            (22.0, 0.84, 0.06),
+            (30.0, 1.05, 0.01),
+        ] {
+            let wy = orig.y - depth;
+            let offset = cam_right * (lateral_slope * depth);
+            let c_w = Vec3::new(shaft_x, wy, shaft_z) + offset;
+            if let (Some(lp), Some(cp), Some(rp)) = (
+                proj_unclamped(c_w - cam_right * base_w),
+                proj_unclamped(c_w),
+                proj_unclamped(c_w + cam_right * base_w),
+            ) {
+                let a = (alpha_norm * shimmer * fade * 255.0).clamp(0.0, 140.0) as u8;
+                ray_rows.push((
+                    lp,
+                    cp,
+                    rp,
+                    Color32::from_rgba_unmultiplied(255, 244, 206, 0),
+                    Color32::from_rgba_unmultiplied(255, 244, 206, a),
+                ));
+            }
+        }
+        if ray_rows.len() >= 2 {
+            let mut mesh = egui::Mesh::default();
+            for (lp, cp, rp, ec, cc) in &ray_rows {
+                mesh.colored_vertex(*lp, *ec);
+                mesh.colored_vertex(*cp, *cc);
+                mesh.colored_vertex(*rp, *ec);
+            }
+            for r in 0..(ray_rows.len() - 1) {
+                let a = (r * 3) as u32;
+                let b = ((r + 1) * 3) as u32;
+                mesh.add_triangle(a, a + 1, b + 1);
+                mesh.add_triangle(a, b + 1, b);
+                mesh.add_triangle(a + 1, a + 2, b + 2);
+                mesh.add_triangle(a + 1, b + 2, b + 1);
+            }
+            p.add(egui::Shape::mesh(mesh));
+        }
+    }
+
+    // 4. Smooth radial gradient skylight bloom at the top aperture entry (zero stepped circle bands)
+    if let Some(top_axis) = proj_unclamped(Vec3::new(shaft_x, orig.y - 11.5, shaft_z)) {
+        let glow_center = Pos2::new(
+            top_axis.x.clamp(clip_rect.left() + 40.0, clip_rect.right() - 40.0),
+            clip_rect.top() - 8.0,
+        );
+        let mut fan = egui::Mesh::default();
+        let center_a = (95.0 * fade).clamp(0.0, 140.0) as u8;
+        fan.colored_vertex(
+            glow_center,
+            Color32::from_rgba_unmultiplied(255, 244, 206, center_a),
+        );
+        let segs = 28u32;
+        let rx = 220.0f32;
+        let ry = 165.0f32;
+        for i in 0..segs {
+            let ang = (i as f32 / segs as f32) * std::f32::consts::TAU;
+            fan.colored_vertex(
+                Pos2::new(glow_center.x + ang.cos() * rx, glow_center.y + ang.sin() * ry),
+                Color32::from_rgba_unmultiplied(255, 232, 168, 0),
+            );
+        }
+        for i in 0..segs {
+            let next = (i + 1) % segs;
+            fan.add_triangle(0, 1 + i, 1 + next);
+        }
+        p.add(egui::Shape::mesh(fan));
+    }
 }
 
 /// Renders crisp cinematic letterbox bars and fade-to-black curtain driven by `CutscenePlayer`.
@@ -3351,6 +4347,19 @@ mod tests {
         out.textures_delta.clear();
 
         state.standalone_mode = true;
+        let mut out = ctx.run_ui(raw_wide.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                draw_viewport_slot(&mut state, ui, PRIMARY_VIEWPORT_ID, None);
+            });
+        });
+        out.textures_delta.clear();
+
+        // AI Chat Workspace Unity Spark floating pills (activity + play/time/snap) render cleanly
+        state.standalone_mode = false;
+        state.exit_play_mode();
+        state.set_workspace(Workspace::AiChat);
+        state.acp_chat.bridge_listening = true;
+        state.acp_chat.last_activity_pill = "Built 4-shot Cave Fall sequence".to_string();
         let mut out = ctx.run_ui(raw_wide, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 draw_viewport_slot(&mut state, ui, PRIMARY_VIEWPORT_ID, None);
@@ -3482,5 +4491,239 @@ mod tests {
             });
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn viewport_dungeons_overlays_hero_preview_request_and_all_ui_actions_work() {
+        use studio_gameplay::{
+            DungeonsFloatingNumber, DungeonsInventoryCategory, DungeonsMinimapCorner,
+            DungeonsSelectedSlot, DungeonsVendorKind, FloatingNumberKind, GearSlot,
+            UiMinimapCorner,
+        };
+
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        let mut state = StudioState {
+            dungeons_active: true,
+            ..Default::default()
+        };
+        state.enter_play_mode();
+        state.dungeons_engine.floating_numbers.push(DungeonsFloatingNumber {
+            world_pos: state.dungeons_engine.player_pos + Vec3::Y * 2.0,
+            text: "92!".to_string(),
+            kind: FloatingNumberKind::Crit,
+            age_s: 0.1,
+            duration_s: 1.0,
+        });
+
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+            ..Default::default()
+        };
+
+        // Render every DungeonsPhase cleanly inside draw_viewport_slot (including PIE border)
+        for phase in [
+            DungeonsPhase::TitleMenu,
+            DungeonsPhase::HeroSelect,
+            DungeonsPhase::Playing,
+            DungeonsPhase::InventoryOpen,
+            DungeonsPhase::CampShop {
+                vendor: DungeonsVendorKind::Blacksmith,
+            },
+            DungeonsPhase::CampShop {
+                vendor: DungeonsVendorKind::VillageMerchant,
+            },
+            DungeonsPhase::CampShop {
+                vendor: DungeonsVendorKind::CampElder,
+            },
+            DungeonsPhase::ControlsModal,
+            DungeonsPhase::Victory,
+            DungeonsPhase::Defeat,
+        ] {
+            state.dungeons_engine.phase = phase;
+            let mut out = ctx.run_ui(raw.clone(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    draw_viewport_slot(&mut state, ui, PRIMARY_VIEWPORT_ID, None);
+                });
+            });
+            out.textures_delta.clear();
+
+            if phase == DungeonsPhase::InventoryOpen {
+                let req = state
+                    .dungeons_hero_preview_request
+                    .as_ref()
+                    .expect("InventoryOpen must request live 3D GPU hero preview");
+                assert_eq!(req.0, format!("actor:{}", state.dungeons_engine.config.hero_skin));
+                assert!((req.1 - state.dungeons_engine.hero_preview_yaw).abs() < 1e-4);
+                assert!((req.2 - 0.14).abs() < 1e-4);
+            } else {
+                // HeroSelect renders the live articulated 3D Hero directly in the Dark Forest Glade!
+                assert!(state.dungeons_hero_preview_request.is_none());
+            }
+        }
+
+        // Verify every DungeonsUiAction emits audio feedback and updates state cleanly
+        let _ = state.take_commands();
+        state.dungeons_engine.phase = DungeonsPhase::TitleMenu;
+        state.dungeons_engine.elapsed_s = 0.0;
+        state.dungeons_hero_preview_texture = Some(egui::TextureId::Managed(7));
+        handle_dungeons_ui_action(
+            &mut state,
+            DungeonsUiAction::OpenHeroSelect,
+            DungeonsPhase::TitleMenu,
+        );
+        assert_eq!(state.dungeons_engine.phase, DungeonsPhase::HeroSelect);
+        assert!(state.dungeons_hero_preview_texture.is_none());
+
+        state.dungeons_hero_preview_texture = Some(egui::TextureId::Managed(8));
+        let skin_before = state.dungeons_engine.config.hero_skin.clone();
+        handle_dungeons_ui_action(
+            &mut state,
+            DungeonsUiAction::CycleHero(1),
+            DungeonsPhase::HeroSelect,
+        );
+        assert_ne!(state.dungeons_engine.config.hero_skin, skin_before);
+        assert!(state.dungeons_hero_preview_texture.is_none());
+
+        state.dungeons_hero_preview_texture = Some(egui::TextureId::Managed(9));
+        handle_dungeons_ui_action(
+            &mut state,
+            DungeonsUiAction::SelectHeroSkin(2),
+            DungeonsPhase::HeroSelect,
+        );
+        assert!(state.dungeons_hero_preview_texture.is_none());
+
+        let yaw_before = state.dungeons_engine.hero_preview_yaw;
+        handle_dungeons_ui_action(
+            &mut state,
+            DungeonsUiAction::RotateHeroPreview(250),
+            DungeonsPhase::HeroSelect,
+        );
+        assert!((state.dungeons_engine.hero_preview_yaw - yaw_before).abs() > 0.1);
+
+        // CloseModal from HeroSelect returns to TitleMenu when elapsed_s <= 0.01
+        handle_dungeons_ui_action(
+            &mut state,
+            DungeonsUiAction::CloseModal,
+            DungeonsPhase::HeroSelect,
+        );
+        assert_eq!(state.dungeons_engine.phase, DungeonsPhase::TitleMenu);
+
+        let diff_before = state.dungeons_engine.config.difficulty;
+        handle_dungeons_ui_action(
+            &mut state,
+            DungeonsUiAction::CycleDifficulty(1),
+            DungeonsPhase::TitleMenu,
+        );
+        assert_ne!(state.dungeons_engine.config.difficulty, diff_before);
+
+        handle_dungeons_ui_action(&mut state, DungeonsUiAction::StartRun, DungeonsPhase::TitleMenu);
+        assert_eq!(state.dungeons_engine.phase, DungeonsPhase::Playing);
+
+        // CloseModal from HeroSelect returns to Playing when elapsed_s > 0.01
+        state.dungeons_engine.elapsed_s = 1.5;
+        state.dungeons_engine.phase = DungeonsPhase::HeroSelect;
+        handle_dungeons_ui_action(
+            &mut state,
+            DungeonsUiAction::CloseModal,
+            DungeonsPhase::HeroSelect,
+        );
+        assert_eq!(state.dungeons_engine.phase, DungeonsPhase::Playing);
+
+        handle_dungeons_ui_action(&mut state, DungeonsUiAction::ToggleMinimap, DungeonsPhase::Playing);
+        assert!(!state.dungeons_engine.show_minimap);
+        assert_eq!(state.ui_studio.minimap_corner, UiMinimapCorner::Hidden);
+
+        handle_dungeons_ui_action(
+            &mut state,
+            DungeonsUiAction::CycleMinimapCorner,
+            DungeonsPhase::Playing,
+        );
+        assert_eq!(
+            state.dungeons_engine.minimap_corner,
+            DungeonsMinimapCorner::BottomLeft
+        );
+        assert_eq!(state.ui_studio.minimap_corner, UiMinimapCorner::BottomLeft);
+
+        handle_dungeons_ui_action(&mut state, DungeonsUiAction::ToggleControls, DungeonsPhase::Playing);
+        assert_eq!(state.dungeons_engine.phase, DungeonsPhase::ControlsModal);
+
+        handle_dungeons_ui_action(&mut state, DungeonsUiAction::CloseModal, DungeonsPhase::ControlsModal);
+        assert_eq!(state.dungeons_engine.phase, DungeonsPhase::Playing);
+
+        handle_dungeons_ui_action(&mut state, DungeonsUiAction::OpenInventory, DungeonsPhase::Playing);
+        assert_eq!(state.dungeons_engine.phase, DungeonsPhase::InventoryOpen);
+
+        handle_dungeons_ui_action(
+            &mut state,
+            DungeonsUiAction::SelectInventoryCategory(DungeonsInventoryCategory::Melee),
+            DungeonsPhase::InventoryOpen,
+        );
+        assert_eq!(
+            state.dungeons_engine.inventory_category,
+            DungeonsInventoryCategory::Melee
+        );
+        handle_dungeons_ui_action(
+            &mut state,
+            DungeonsUiAction::SelectInventorySlot(DungeonsSelectedSlot::EquippedArmor),
+            DungeonsPhase::InventoryOpen,
+        );
+        assert_eq!(
+            state.dungeons_engine.selected_slot,
+            DungeonsSelectedSlot::EquippedArmor
+        );
+
+        state.dungeons_engine.emeralds = 250;
+        state.dungeons_engine.enchantment_points = 3;
+        handle_dungeons_ui_action(&mut state, DungeonsUiAction::EnchantItem(0, 0), DungeonsPhase::InventoryOpen);
+        assert_eq!(state.dungeons_engine.enchantment_points, 2);
+
+        let power_before = state.dungeons_engine.power_level();
+        handle_dungeons_ui_action(&mut state, DungeonsUiAction::EquipItem(0), DungeonsPhase::InventoryOpen);
+        assert!(state.dungeons_engine.power_level() >= power_before);
+
+        handle_dungeons_ui_action(
+            &mut state,
+            DungeonsUiAction::UpgradeEquippedGear(GearSlot::Melee),
+            DungeonsPhase::CampShop {
+                vendor: DungeonsVendorKind::Blacksmith,
+            },
+        );
+        handle_dungeons_ui_action(
+            &mut state,
+            DungeonsUiAction::BuyShopItem(0),
+            DungeonsPhase::CampShop {
+                vendor: DungeonsVendorKind::VillageMerchant,
+            },
+        );
+        let bp_len = state.dungeons_engine.backpack.len();
+        handle_dungeons_ui_action(
+            &mut state,
+            DungeonsUiAction::SalvageItem(0),
+            DungeonsPhase::InventoryOpen,
+        );
+        assert_eq!(state.dungeons_engine.backpack.len(), bp_len - 1);
+
+        handle_dungeons_ui_action(&mut state, DungeonsUiAction::ResetRun, DungeonsPhase::Victory);
+        assert_eq!(state.dungeons_engine.phase, DungeonsPhase::Playing);
+
+        handle_dungeons_ui_action(&mut state, DungeonsUiAction::OpenUiDesigner, DungeonsPhase::Playing);
+        assert!(!state.is_playing_experience());
+        assert_eq!(state.workspace, Workspace::Ui);
+        assert_eq!(state.status_message, "Opened Visual UI & Menu Designer");
+
+        state.enter_play_mode();
+        handle_dungeons_ui_action(&mut state, DungeonsUiAction::BackToEditor, DungeonsPhase::Playing);
+        assert!(!state.is_playing_experience());
+
+        let cmds = state.take_commands();
+        let sound_count = cmds
+            .iter()
+            .filter(|c| matches!(c, StudioCommand::PlaySound { .. }))
+            .count();
+        assert!(
+            sound_count >= 18,
+            "expected audio feedback for every DungeonsUiAction, got {sound_count}"
+        );
     }
 }
