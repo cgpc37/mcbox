@@ -26,6 +26,7 @@ use zip::{CompressionMethod, ZipWriter};
 // exact same serialization dependencies cleanly.
 pub use serde;
 pub use serde_json;
+pub use zip;
 
 /// Namespaces reserved by Minecraft, common convention tags, or Horizon itself.
 const RESERVED_MOD_IDS: &[&str] = &["minecraft", "c", "horizon"];

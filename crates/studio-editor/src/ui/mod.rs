@@ -1553,6 +1553,11 @@ pub struct StudioState {
     pub java_mod_import_status: Option<String>,
     /// Active Play Mode interactive modal for a modded functional block (Container / Appliance / Generator / Computer).
     pub active_mod_overlay: Option<mod_overlays::ActiveModOverlay>,
+    /// Native 1:1 GUI & pixel-art item textures loaded strictly at runtime from the user's
+    /// locally cached mod `.jar`s and legal Minecraft 26.3 resources (`TextureOptions::NEAREST`).
+    pub native_mod_textures: BTreeMap<String, (egui::TextureId, [u32; 2])>,
+    /// Monotonic animation clock (seconds) driving native GUI flipbooks (stove fan, flames, etc.).
+    pub mod_gui_anim_time_s: f32,
     /// Whether the Fase 3 Mod Subsystems & Horizon WASM Porting modal is currently open.
     pub mod_subsystems_open: bool,
     /// Cached Fase 3 subsystem porting overviews synced from `studio-engine`.
@@ -1818,6 +1823,8 @@ impl Default for StudioState {
             imported_mods: Vec::new(),
             java_mod_import_status: None,
             active_mod_overlay: None,
+            native_mod_textures: BTreeMap::new(),
+            mod_gui_anim_time_s: 0.0,
             mod_subsystems_open: false,
             mod_subsystem_plans: Vec::new(),
             mod_overlay_toast: None,

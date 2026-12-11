@@ -23,6 +23,7 @@ use crate::ffmpeg_export::{
 };
 use crate::hooks::{StudioEventQueue, StudioHooks, drain_events};
 use crate::mc_sound_prepare::McSoundImporter;
+use crate::mod_native_assets::{NativeModAssetsCache, push_animated_tv_screen_quads};
 use crate::overlay_geometry::{
     build_skinned_actor_vertices, pack_rgba8, push_agent_health_bar, push_camera_frustum,
     push_camera_path, push_cave_fall_set_and_vfx, push_dashed_line, push_doom_pickup,
@@ -540,6 +541,9 @@ pub struct McRustStudioHost {
     mod_entity_store_dirty: bool,
     mod_open_container_cell: Option<IVec3>,
     mod_appliance_fx_accum: f32,
+    native_mod_assets: NativeModAssetsCache,
+    tracked_tv_cells: BTreeSet<[i32; 3]>,
+    tv_scan_done: bool,
     active_mod_seat: Option<ActiveModSeat>,
     mod_interact_cooldown_s: f32,
     mod_bounce_cooldown_s: f32,
@@ -665,6 +669,9 @@ impl McRustStudioHost {
             mod_entity_store_dirty: false,
             mod_open_container_cell: None,
             mod_appliance_fx_accum: 0.0,
+            native_mod_assets: NativeModAssetsCache::new(),
+            tracked_tv_cells: BTreeSet::new(),
+            tv_scan_done: false,
             active_mod_seat: None,
             mod_interact_cooldown_s: 0.0,
             mod_bounce_cooldown_s: 0.0,
@@ -1738,6 +1745,13 @@ impl McRustStudioHost {
                 })
                 .unwrap_or_default();
             self.mod_entity_store_dirty = false;
+            self.tracked_tv_cells.clear();
+            for coord in self.mod_entity_store.televisions.keys() {
+                if let Some([x, y, z]) = ModWorldEntityStore::parse_coord_key(coord) {
+                    self.tracked_tv_cells.insert([x, y, z]);
+                }
+            }
+            self.tv_scan_done = false;
             self.refresh_world_projects(bridge);
 
             // If we're NOT initializing a fresh showcase right now, check for a saved sidecar
@@ -3528,6 +3542,37 @@ impl McRustStudioHost {
         None
     }
 
+    fn block_string_property<'a>(state_str: &'a str, prop: &str) -> Option<&'a str> {
+        let (_, bracket) = state_str.split_once('[')?;
+        let inner = bracket.strip_suffix(']')?;
+        for pair in inner.split(',') {
+            if let Some((k, v)) = pair.split_once('=')
+                && k.trim() == prop
+            {
+                return Some(v.trim());
+            }
+        }
+        None
+    }
+
+    fn scan_nearby_televisions(&mut self, bridge: &StudioGameBridge<'_, '_>, origin: IVec3, radius: i32) {
+        let r = radius.clamp(6, 20);
+        for dx in -r..=r {
+            for dz in -r..=r {
+                for dy in -4..=8 {
+                    let c = origin + IVec3::new(dx, dy, dz);
+                    let st = bridge.get_block_state(c);
+                    if !st.starts_with("minecraft:") && st.to_ascii_lowercase().contains("television") {
+                        self.tracked_tv_cells.insert([c.x, c.y, c.z]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Classifies ONLY blocks that genuinely have a native GUI in Minecraft or the imported mod's
+    /// `textures/gui/container/*.png` (never inventing fake popup UIs for direct in-world blocks
+    /// like toasters, frying pans, grills, or cutting boards!).
     fn classify_mod_overlay_kind(block_state: &str) -> Option<&'static str> {
         if block_state.starts_with("minecraft:") || block_state.is_empty() {
             return None;
@@ -3544,21 +3589,16 @@ impl McRustStudioHost {
         } else if path.contains("stove")
             || path.contains("oven")
             || path.contains("microwave")
-            || path.contains("toaster")
-            || path.contains("grill")
-            || path.contains("frying_pan")
-            || path.contains("cutting_board")
+            || path.contains("freezer")
         {
             Some("appliance")
         } else if path.contains("fridge")
-            || path.contains("freezer")
             || path.contains("drawer")
             || path.contains("cabinet")
             || path.contains("crate")
             || path.contains("cooler")
             || path.contains("mail_box")
             || path.contains("post_box")
-            || path.contains("storage_jar")
         {
             Some("container")
         } else {
@@ -3669,9 +3709,15 @@ impl McRustStudioHost {
         let mut fallback = Vec::new();
         for plan in &self.mod_subsystem_plans {
             for r in &plan.cooking_recipes {
+                let first_ing = r
+                    .ingredients
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "minecraft:potato".to_owned());
                 let view = ModApplianceRecipeView {
                     id: r.id.clone(),
                     appliance_kind: r.appliance_kind.clone(),
+                    ingredient_id: first_ing,
                     ingredients_label: r
                         .ingredients
                         .iter()
@@ -3752,6 +3798,7 @@ impl McRustStudioHost {
                     title: pretty_resource_name(bare),
                     appliance_kind: app.appliance_kind,
                     powered,
+                    active_ingredient_id: app.active_ingredient_id,
                     active_recipe_label: app.active_recipe_label,
                     progress_01,
                     remaining_s,
@@ -3820,9 +3867,9 @@ impl McRustStudioHost {
             f64::from(cell.z) + 0.5,
         ];
 
-        // Open container door/drawer or turn on computer monitor when opening the modal!
+        // Open container / stove / microwave / freezer door or turn on computer monitor when opening native GUI!
         let mut after = before.clone();
-        if kind == "container"
+        if (kind == "container" || kind == "appliance")
             && let Some(opened) = Self::set_block_bool_property(&before, "open", true)
         {
             let _ = bridge.bulk_edit_blocks_fast(&[(cell, opened.clone())]);
@@ -3839,6 +3886,8 @@ impl McRustStudioHost {
             && let Some(snd) = &rule.sound_on
         {
             bridge.play_mc_sound(snd, Some(center), 0.9, 1.0);
+        } else if kind == "computer" {
+            bridge.play_mc_sound("refurbished_furniture:ui.paddle_ball.retro_click", Some(center), 0.75, 1.0);
         }
 
         let overlay = self.build_overlay_view_for_cell(bridge, cell, kind, &after);
@@ -3928,6 +3977,7 @@ impl McRustStudioHost {
             .mod_entity_store
             .get_or_create_appliance(cell.x, cell.y, cell.z, bare);
         app.active_recipe_id = Some(chosen.id.clone());
+        app.active_ingredient_id = Some(chosen.ingredient_id.clone());
         app.active_recipe_label = Some(format!(
             "{} -> {}",
             chosen.ingredients_label, chosen.result_name
@@ -3937,6 +3987,13 @@ impl McRustStudioHost {
         app.duration_s = chosen.duration_s;
         app.ready_output = None;
         self.mod_entity_store_dirty = true;
+        if let Some(gpu) = &self.gpu {
+            self.native_mod_assets
+                .ensure_item_icon(&gpu.egui_ctx, &chosen.ingredient_id);
+            self.native_mod_assets
+                .ensure_item_icon(&gpu.egui_ctx, &chosen.result_id);
+            self.state.native_mod_textures = self.native_mod_assets.texture_ids.clone();
+        }
 
         // Turn on lit / powered visual state on the 3D appliance block!
         let mut after = before.clone();
@@ -4051,20 +4108,26 @@ impl McRustStudioHost {
         if !edits.is_empty() {
             let _ = bridge.bulk_edit_blocks_fast(&edits);
         }
+        let sound_pos = [
+            f64::from(cell.x) + 0.5,
+            f64::from(cell.y) + 0.5,
+            f64::from(cell.z) + 0.5,
+        ];
+        // Strictly verified original sound events from the mod's sounds.json!
         bridge.play_mc_sound(
-            if active {
-                "refurbished_furniture:block.electricity_generator.switch_on"
-            } else {
-                "refurbished_furniture:block.electricity_generator.switch_off"
-            },
-            Some([
-                f64::from(cell.x) + 0.5,
-                f64::from(cell.y) + 0.5,
-                f64::from(cell.z) + 0.5,
-            ]),
-            0.9,
+            "refurbished_furniture:block.lightswitch.flick",
+            Some(sound_pos),
+            0.85,
             1.0,
         );
+        if active {
+            bridge.play_mc_sound(
+                "refurbished_furniture:block.electricity_generator.engine",
+                Some(sound_pos),
+                0.75,
+                1.0,
+            );
+        }
         self.show_mod_toast(
             format!(
                 "Generator {} — updated {cascaded} nearby device(s)",
@@ -4082,6 +4145,81 @@ impl McRustStudioHost {
         })
     }
 
+    fn toggle_mod_television_power(
+        &mut self,
+        bridge: &mut StudioGameBridge<'_, '_>,
+        cell: IVec3,
+    ) -> serde_json::Value {
+        let before = bridge.get_block_state(cell);
+        let bare = before.split('[').next().unwrap_or(&before);
+        let was_on = Self::block_bool_property(&before, "powered").unwrap_or(false);
+        let next_on = !was_on;
+        let after = Self::set_block_bool_property(&before, "powered", next_on)
+            .unwrap_or_else(|| before.clone());
+        if after != before {
+            let _ = bridge.bulk_edit_blocks_fast(&[(cell, after.clone())]);
+        }
+        self.tracked_tv_cells.insert([cell.x, cell.y, cell.z]);
+
+        let key = ModWorldEntityStore::coord_key(cell.x, cell.y, cell.z);
+        let ch_idx = self
+            .mod_entity_store
+            .televisions
+            .entry(key)
+            .or_insert_with(|| studio_hmod::subsystem_port::ModTvData {
+                block_id: bare.to_owned(),
+                channel_index: 0,
+            })
+            .channel_index;
+        self.mod_entity_store_dirty = true;
+
+        let sound_pos = [
+            f64::from(cell.x) + 0.5,
+            f64::from(cell.y) + 0.5,
+            f64::from(cell.z) + 0.5,
+        ];
+        let mut channel_name = String::new();
+        let mut played_sound: Option<String> = None;
+        if next_on {
+            if !self.native_mod_assets.tv_channels.is_empty() {
+                let ch = &self.native_mod_assets.tv_channels
+                    [ch_idx % self.native_mod_assets.tv_channels.len()];
+                channel_name = ch.title.clone();
+                if let Some(snd) = &ch.sound_event {
+                    bridge.play_mc_sound(snd, Some(sound_pos), 0.9, 1.0);
+                    played_sound = Some(snd.clone());
+                }
+            }
+            self.show_mod_toast(
+                if channel_name.is_empty() {
+                    "TV ON".to_owned()
+                } else {
+                    format!("TV ON — {channel_name} (Shift+RMB: Next Channel)")
+                },
+                2.8,
+            );
+        } else {
+            bridge.play_mc_sound(
+                "refurbished_furniture:block.lightswitch.flick",
+                Some(sound_pos),
+                0.7,
+                1.0,
+            );
+            self.show_mod_toast("TV OFF", 2.0);
+        }
+        self.save_mod_entity_store_if_dirty(bridge);
+        serde_json::json!({
+            "ok": true,
+            "cell": [cell.x, cell.y, cell.z],
+            "action_kind": "television_power_toggle",
+            "before": before,
+            "after": after,
+            "powered": next_on,
+            "channel_name": channel_name,
+            "sound": played_sound,
+        })
+    }
+
     fn cycle_mod_television_channel(
         &mut self,
         bridge: &mut StudioGameBridge<'_, '_>,
@@ -4093,24 +4231,9 @@ impl McRustStudioHost {
         if let Some(on_st) = Self::set_block_bool_property(&before, "powered", true) {
             let _ = bridge.bulk_edit_blocks_fast(&[(cell, on_st)]);
         }
-        let channels: Vec<String> = self
-            .state
-            .mc_sound_catalog
-            .iter()
-            .filter(|s| s.id.contains("television.channel"))
-            .map(|s| s.id.clone())
-            .collect();
-        let fallback_channels = [
-            "refurbished_furniture:block.television.channel.blizzard",
-            "refurbished_furniture:block.television.channel.block_game",
-            "refurbished_furniture:block.television.channel.ocean_sunset",
-            "refurbished_furniture:block.television.channel.retro",
-        ];
-        let count = if !channels.is_empty() {
-            channels.len()
-        } else {
-            fallback_channels.len()
-        };
+        self.tracked_tv_cells.insert([cell.x, cell.y, cell.z]);
+
+        let count = self.native_mod_assets.tv_channels.len().max(1);
         let key = ModWorldEntityStore::coord_key(cell.x, cell.y, cell.z);
         let tv = self
             .mod_entity_store
@@ -4120,43 +4243,58 @@ impl McRustStudioHost {
                 block_id: bare.to_owned(),
                 channel_index: 0,
             });
-        tv.channel_index = (tv.channel_index + 1) % count.max(1);
+        tv.channel_index = (tv.channel_index + 1) % count;
         let ch_idx = tv.channel_index;
         self.mod_entity_store_dirty = true;
 
-        let sound_id = if !channels.is_empty() {
-            channels[ch_idx].clone()
+        let (ch_id, ch_label, sound_opt) = if let Some(ch) = self.native_mod_assets.tv_channels.get(ch_idx) {
+            (ch.id.clone(), ch.title.clone(), ch.sound_event.clone())
         } else {
-            fallback_channels[ch_idx].to_owned()
+            (
+                format!("channel_{}", ch_idx + 1),
+                format!("Channel {}", ch_idx + 1),
+                None,
+            )
         };
-        let ch_label = sound_id
-            .rsplit('.')
-            .next()
-            .map(pretty_resource_name)
-            .unwrap_or_else(|| format!("Channel {}", ch_idx + 1));
-        bridge.play_mc_sound(
-            &sound_id,
-            Some([
-                f64::from(cell.x) + 0.5,
-                f64::from(cell.y) + 0.5,
-                f64::from(cell.z) + 0.5,
-            ]),
-            0.9,
-            1.0,
-        );
+        if let Some(snd) = &sound_opt {
+            bridge.play_mc_sound(
+                snd,
+                Some([
+                    f64::from(cell.x) + 0.5,
+                    f64::from(cell.y) + 0.5,
+                    f64::from(cell.z) + 0.5,
+                ]),
+                0.9,
+                1.0,
+            );
+        }
         self.show_mod_toast(format!("TV Channel #{}: {ch_label}", ch_idx + 1), 2.8);
         self.save_mod_entity_store_if_dirty(bridge);
         serde_json::json!({
             "ok": true,
             "cell": [cell.x, cell.y, cell.z],
             "channel_index": ch_idx + 1,
+            "channel_id": ch_id,
             "channel_name": ch_label,
-            "sound": sound_id,
+            "sound": sound_opt,
         })
     }
 
-    /// Ticks active Fase 3 cooking appliances, electricity generators, and HUD toasts every frame.
+    /// Ticks active Fase 3 cooking appliances, electricity generators, native GUI animations, and TV discovery.
     fn step_mod_subsystems_runtime(&mut self, bridge: &mut StudioGameBridge<'_, '_>, dt: f32) {
+        self.state.mod_gui_anim_time_s += dt;
+        if bridge.is_in_world() && !self.tv_scan_done && self.in_world_frames >= 5 {
+            self.tv_scan_done = true;
+            let anchor = bridge
+                .player_pose()
+                .map(|(p, _, _)| IVec3::new(p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32))
+                .unwrap_or_else(|| {
+                    let ws = self.state.world_spawn;
+                    IVec3::new(ws.x.floor() as i32, ws.y.floor() as i32, ws.z.floor() as i32)
+                });
+            self.scan_nearby_televisions(bridge, anchor, 18);
+            self.scan_nearby_televisions(bridge, IVec3::new(0, 64, 1), 12);
+        }
         if let Some((_, rem)) = &mut self.state.mod_overlay_toast {
             *rem -= dt;
             if *rem <= 0.0 {
@@ -4205,6 +4343,7 @@ impl McRustStudioHost {
                         let label = stack.display_name.clone();
                         app.ready_output = Some(stack);
                         app.active_recipe_id = None;
+                        app.active_ingredient_id = None;
                         app.active_recipe_label = None;
                         app.elapsed_s = 0.0;
                         app.duration_s = 0.0;
@@ -4238,7 +4377,9 @@ impl McRustStudioHost {
             let done_snd = match kind.as_str() {
                 "toaster" => "refurbished_furniture:block.toaster.pop",
                 "microwave" => "refurbished_furniture:block.microwave.open",
-                _ => "minecraft:entity.experience_orb.pickup",
+                "freezer" => "refurbished_furniture:block.freezer.open",
+                "frying_pan" => "refurbished_furniture:block.frying_pan.sizzling",
+                _ => "refurbished_furniture:block.stove.open",
             };
             bridge.play_mc_sound(
                 done_snd,
@@ -4248,9 +4389,14 @@ impl McRustStudioHost {
                     f64::from(cell.z) + 0.5,
                 ]),
                 0.95,
-                1.1,
+                1.0,
             );
-            self.show_mod_toast(format!("Ready to collect: {label}!"), 3.2);
+            // In-world appliances (Toaster / Frying Pan) pop their finished item straight to the player!
+            if matches!(kind.as_str(), "toaster" | "frying_pan") {
+                let _ = self.collect_mod_appliance_output(bridge, cell);
+            } else {
+                self.show_mod_toast(format!("Ready to collect: {label}!"), 3.2);
+            }
         }
 
         if self.state.active_mod_overlay.is_some() {
@@ -4366,14 +4512,24 @@ impl McRustStudioHost {
             let dir = Self::mc_look_direction(yaw, pitch);
             if let Some(hit) = bridge.raycast_world(eye, dir, 4.5)
                 && !hit.block_state.starts_with("minecraft:")
-                && let Some(rule) =
-                    find_interaction_rule(&self.mod_behaviors, &hit.block_state, self.modifiers.shift_key())
             {
-                let prompt = rule
-                    .prompt
-                    .clone()
-                    .unwrap_or_else(|| format!("[RMB / F] {}", rule.label));
-                self.state.active_interaction_prompt = Some(prompt);
+                let lower = hit.block_state.to_ascii_lowercase();
+                if lower.contains("television") {
+                    let is_on = Self::block_bool_property(&hit.block_state, "powered").unwrap_or(false);
+                    self.state.active_interaction_prompt = Some(if is_on {
+                        "[RMB / F] Turn TV Off  |  [Shift+RMB] Next Channel".to_owned()
+                    } else {
+                        "[RMB / F] Turn TV On".to_owned()
+                    });
+                } else if let Some(rule) =
+                    find_interaction_rule(&self.mod_behaviors, &hit.block_state, self.modifiers.shift_key())
+                {
+                    let prompt = rule
+                        .prompt
+                        .clone()
+                        .unwrap_or_else(|| format!("[RMB / F] {}", rule.label));
+                    self.state.active_interaction_prompt = Some(prompt);
+                }
             }
         }
     }
@@ -4502,13 +4658,42 @@ impl McRustStudioHost {
             }));
         }
 
-        // Fase 3 Television: if already powered ON and normal-clicked in Play Mode, cycle live channels!
-        if bare_lower.contains("television")
-            && open_overlay
-            && !sneaking
-            && Self::block_bool_property(&before, "powered").unwrap_or(false)
+        // 1:1 Native Television: Normal click toggles ON/OFF (lighting up the real animated 3D CRT screen
+        // + playing original JAR channel audio); Shift+Click cycles through all real JAR TV channels!
+        if bare_lower.contains("television") {
+            if sneaking {
+                return Some(self.cycle_mod_television_channel(bridge, cell));
+            } else {
+                return Some(self.toggle_mod_television_power(bridge, cell));
+            }
+        }
+
+        // 1:1 Native Direct In-World Kitchen Blocks (NO fake popup windows — these work directly in 3D!):
+        if open_overlay
+            && (bare_lower.contains("toaster")
+                || bare_lower.contains("frying_pan")
+                || bare_lower.contains("grill"))
+            && let Ok(res) = self.start_mod_appliance_cooking(bridge, cell, None)
         {
-            return Some(self.cycle_mod_television_channel(bridge, cell));
+            return Some(res);
+        }
+        if open_overlay && bare_lower.contains("cutting_board") {
+            bridge.play_mc_sound(
+                "refurbished_furniture:item.knife.chop",
+                Some([
+                    f64::from(cell.x) + 0.5,
+                    f64::from(cell.y) + 0.5,
+                    f64::from(cell.z) + 0.5,
+                ]),
+                0.85,
+                1.0,
+            );
+            return Some(serde_json::json!({
+                "ok": true,
+                "cell": [cell.x, cell.y, cell.z],
+                "action_kind": "cutting_board_chop",
+                "sound": "refurbished_furniture:item.knife.chop",
+            }));
         }
 
         let rule = find_interaction_rule(&self.mod_behaviors, &before, sneaking)?.clone();
@@ -6393,6 +6578,9 @@ impl McRustStudioHost {
                         .bulk_edit_blocks_fast(&edits)
                         .map_err(|e| format!("Horizon bulk_edit_blocks_fast failed: {e}"))?;
                     for (pos, block_id) in edits {
+                        if block_id.to_ascii_lowercase().contains("television") {
+                            self.tracked_tv_cells.insert([pos.x, pos.y, pos.z]);
+                        }
                         self.state
                             .sequence
                             .upsert_world_edit(pos.x, pos.y, pos.z, block_id);
@@ -8433,6 +8621,11 @@ impl McRustStudioHost {
                     let in_play = self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon;
                     match bridge.bulk_edit_blocks(&edits) {
                         Ok(deltas) => {
+                            for (pos, _old, new_state) in &deltas {
+                                if new_state.to_ascii_lowercase().contains("television") {
+                                    self.tracked_tv_cells.insert([pos.x, pos.y, pos.z]);
+                                }
+                            }
                             let count = deltas.len();
                             if in_play {
                                 // Record pre-mutation block states into PIE WorldChangeJournal so Stop reverts them!
@@ -9081,6 +9274,12 @@ impl McRustStudioHost {
                 }
                 StudioCommand::ModSmartHomeToggleDevice { cell } => {
                     let c = IVec3::new(cell[0], cell[1], cell[2]);
+                    bridge.play_mc_sound(
+                        "refurbished_furniture:ui.paddle_ball.retro_click",
+                        None,
+                        0.75,
+                        1.0,
+                    );
                     let _ = self.trigger_mod_block_interaction(bridge, c, false, false, false);
                     self.refresh_active_mod_overlay_view(bridge);
                 }
@@ -10773,6 +10972,54 @@ impl McRustStudioHost {
             }
         }
 
+        // 3c. Live 1:1 Native 3D Animated Television Screens (`textures/tv_channels/*.png` + `.mcmeta`)
+        //     + subtle colored CRT screen glow cast into Horizon's dynamic light grid!
+        if !self.tracked_tv_cells.is_empty() && !self.native_mod_assets.tv_channels.is_empty() {
+            for &[tx, ty, tz] in &self.tracked_tv_cells {
+                let tv_cell = IVec3::new(tx, ty, tz);
+                let st = bridge.get_block_state(tv_cell);
+                if st.starts_with("minecraft:") || !st.to_ascii_lowercase().contains("television") {
+                    continue;
+                }
+                if Self::block_bool_property(&st, "powered") != Some(true) {
+                    continue;
+                }
+                let facing = Self::block_string_property(&st, "facing").unwrap_or("north");
+                let key = ModWorldEntityStore::coord_key(tv_cell.x, tv_cell.y, tv_cell.z);
+                let ch_idx = self
+                    .mod_entity_store
+                    .televisions
+                    .get(&key)
+                    .map(|t| t.channel_index)
+                    .unwrap_or(0);
+                let strip = &self.native_mod_assets.tv_channels
+                    [ch_idx % self.native_mod_assets.tv_channels.len()];
+                let (glow_pos, avg_rgb) = push_animated_tv_screen_quads(
+                    &mut inject.extra_entity_verts,
+                    tv_cell,
+                    facing,
+                    strip,
+                    self.elapsed_time,
+                    white_uv,
+                    cam_pos_f32,
+                );
+                let r = (avg_rgb[0] * 255.0).round() as u32;
+                let g = (avg_rgb[1] * 255.0).round() as u32;
+                let b = (avg_rgb[2] * 255.0).round() as u32;
+                let rgb_hex = (r << 16) | (g << 8) | b;
+                raw_light_sources.push((
+                    [
+                        f64::from(glow_pos.x),
+                        f64::from(glow_pos.y),
+                        f64::from(glow_pos.z),
+                    ],
+                    rgb_hex,
+                    5.0,
+                    0.55,
+                ));
+            }
+        }
+
         if !raw_light_sources.is_empty() {
             inject.colored_lights =
                 dynamic_light::select_colored(raw_light_sources.into_iter(), main_cam_pos);
@@ -11688,6 +11935,13 @@ impl StudioHost for McRustStudioHost {
         self.skin_atlas.load_vanilla_skins(bridge.resources_dir());
         self.refresh_mc_sound_catalog(bridge);
         self.refresh_imported_mods_state();
+        self.native_mod_assets.load_all(
+            &egui_ctx,
+            &self.config.project_root,
+            &self.imported_mods_root(),
+            bridge.resources_dir(),
+        );
+        self.state.native_mod_textures = self.native_mod_assets.texture_ids.clone();
 
         self.gpu = Some(GpuUiRuntime {
             surface,

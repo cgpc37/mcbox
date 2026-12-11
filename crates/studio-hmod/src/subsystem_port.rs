@@ -232,6 +232,8 @@ pub struct ModApplianceData {
     pub block_id: String,
     pub appliance_kind: String,
     pub active_recipe_id: Option<String>,
+    #[serde(default)]
+    pub active_ingredient_id: Option<String>,
     pub active_recipe_label: Option<String>,
     pub active_result_id: Option<String>,
     pub elapsed_s: f32,
@@ -345,6 +347,7 @@ impl ModWorldEntityStore {
                 block_id: bare.to_owned(),
                 appliance_kind: classify_appliance_block_kind(path).to_owned(),
                 active_recipe_id: None,
+                active_ingredient_id: None,
                 active_recipe_label: None,
                 active_result_id: None,
                 elapsed_s: 0.0,

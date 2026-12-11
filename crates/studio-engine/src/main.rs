@@ -15,6 +15,7 @@ mod ffmpeg_export;
 mod hooks;
 mod host;
 mod mc_sound_prepare;
+mod mod_native_assets;
 mod overlay_geometry;
 mod postfx_pass;
 mod standalone_export;
