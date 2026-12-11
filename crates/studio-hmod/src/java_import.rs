@@ -725,6 +725,17 @@ pub fn import_java_mod_jar(
     reg.mods.sort_by(|a, b| a.mod_id.cmp(&b.mod_id));
     save_imported_mods_registry(imported_mods_root, &reg)?;
 
+    // 10. Synthesize editable Tier-2A default interaction behaviors (`.behaviors.json`) if absent.
+    let behaviors_path = crate::mod_behaviors::behaviors_file_path(imported_mods_root, &report.mod_id);
+    if !behaviors_path.is_file() {
+        let pack = crate::mod_behaviors::synthesize_default_behaviors_for_dev_mod(
+            &report.mod_id,
+            &report.dev_mod_dir,
+            &report.jar_cache_path,
+        );
+        let _ = crate::mod_behaviors::save_mod_behaviors(imported_mods_root, &pack);
+    }
+
     Ok(report)
 }
 

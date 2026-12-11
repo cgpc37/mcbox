@@ -28,6 +28,7 @@ horizon-mod-package = { path = "../../vendor/horizon/crates/horizon-mod-package"
 horizon-mod-points = { path = "../../vendor/horizon/crates/horizon-mod-points" }
 horizon-mod-render = { path = "../../vendor/horizon/crates/horizon-mod-render" }
 horizon-mod-vocab = { path = "../../vendor/horizon/crates/horizon-mod-vocab" }
+horizon-mod-wasm = { path = "../../vendor/horizon/crates/horizon-mod-wasm" }
 horizon-world = { path = "../../vendor/horizon/crates/horizon-world" }
 serde.workspace = true
 serde_json.workspace = true

@@ -714,6 +714,9 @@ pub fn mcp_tool_name_to_rpc_method(tool_name: &str) -> String {
         "studio_override_sfx" => "studio.override_sfx".to_string(),
         "studio_list_imported_mods" => "studio.list_imported_mods".to_string(),
         "studio_import_java_mod" => "studio.import_java_mod".to_string(),
+        "studio_list_mod_behaviors" => "studio.list_mod_behaviors".to_string(),
+        "studio_attach_mod_behavior" => "studio.attach_mod_behavior".to_string(),
+        "studio_interact_block" => "studio.interact_block".to_string(),
         other => {
             if let Some(rest) = other.strip_prefix("studio_") {
                 format!("studio.{rest}")
@@ -724,7 +727,7 @@ pub fn mcp_tool_name_to_rpc_method(tool_name: &str) -> String {
     }
 }
 
-/// Returns the complete MCP-compliant JSON array of all 21 MC Rust Studio tools
+/// Returns the complete MCP-compliant JSON array of all 24 MC Rust Studio tools
 /// (`name`, `description`, and JSON Schema `inputSchema`).
 pub fn studio_mcp_tool_definitions() -> Value {
     let vec3_number = || {
@@ -1237,6 +1240,68 @@ pub fn studio_mcp_tool_definitions() -> Value {
                     }
                 },
                 "required": ["jar_path"]
+            }
+        },
+        {
+            "name": "studio_list_mod_behaviors",
+            "description": "List active Tier-2A interactive block behavior rules (ToggleProperty, CycleProperty, Seat, BouncePad, PlaySoundEffect, TriggerLogicEvent) loaded for imported Java mods (RPC: studio.list_mod_behaviors).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mod_id": {
+                        "type": "string",
+                        "description": "Optional mod_id filter (e.g. 'refurbished_furniture')."
+                    }
+                },
+                "required": []
+            }
+        },
+        {
+            "name": "studio_attach_mod_behavior",
+            "description": "Attach, update, or remove a persistent Tier-2A block behavior rule in .local/imported-mods/<mod_id>.behaviors.json so AI Chat or creators can add interactive toggling, seating, bounce pads, sounds, particles, or Node Graph/Rhai events to any imported Java mod block live without recompiling (RPC: studio.attach_mod_behavior).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mod_id": { "type": "string", "description": "Target imported mod ID (e.g. 'refurbished_furniture')." },
+                    "id": { "type": "string", "description": "Unique rule ID inside the mod's behavior pack." },
+                    "remove": { "type": "boolean", "description": "When true, deletes the rule matching `id`." },
+                    "label": { "type": "string", "description": "Human-readable action label." },
+                    "block_pattern": { "type": "string", "description": "Exact block ID or wildcard glob (e.g. 'refurbished_furniture:*_lamp')." },
+                    "action_kind": {
+                        "type": "string",
+                        "enum": ["toggle_property", "cycle_property", "seat", "bounce_pad", "play_sound_effect", "trigger_logic_event"],
+                        "description": "Interaction action type."
+                    },
+                    "property": { "type": "string", "description": "Target BlockState property name for toggle_property / cycle_property." },
+                    "values": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Ordered value list for cycle_property."
+                    },
+                    "seat_y_offset": { "type": "number", "description": "Seat vertical offset in blocks for seat (default 0.46)." },
+                    "bounce_velocity": { "type": "number", "description": "Upward bounce velocity in blocks/tick for bounce_pad (default 0.88)." },
+                    "event_name": { "type": "string", "description": "Custom Studio Logic/Rhai event name for trigger_logic_event." },
+                    "require_sneak": { "type": "boolean", "description": "Trigger on Shift+Click instead of normal click (default false)." },
+                    "sound_on": { "type": "string", "description": "Optional 3D sound event ID played on activation / true state." },
+                    "sound_off": { "type": "string", "description": "Optional 3D sound event ID played on false state / dismount." },
+                    "particle": { "type": "string", "description": "Optional particle ID (e.g. 'minecraft:note', 'minecraft:splash')." },
+                    "prompt": { "type": "string", "description": "Optional HUD prompt string shown when aiming at the block." }
+                },
+                "required": ["mod_id", "id"]
+            }
+        },
+        {
+            "name": "studio_interact_block",
+            "description": "Trigger a live Tier-2A mod block interaction at world coordinates (x, y, z) — mutating its BlockState live in Horizon, emitting dynamic light changes, playing the mod's 3D sound, spawning particles, or firing Node Graph events (RPC: studio.interact_block).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": { "type": "integer", "description": "World block X coordinate." },
+                    "y": { "type": "integer", "description": "World block Y coordinate." },
+                    "z": { "type": "integer", "description": "World block Z coordinate." },
+                    "sneak": { "type": "boolean", "description": "Simulate Shift+Click (sneak interaction, default false)." }
+                },
+                "required": ["x", "y", "z"]
             }
         }
     ])
@@ -3239,10 +3304,10 @@ mod tests {
     }
 
     #[test]
-    fn mcp_tool_catalog_has_all_21_tools_with_valid_schemas() {
+    fn mcp_tool_catalog_has_all_24_tools_with_valid_schemas() {
         let catalog = studio_mcp_tool_definitions();
         let tools = catalog.as_array().expect("tool catalog must be a JSON array");
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 24);
 
         let expected = [
             ("studio_get_state", "studio.get_state"),
@@ -3266,6 +3331,9 @@ mod tests {
             ("studio_override_sfx", "studio.override_sfx"),
             ("studio_list_imported_mods", "studio.list_imported_mods"),
             ("studio_import_java_mod", "studio.import_java_mod"),
+            ("studio_list_mod_behaviors", "studio.list_mod_behaviors"),
+            ("studio_attach_mod_behavior", "studio.attach_mod_behavior"),
+            ("studio_interact_block", "studio.interact_block"),
         ];
 
         for (idx, (expected_name, expected_rpc)) in expected.iter().enumerate() {

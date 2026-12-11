@@ -24,7 +24,6 @@ use crate::hooks::{StudioHooks, new_event_queue};
 use crate::host::{McRustStudioHost, StudioLaunchConfig};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use studio_cinematics::PostFxPreset;
 use studio_editor::ui::{StudioShowcaseKind, ViewportLayoutPreset, Workspace};
 use studio_world::seed_from_text;
@@ -97,20 +96,31 @@ fn main() {
 
     horizon_client::entry::start_with_studio_host(
         native,
-        move |_native, _launch| {
-            // Install our in-process `mod_api::Hooks` listener so real Minecraft 26.3
-            // break_block / entity_place / entity_interact events stream live to Studio Logic/Rhai.
-            let mods: mod_api::Mods = Arc::from([mod_api::ModEntry::new(
+        move |_native, launch| {
+            use mod_api::__private::game::Fields as _;
+            // Load any installed sandboxed Horizon WebAssembly (`mod.wasm`) mods alongside
+            // MC Rust Studio's in-process `StudioHooks` bridge.
+            let mut wasm =
+                horizon_mod_wasm::load_installed(launch, &horizon_client::logging::player_dir());
+            let mut mods: Vec<mod_api::ModEntry> = Vec::with_capacity(1 + wasm.mods.len());
+            mods.push(mod_api::ModEntry::new(
                 "mc_rust_studio",
                 Box::new(StudioHooks::new(hooks_queue)),
-            )]);
-            mod_api::__private::install(mods);
-            (vec!["mc_rust_studio"], ())
+            ));
+            mods.extend(std::mem::take(&mut wasm.mods));
+
+            let ids: Vec<&'static str> = mods.iter().map(|entry| entry.fields().id).collect();
+            mod_api::__private::install(mods.into());
+            (ids, wasm)
         },
         horizon_client::entry::CodeRuntime {
-            initialize: |_| {},
-            refusal: |_| None,
-            startup_refused: |_| false,
+            initialize: horizon_mod_wasm::initialize,
+            refusal: |id| horizon_mod_wasm::refusal(id).map(|reason| reason.to_string()),
+            startup_refused: |id| {
+                horizon_mod_wasm::refused()
+                    .iter()
+                    .any(|(owner, _)| owner == id)
+            },
         },
         startup,
         studio_host,

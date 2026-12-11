@@ -94,6 +94,11 @@ use studio_hmod::java_import::{
     JavaModImportReport, import_java_mod_jar, load_import_report, load_imported_mods_registry,
     set_imported_mod_enabled,
 };
+use studio_hmod::mod_behaviors::{
+    ModBehaviorPack, ModBlockAction, ModBlockBehaviorRule, apply_block_state_action,
+    find_bounce_rule, find_interaction_rule, load_or_synthesize_mod_behaviors,
+    remove_behavior_rule, save_mod_behaviors, upsert_behavior_rule,
+};
 use studio_hmod::{StudioModProject, export_dev_mod_dir, export_hmod_archive};
 use studio_logic::{LogicEffect, LogicEvent, NodeKind};
 use studio_rigging::skin::SkinAtlas;
@@ -211,6 +216,14 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 #[cfg(not(target_os = "windows"))]
 fn pick_jar_file_blocking() -> Option<PathBuf> {
     None
+}
+
+/// Active player seat state when sitting on an imported mod chair, sofa, stool, toilet, or bath.
+#[derive(Clone, Debug)]
+struct ActiveModSeat {
+    cell: IVec3,
+    y_offset: f32,
+    sound_off: Option<String>,
 }
 
 /// Computes equal-power stereo `(gain_l, gain_r)` from linear `gain` and pan in `-1.0..=1.0`.
@@ -511,6 +524,12 @@ pub struct McRustStudioHost {
     jar_file_picker_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     current_music_mode: MusicMode,
 
+    // Tier-2A universal data-driven mod block interactivity runtime (seating, toggles, bounce pads)
+    mod_behaviors: Vec<ModBehaviorPack>,
+    active_mod_seat: Option<ActiveModSeat>,
+    mod_interact_cooldown_s: f32,
+    mod_bounce_cooldown_s: f32,
+
     // Automated screenshot / smoke / offline FFmpeg export state
     pending_ui_screenshot: Option<PathBuf>,
     screenshot_taken: bool,
@@ -626,6 +645,10 @@ impl McRustStudioHost {
             audio_file_picker_rx: None,
             jar_file_picker_rx: None,
             current_music_mode: MusicMode::Off,
+            mod_behaviors: Vec::new(),
+            active_mod_seat: None,
+            mod_interact_cooldown_s: 0.0,
+            mod_bounce_cooldown_s: 0.0,
             pending_ui_screenshot,
             screenshot_taken: false,
             auto_demo_triggered: false,
@@ -2013,10 +2036,18 @@ impl McRustStudioHost {
             .join("jars")
     }
 
-    /// Synchronizes `state.imported_mods` from `.local/imported-mods/registry.json`.
+    /// Synchronizes `state.imported_mods` from `.local/imported-mods/registry.json` and loads
+    /// (or auto-synthesizes) each enabled mod's Tier-2A `.behaviors.json` pack.
     fn refresh_imported_mods_state(&mut self) {
         let imported_root = self.imported_mods_root();
         let reg = load_imported_mods_registry(&imported_root);
+        let mut packs = Vec::new();
+        for m in &reg.mods {
+            if m.enabled {
+                packs.push(load_or_synthesize_mod_behaviors(&imported_root, m));
+            }
+        }
+        self.mod_behaviors = packs;
         self.state.imported_mods = reg
             .mods
             .into_iter()
@@ -3365,13 +3396,297 @@ impl McRustStudioHost {
         }
     }
 
+    /// Computes a normalized world look direction from Minecraft yaw/pitch degrees.
+    fn mc_look_direction(yaw_deg: f32, pitch_deg: f32) -> DVec3 {
+        let yaw = f64::from(yaw_deg).to_radians();
+        let pitch = f64::from(pitch_deg).to_radians();
+        let cos_p = pitch.cos();
+        DVec3::new(-yaw.sin() * cos_p, -pitch.sin(), yaw.cos() * cos_p).normalize_or(DVec3::Z)
+    }
+
+    /// Steps universal Tier-2A imported mod behaviors in Play Mode: active seat pose locking,
+    /// hover HUD interaction prompts, and passive bounce pads (trampolines).
+    fn step_mod_behaviors_runtime(&mut self, bridge: &mut StudioGameBridge<'_, '_>, dt: f32) {
+        self.mod_interact_cooldown_s = (self.mod_interact_cooldown_s - dt).max(0.0);
+        self.mod_bounce_cooldown_s = (self.mod_bounce_cooldown_s - dt).max(0.0);
+
+        let in_play = self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+            && bridge.is_in_world()
+            && !self.state.surfer_active
+            && !self.state.doom_active
+            && !self.state.fishing_active
+            && !self.state.dungeons_active;
+        if !in_play {
+            self.active_mod_seat = None;
+            return;
+        }
+
+        // 1. Active seating controller (chairs, sofas, stools, benches, toilets, baths)
+        if let Some(seat) = self.active_mod_seat.clone() {
+            let block_now = bridge.get_block_state(seat.cell);
+            if block_now == "minecraft:air" || block_now.is_empty() {
+                self.active_mod_seat = None;
+            } else if let Some((_, yaw, pitch)) = bridge.player_pose() {
+                let target = DVec3::new(
+                    f64::from(seat.cell.x) + 0.5,
+                    f64::from(seat.cell.y) + f64::from(seat.y_offset),
+                    f64::from(seat.cell.z) + 0.5,
+                );
+                bridge.set_player_pose(target, yaw, pitch, Some(DVec3::ZERO));
+                self.state.active_interaction_prompt =
+                    Some("[Shift / Space / F] Stand Up".to_owned());
+                return;
+            }
+        }
+
+        if self.mod_behaviors.is_empty() {
+            return;
+        }
+        let Some((pos, yaw, pitch)) = bridge.player_pose() else {
+            return;
+        };
+
+        // 2. Passive BouncePad check under player feet (trampolines / launch pads)
+        if self.mod_bounce_cooldown_s <= 0.0 {
+            let feet_cells = [
+                IVec3::new(
+                    pos.x.floor() as i32,
+                    (pos.y - 0.15).floor() as i32,
+                    pos.z.floor() as i32,
+                ),
+                IVec3::new(
+                    pos.x.floor() as i32,
+                    pos.y.floor() as i32,
+                    pos.z.floor() as i32,
+                ),
+            ];
+            for cell in feet_cells {
+                let state_str = bridge.get_block_state(cell);
+                if state_str.starts_with("minecraft:") {
+                    continue;
+                }
+                if let Some(rule) = find_bounce_rule(&self.mod_behaviors, &state_str).cloned()
+                    && let ModBlockAction::BouncePad { bounce_velocity } = rule.action
+                {
+                    let launch_pos = pos + DVec3::new(0.0, 0.28, 0.0);
+                    bridge.set_player_pose(
+                        launch_pos,
+                        yaw,
+                        pitch,
+                        Some(DVec3::new(0.0, f64::from(bounce_velocity.clamp(0.25, 2.5)), 0.0)),
+                    );
+                    let sound_pos = [
+                        f64::from(cell.x) + 0.5,
+                        f64::from(cell.y) + 0.5,
+                        f64::from(cell.z) + 0.5,
+                    ];
+                    if let Some(snd) = &rule.sound_on {
+                        bridge.play_mc_sound(snd, Some(sound_pos), 0.95, 1.0);
+                    }
+                    if let Some(particle) = &rule.particle {
+                        let _ = bridge.run_command_async(&format!(
+                            "particle {particle} {:.2} {:.2} {:.2} 0.25 0.15 0.25 0.05 8",
+                            sound_pos[0],
+                            f64::from(cell.y) + 0.8,
+                            sound_pos[2]
+                        ));
+                    }
+                    self.mod_bounce_cooldown_s = 0.45;
+                    break;
+                }
+            }
+        }
+
+        // 3. Hover HUD interaction prompt when aiming at an interactive mod block
+        if self.state.active_interaction_prompt.is_none()
+            && !self.state.has_open_dialogue()
+            && !self.state.show_main_menu
+            && !self.state.rpg_inventory_open
+            && self.state.rpg_active_shop.is_none()
+            && !self.state.standalone_pause_open
+        {
+            let eye = pos + DVec3::new(0.0, 1.62, 0.0);
+            let dir = Self::mc_look_direction(yaw, pitch);
+            if let Some(hit) = bridge.raycast_world(eye, dir, 4.5)
+                && !hit.block_state.starts_with("minecraft:")
+                && let Some(rule) =
+                    find_interaction_rule(&self.mod_behaviors, &hit.block_state, self.modifiers.shift_key())
+            {
+                let prompt = rule
+                    .prompt
+                    .clone()
+                    .unwrap_or_else(|| format!("[RMB / F] {}", rule.label));
+                self.state.active_interaction_prompt = Some(prompt);
+            }
+        }
+    }
+
+    /// Dismounts the player cleanly from an active mod furniture seat.
+    fn dismount_active_mod_seat(&mut self, bridge: &mut StudioGameBridge<'_, '_>) -> bool {
+        let Some(seat) = self.active_mod_seat.take() else {
+            return false;
+        };
+        if let Some((_, yaw, pitch)) = bridge.player_pose() {
+            let stand_pos = DVec3::new(
+                f64::from(seat.cell.x) + 0.5,
+                f64::from(seat.cell.y) + 1.05,
+                f64::from(seat.cell.z) + 0.5,
+            );
+            bridge.set_player_pose(stand_pos, yaw, pitch, Some(DVec3::new(0.0, 0.14, 0.0)));
+        }
+        if let Some(snd) = &seat.sound_off {
+            bridge.play_mc_sound(
+                snd,
+                Some([
+                    f64::from(seat.cell.x) + 0.5,
+                    f64::from(seat.cell.y) + 0.5,
+                    f64::from(seat.cell.z) + 0.5,
+                ]),
+                0.85,
+                1.0,
+            );
+        }
+        self.state.active_interaction_prompt = None;
+        true
+    }
+
+    /// Triggers any matching Tier-2A mod behavior rule at `cell` (works in Play Mode via RMB / [F]
+    /// as well as headless/Editor automation via `studio.interact_block` MCP RPC).
+    fn trigger_mod_block_interaction(
+        &mut self,
+        bridge: &mut StudioGameBridge<'_, '_>,
+        cell: IVec3,
+        sneaking: bool,
+        allow_seat: bool,
+    ) -> Option<serde_json::Value> {
+        if self.mod_behaviors.is_empty() {
+            return None;
+        }
+        let before = bridge.get_block_state(cell);
+        if before == "minecraft:air" || before.is_empty() {
+            return None;
+        }
+        let rule = find_interaction_rule(&self.mod_behaviors, &before, sneaking)?.clone();
+        let center = [
+            f64::from(cell.x) + 0.5,
+            f64::from(cell.y) + 0.5,
+            f64::from(cell.z) + 0.5,
+        ];
+
+        let mut after = before.clone();
+        let mut turned_on = true;
+        let mut chosen_sound: Option<String> = rule.sound_on.clone();
+        let action_kind = match &rule.action {
+            ModBlockAction::ToggleProperty { .. } => {
+                let trans = apply_block_state_action(&before, &rule.action)?;
+                let _ = bridge.bulk_edit_blocks_fast(&[(cell, trans.after.clone())]);
+                after = trans.after;
+                turned_on = trans.turned_on;
+                chosen_sound = if turned_on {
+                    rule.sound_on.clone()
+                } else {
+                    rule.sound_off.clone().or_else(|| rule.sound_on.clone())
+                };
+                "toggle_property"
+            }
+            ModBlockAction::CycleProperty { .. } => {
+                let trans = apply_block_state_action(&before, &rule.action)?;
+                let _ = bridge.bulk_edit_blocks_fast(&[(cell, trans.after.clone())]);
+                after = trans.after;
+                turned_on = true;
+                "cycle_property"
+            }
+            ModBlockAction::Seat { seat_y_offset } => {
+                if allow_seat {
+                    if self.active_mod_seat.as_ref().is_some_and(|s| s.cell == cell) {
+                        self.dismount_active_mod_seat(bridge);
+                        turned_on = false;
+                        chosen_sound = rule.sound_off.clone();
+                    } else {
+                        if let Some((_, yaw, pitch)) = bridge.player_pose() {
+                            bridge.set_player_pose(
+                                DVec3::new(center[0], f64::from(cell.y) + f64::from(*seat_y_offset), center[2]),
+                                yaw,
+                                pitch,
+                                Some(DVec3::ZERO),
+                            );
+                        }
+                        self.active_mod_seat = Some(ActiveModSeat {
+                            cell,
+                            y_offset: *seat_y_offset,
+                            sound_off: rule.sound_off.clone().or_else(|| rule.sound_on.clone()),
+                        });
+                    }
+                }
+                "seat"
+            }
+            ModBlockAction::PlaySoundEffect => "play_sound_effect",
+            ModBlockAction::TriggerLogicEvent { event_name } => {
+                let mut payload = BTreeMap::new();
+                payload.insert("x".to_owned(), studio_logic::Value::Number(f64::from(cell.x)));
+                payload.insert("y".to_owned(), studio_logic::Value::Number(f64::from(cell.y)));
+                payload.insert("z".to_owned(), studio_logic::Value::Number(f64::from(cell.z)));
+                payload.insert("block".to_owned(), studio_logic::Value::Text(before.clone()));
+                self.state.dispatch_live_mc_event(LogicEvent::Custom {
+                    name: event_name.clone(),
+                    payload,
+                });
+                "trigger_logic_event"
+            }
+            ModBlockAction::BouncePad { .. } => return None,
+        };
+
+        if let Some(snd) = &chosen_sound {
+            bridge.play_mc_sound(snd, Some(center), 0.9, 1.0);
+        }
+        if let Some(particle) = &rule.particle {
+            let _ = bridge.run_command_async(&format!(
+                "particle {particle} {:.2} {:.2} {:.2} 0.2 0.2 0.2 0.04 6",
+                center[0],
+                f64::from(cell.y) + 0.95,
+                center[2]
+            ));
+        }
+
+        self.state.status_message = format!("{} ({})", rule.label, after);
+        Some(serde_json::json!({
+            "ok": true,
+            "cell": [cell.x, cell.y, cell.z],
+            "rule_id": rule.id,
+            "label": rule.label,
+            "action_kind": action_kind,
+            "before": before,
+            "after": after,
+            "turned_on": turned_on,
+            "sound": chosen_sound,
+            "particle": rule.particle,
+            "seated": self.active_mod_seat.as_ref().is_some_and(|s| s.cell == cell),
+        }))
+    }
+
     /// Executes the nearest `[E]` interaction when the player presses `E` in Play Mode.
     fn trigger_nearest_interaction(&mut self, bridge: &mut StudioGameBridge<'_, '_>) -> bool {
-        let Some((pos, _, _)) = bridge.player_pose() else {
+        let Some((pos, yaw, pitch)) = bridge.player_pose() else {
             return false;
         };
         let p = Vec3::new(pos.x as f32, pos.y as f32, pos.z as f32);
         let Some((idx, _)) = self.state.npc_world.nearest_prompt_interaction(p) else {
+            // Fall back to interactive imported mod block under crosshair!
+            let eye = pos + DVec3::new(0.0, 1.62, 0.0);
+            let dir = Self::mc_look_direction(yaw, pitch);
+            if let Some(hit) = bridge.raycast_world(eye, dir, 4.5)
+                && self
+                    .trigger_mod_block_interaction(
+                        bridge,
+                        hit.cell,
+                        self.modifiers.shift_key(),
+                        true,
+                    )
+                    .is_some()
+            {
+                self.mod_interact_cooldown_s = 0.14;
+                return true;
+            }
             return false;
         };
         let inter = self.state.npc_world.interactions[idx].clone();
@@ -6238,6 +6553,222 @@ impl McRustStudioHost {
                     "summary": summary,
                     "report": report,
                 }))
+            }
+            "studio.list_mod_behaviors" => {
+                let mod_filter = params
+                    .get("mod_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty());
+                let packs: Vec<&ModBehaviorPack> = self
+                    .mod_behaviors
+                    .iter()
+                    .filter(|p| {
+                        mod_filter
+                            .as_deref()
+                            .is_none_or(|f| p.mod_id.eq_ignore_ascii_case(f))
+                    })
+                    .collect();
+                let total_rules: usize = packs.iter().map(|p| p.rules.len()).sum();
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "pack_count": packs.len(),
+                    "total_rules": total_rules,
+                    "packs": packs,
+                }))
+            }
+            "studio.attach_mod_behavior" => {
+                let mod_id = params
+                    .get("mod_id")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "studio.attach_mod_behavior requires `mod_id`".to_owned())?
+                    .trim()
+                    .to_owned();
+                let rule_id = params
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "studio.attach_mod_behavior requires `id`".to_owned())?
+                    .trim()
+                    .to_owned();
+                if mod_id.is_empty() || rule_id.is_empty() {
+                    return Err("`mod_id` and `id` cannot be empty".to_owned());
+                }
+                let remove = params
+                    .get("remove")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let imported_root = self.imported_mods_root();
+                let pack_idx = if let Some(idx) = self
+                    .mod_behaviors
+                    .iter()
+                    .position(|p| p.mod_id.eq_ignore_ascii_case(&mod_id))
+                {
+                    idx
+                } else {
+                    self.mod_behaviors.push(ModBehaviorPack {
+                        mod_id: mod_id.clone(),
+                        rules: Vec::new(),
+                    });
+                    self.mod_behaviors.len() - 1
+                };
+                if remove {
+                    let removed = remove_behavior_rule(&mut self.mod_behaviors[pack_idx], &rule_id);
+                    let saved = save_mod_behaviors(&imported_root, &self.mod_behaviors[pack_idx])?;
+                    return Ok(serde_json::json!({
+                        "ok": true,
+                        "mod_id": mod_id,
+                        "id": rule_id,
+                        "removed": removed,
+                        "file": saved.display().to_string(),
+                    }));
+                }
+
+                let block_pattern = params
+                    .get("block_pattern")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "studio.attach_mod_behavior requires `block_pattern`".to_owned())?
+                    .trim()
+                    .to_owned();
+                let action_kind = params
+                    .get("action_kind")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "studio.attach_mod_behavior requires `action_kind`".to_owned())?
+                    .trim()
+                    .to_ascii_lowercase();
+                let action = match action_kind.as_str() {
+                    "toggle_property" => {
+                        let property = params
+                            .get("property")
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or_else(|| "toggle_property requires `property`".to_owned())?
+                            .trim()
+                            .to_owned();
+                        ModBlockAction::ToggleProperty { property }
+                    }
+                    "cycle_property" => {
+                        let property = params
+                            .get("property")
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or_else(|| "cycle_property requires `property`".to_owned())?
+                            .trim()
+                            .to_owned();
+                        let values: Vec<String> = params
+                            .get("values")
+                            .and_then(serde_json::Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|v| v.as_str().map(str::to_owned))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if values.len() < 2 {
+                            return Err("cycle_property requires at least 2 `values`".to_owned());
+                        }
+                        ModBlockAction::CycleProperty { property, values }
+                    }
+                    "seat" => ModBlockAction::Seat {
+                        seat_y_offset: params
+                            .get("seat_y_offset")
+                            .and_then(serde_json::Value::as_f64)
+                            .unwrap_or(0.46) as f32,
+                    },
+                    "bounce_pad" => ModBlockAction::BouncePad {
+                        bounce_velocity: params
+                            .get("bounce_velocity")
+                            .and_then(serde_json::Value::as_f64)
+                            .unwrap_or(0.88) as f32,
+                    },
+                    "play_sound_effect" => ModBlockAction::PlaySoundEffect,
+                    "trigger_logic_event" => {
+                        let event_name = params
+                            .get("event_name")
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or_else(|| "trigger_logic_event requires `event_name`".to_owned())?
+                            .trim()
+                            .to_owned();
+                        ModBlockAction::TriggerLogicEvent { event_name }
+                    }
+                    other => {
+                        return Err(format!("Unknown action_kind `{other}`"));
+                    }
+                };
+                let label = params
+                    .get("label")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| rule_id.clone());
+                let rule = ModBlockBehaviorRule {
+                    id: rule_id.clone(),
+                    label,
+                    block_pattern,
+                    require_sneak: params
+                        .get("require_sneak")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
+                    action,
+                    sound_on: params
+                        .get("sound_on")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty()),
+                    sound_off: params
+                        .get("sound_off")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty()),
+                    particle: params
+                        .get("particle")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty()),
+                    prompt: params
+                        .get("prompt")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty()),
+                };
+                upsert_behavior_rule(&mut self.mod_behaviors[pack_idx], rule.clone());
+                let saved = save_mod_behaviors(&imported_root, &self.mod_behaviors[pack_idx])?;
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "mod_id": mod_id,
+                    "rule": rule,
+                    "file": saved.display().to_string(),
+                }))
+            }
+            "studio.interact_block" => {
+                let x = params
+                    .get("x")
+                    .and_then(serde_json::Value::as_i64)
+                    .ok_or_else(|| "studio.interact_block requires integer `x`".to_owned())?
+                    as i32;
+                let y = params
+                    .get("y")
+                    .and_then(serde_json::Value::as_i64)
+                    .ok_or_else(|| "studio.interact_block requires integer `y`".to_owned())?
+                    as i32;
+                let z = params
+                    .get("z")
+                    .and_then(serde_json::Value::as_i64)
+                    .ok_or_else(|| "studio.interact_block requires integer `z`".to_owned())?
+                    as i32;
+                let sneak = params
+                    .get("sneak")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let cell = IVec3::new(x, y, z);
+                let before = bridge.get_block_state(cell);
+                if let Some(res) = self.trigger_mod_block_interaction(bridge, cell, sneak, true) {
+                    Ok(res)
+                } else {
+                    Ok(serde_json::json!({
+                        "ok": false,
+                        "cell": [x, y, z],
+                        "block": before,
+                        "summary": format!("No matching mod behavior rule for `{before}` (sneak={sneak})"),
+                    }))
+                }
             }
             other => Err(format!("Unknown Studio RPC method `{other}`")),
         }
@@ -10441,6 +10972,19 @@ impl StudioHost for McRustStudioHost {
                     return true;
                 }
 
+                // Stand up cleanly from an active mod furniture seat on Shift / Space / F
+                if self.active_mod_seat.is_some()
+                    && pressed
+                    && !repeat
+                    && matches!(
+                        code,
+                        KeyCode::ShiftLeft | KeyCode::ShiftRight | KeyCode::Space | KeyCode::KeyF
+                    )
+                {
+                    self.dismount_active_mod_seat(bridge);
+                    return true;
+                }
+
                 // Dedicated Interaction Key (`[F]` by default, or `[E]` when configured / vanilla inventory disabled)
                 let interact_key = self.state.active_interact_key();
                 let is_primary_interact = matches!(
@@ -11212,6 +11756,24 @@ impl StudioHost for McRustStudioHost {
                     _ => {}
                 }
             }
+            if let LogicEvent::Custom { name, payload } = &ev
+                && name == "block.used"
+                && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+                && self.mod_interact_cooldown_s <= 0.0
+                && let (
+                    Some(studio_logic::Value::Number(bx)),
+                    Some(studio_logic::Value::Number(by)),
+                    Some(studio_logic::Value::Number(bz)),
+                ) = (payload.get("x"), payload.get("y"), payload.get("z"))
+            {
+                let cell = IVec3::new(*bx as i32, *by as i32, *bz as i32);
+                if self
+                    .trigger_mod_block_interaction(bridge, cell, self.modifiers.shift_key(), true)
+                    .is_some()
+                {
+                    self.mod_interact_cooldown_s = 0.14;
+                }
+            }
             self.state.dispatch_live_mc_event(ev);
         }
 
@@ -11228,6 +11790,7 @@ impl StudioHost for McRustStudioHost {
         self.step_physics_runtime(bridge, safe_dt);
         self.step_realtime_transitions(bridge, safe_dt);
         self.step_narrative_play_runtime(bridge);
+        self.step_mod_behaviors_runtime(bridge, safe_dt);
         self.sync_audio_music_mode();
 
         // 6. Deterministic timeline scrubbing when an offline ExportJob or `--seek-time` is active
