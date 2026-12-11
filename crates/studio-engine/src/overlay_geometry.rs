@@ -192,6 +192,414 @@ pub fn build_skinned_actor_vertices(
     }
 }
 
+/// Builds Horizon entity quad vertices for posed Blockbench `.bbmodel` cubes with authentic
+/// per-face PNG-sampled colors (from `face_colors`), ambient lighting attenuation (`shade_mul`),
+/// and emissive glow on lights/eyes!
+#[allow(clippy::too_many_arguments)]
+pub fn push_bbmodel_shaded_cubes(
+    out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    cubes: &[PosedCube],
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    light_override: Option<u32>,
+    shade_mul: f32,
+) {
+    let light = light_override.unwrap_or(FULL_BRIGHT_LIGHT);
+    let mul = shade_mul.clamp(0.18, 1.25);
+    for cube in cubes {
+        let lower = cube.cube_name.to_ascii_lowercase();
+        let is_emissive = lower.contains("headlight")
+            || lower.contains("taillight")
+            || lower.contains("emissive")
+            || lower.contains("eye")
+            || lower.contains("shard");
+        let base_c = cube.color;
+        let k = if is_emissive { 1.0 } else { mul };
+        let rgba = pack_rgba8(
+            (base_c[0] * k).min(1.0),
+            (base_c[1] * k).min(1.0),
+            (base_c[2] * k).min(1.0),
+            1.0,
+        );
+        push_entity_box_uv(
+            out,
+            cube.world_matrix,
+            cube.size,
+            cam_pos,
+            [white_uv; 6],
+            rgba,
+            if is_emissive { FULL_BRIGHT_LIGHT } else { light },
+        );
+        if is_emissive {
+            let glow_col = pack_rgba8(base_c[0], base_c[1], base_c[2], 0.62);
+            push_entity_box_uv(
+                additive_out,
+                cube.world_matrix,
+                cube.size * 1.24,
+                cam_pos,
+                [white_uv; 6],
+                glow_col,
+                FULL_BRIGHT_LIGHT,
+            );
+        }
+    }
+}
+
+/// Renders two sleeved first-person forearms + hands gripping the left & right sides of the
+/// carried Pine Hollow moving box so the lift/carry animation feels tactile and physical.
+pub fn push_first_person_carry_arms(
+    out: &mut Vec<Vertex>,
+    box_pos: Vec3,
+    box_rot_deg: Vec3,
+    box_scale: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    shade_mul: f32,
+) {
+    let rot = glam::Quat::from_euler(
+        glam::EulerRot::YXZ,
+        box_rot_deg.y.to_radians(),
+        box_rot_deg.x.to_radians(),
+        box_rot_deg.z.to_radians(),
+    );
+    let base_mat = glam::Mat4::from_rotation_translation(rot, box_pos);
+    let mul = shade_mul.clamp(0.28, 1.05);
+    let jacket_col = pack_rgba8(0.18 * mul, 0.21 * mul, 0.27 * mul, 1.0);
+    let cuff_col = pack_rgba8(0.12 * mul, 0.14 * mul, 0.18 * mul, 1.0);
+    let skin_col = pack_rgba8(0.82 * mul, 0.65 * mul, 0.52 * mul, 1.0);
+
+    let half_w = 0.44 * box_scale;
+    for side in [-1.0f32, 1.0f32] {
+        // Hand gripping side panel of the cardboard box
+        let hand_local = glam::Mat4::from_translation(Vec3::new(
+            side * (half_w + 0.045),
+            0.22 * box_scale,
+            0.04 * box_scale,
+        ));
+        push_entity_box_uv(
+            out,
+            base_mat * hand_local,
+            Vec3::new(0.085, 0.13, 0.15),
+            cam_pos,
+            [white_uv; 6],
+            skin_col,
+            FULL_BRIGHT_LIGHT,
+        );
+        // Dark jacket cuff
+        let cuff_local = glam::Mat4::from_translation(Vec3::new(
+            side * (half_w + 0.065),
+            0.16 * box_scale,
+            -0.08 * box_scale,
+        )) * glam::Mat4::from_rotation_x(-0.22)
+            * glam::Mat4::from_rotation_y(-side * 0.14);
+        push_entity_box_uv(
+            out,
+            base_mat * cuff_local,
+            Vec3::new(0.105, 0.115, 0.08),
+            cam_pos,
+            [white_uv; 6],
+            cuff_col,
+            FULL_BRIGHT_LIGHT,
+        );
+        // Forearm extending cleanly back toward the player's shoulders
+        let arm_local = glam::Mat4::from_translation(Vec3::new(
+            side * (half_w + 0.115),
+            0.08 * box_scale,
+            -0.28 * box_scale,
+        )) * glam::Mat4::from_rotation_x(-0.26)
+            * glam::Mat4::from_rotation_y(-side * 0.18);
+        push_entity_box_uv(
+            out,
+            base_mat * arm_local,
+            Vec3::new(0.115, 0.12, 0.42),
+            cam_pos,
+            [white_uv; 6],
+            jacket_col,
+            FULL_BRIGHT_LIGHT,
+        );
+    }
+}
+
+/// Renders a sleek first-person handheld metallic flashlight in the lower-right corner when active!
+#[allow(clippy::too_many_arguments)]
+pub fn push_first_person_flashlight(
+    out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    cam_eye: Vec3,
+    cam_yaw_deg: f32,
+    cam_pitch_deg: f32,
+    walk_bob_phase: f32,
+    walk_speed: f32,
+    time_s: f32,
+    white_uv: [f32; 4],
+) {
+    let yaw_rad = cam_yaw_deg.to_radians();
+    let pitch_rad = cam_pitch_deg.to_radians();
+    let forward = Vec3::new(
+        -yaw_rad.sin() * pitch_rad.cos(),
+        -pitch_rad.sin(),
+        yaw_rad.cos() * pitch_rad.cos(),
+    )
+    .normalize_or_zero();
+    let flat_fwd = Vec3::new(-yaw_rad.sin(), 0.0, yaw_rad.cos()).normalize_or_zero();
+    let right = flat_fwd.cross(Vec3::Y).normalize_or_zero();
+    let up = right.cross(forward).normalize_or_zero();
+
+    let bob_y = (walk_bob_phase * 2.0).sin() * 0.014 * walk_speed + (time_s * 1.8).sin() * 0.004;
+    let sway_x = walk_bob_phase.sin() * 0.016 * walk_speed;
+
+    let origin = cam_eye + forward * 0.46 + right * (0.28 + sway_x) + up * (-0.23 + bob_y);
+    let basis = glam::Mat4::from_cols(
+        right.extend(0.0),
+        up.extend(0.0),
+        forward.extend(0.0),
+        origin.extend(1.0),
+    );
+    let tilt = glam::Mat4::from_rotation_x(0.06) * glam::Mat4::from_rotation_y(0.14);
+    let mat = basis * tilt;
+
+    // Dark anodized aluminum barrel
+    push_entity_box_uv(
+        out,
+        mat,
+        Vec3::new(0.055, 0.055, 0.24),
+        cam_eye,
+        [white_uv; 6],
+        pack_rgba8(0.16, 0.18, 0.21, 1.0),
+        FULL_BRIGHT_LIGHT,
+    );
+    // Flared bezel head
+    push_entity_box_uv(
+        out,
+        mat * glam::Mat4::from_translation(Vec3::new(0.0, 0.0, 0.135)),
+        Vec3::new(0.078, 0.078, 0.06),
+        cam_eye,
+        [white_uv; 6],
+        pack_rgba8(0.24, 0.26, 0.30, 1.0),
+        FULL_BRIGHT_LIGHT,
+    );
+    // Glowing LED lens
+    push_entity_box_uv(
+        additive_out,
+        mat * glam::Mat4::from_translation(Vec3::new(0.0, 0.0, 0.172)),
+        Vec3::new(0.062, 0.062, 0.015),
+        cam_eye,
+        [white_uv; 6],
+        pack_rgba8(0.95, 0.98, 1.0, 0.85),
+        FULL_BRIGHT_LIGHT,
+    );
+}
+
+/// Renders the Pine Hollow **Attic Anomaly (`.bbmodel`)** with articulated skeletal horror posing,
+/// quantized out-of-reality horizontal slice glitches, emissive hollow eyes, and RGB cyan/crimson
+/// chromatic-split ghost afterimages!
+#[allow(clippy::too_many_arguments)]
+pub fn push_glitched_anomaly_bbmodel(
+    out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    model: &studio_rigging::CustomModel,
+    world_pos: Vec3,
+    yaw_deg: f32,
+    glitch_level: f32,
+    is_jumpscare: bool,
+    time_s: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) {
+    use std::collections::BTreeMap;
+
+    let g = glitch_level.clamp(0.0, 1.0);
+    // Quantized stutter clock makes the entity move in unsettling out-of-reality dropped frames!
+    let stutter_t = (time_s * if is_jumpscare { 22.0 } else { 11.0 }).floor() * 0.11;
+    let twitch = (stutter_t * 31.7).sin();
+    let twitch2 = (stutter_t * 19.3 + 1.4).cos();
+
+    let mut bones = BTreeMap::new();
+    if is_jumpscare {
+        // Violent unhinged jaw + outstretched wide lunging claw arms + eerie tilted skull!
+        bones.insert(
+            "head".to_owned(),
+            Vec3::new(-4.0 + twitch * 6.0, twitch2 * 5.0, twitch * 14.0),
+        );
+        bones.insert("jaw".to_owned(), Vec3::new(36.0 + twitch.abs() * 12.0, 0.0, 0.0));
+        bones.insert(
+            "left_arm".to_owned(),
+            Vec3::new(-72.0 + twitch * 14.0, 22.0, 34.0),
+        );
+        bones.insert(
+            "right_arm".to_owned(),
+            Vec3::new(-76.0 - twitch2 * 14.0, -22.0, -34.0),
+        );
+        bones.insert("torso".to_owned(), Vec3::new(8.0, twitch * 4.0, twitch2 * 4.0));
+        bones.insert("shards".to_owned(), Vec3::new(time_s * 90.0, time_s * 170.0, 0.0));
+    } else {
+        // Uncanny motionless stance interrupted by sudden twitching head snaps & orbiting glitch shards
+        let head_snap = if twitch > 0.72 { twitch * 28.0 * g } else { (time_s * 0.9).sin() * 6.0 };
+        bones.insert(
+            "head".to_owned(),
+            Vec3::new(6.0 + (time_s * 1.4).sin() * 4.0, 0.0, -12.0 + head_snap),
+        );
+        bones.insert(
+            "jaw".to_owned(),
+            Vec3::new(8.0 + g * 22.0 + (time_s * 7.5).sin().abs() * 10.0 * g, 0.0, 0.0),
+        );
+        bones.insert(
+            "left_arm".to_owned(),
+            Vec3::new(-12.0 - g * 24.0 + (time_s * 1.7).sin() * 7.0, 0.0, 10.0),
+        );
+        bones.insert(
+            "right_arm".to_owned(),
+            Vec3::new(-10.0 - g * 28.0 + (time_s * 1.9 + 1.0).sin() * 7.0, 0.0, -10.0),
+        );
+        bones.insert(
+            "shards".to_owned(),
+            Vec3::new((time_s * 24.0).sin() * 14.0, time_s * 48.0, 0.0),
+        );
+    }
+
+    // Subtle quantized body-teleport micro-stutter (keep jumpscare centered cleanly on camera!)
+    let body_jit = if !is_jumpscare && g > 0.15 && twitch.abs() > 0.65 {
+        Vec3::new(twitch * 0.16 * g, twitch2 * 0.05 * g, twitch2 * 0.10 * g)
+    } else if is_jumpscare {
+        Vec3::new(twitch * 0.05, twitch2 * 0.03, 0.0)
+    } else {
+        Vec3::ZERO
+    };
+    let cubes = model.evaluate(world_pos + body_jit, Vec3::new(0.0, yaw_deg, 0.0), &bones);
+    let head_seed = (stutter_t * 17.0).sin();
+    let head_shared_tear = if g > 0.15 && head_seed.abs() > 0.72 {
+        Vec3::new(head_seed * (0.05 + g * 0.07), 0.0, 0.0)
+    } else {
+        Vec3::ZERO
+    };
+
+    for (idx, cube) in cubes.iter().enumerate() {
+        let lower = cube.cube_name.to_ascii_lowercase();
+        let is_eye = lower.contains("emissive_eye");
+        let is_shard = lower.contains("glitch_shard");
+        let is_face_feature = lower.contains("head_mask")
+            || lower.contains("eye_socket")
+            || lower.contains("mouth_void")
+            || lower.contains("unhinged_jaw")
+            || is_eye;
+
+        // Per-cube horizontal reality-tear slice offset. Keep ALL face features locked together
+        // (zero relative Z drift!) so dark eye sockets, glowing pupils & gaping jaw NEVER sink into the skull!
+        let slice_seed = ((stutter_t * 23.0) + (idx as f32 * 4.17)).sin();
+        let tear_off = if is_face_feature {
+            head_shared_tear
+        } else if g > 0.10 && (slice_seed.abs() > (0.86 - g * 0.42) || is_shard) {
+            Vec3::new(
+                slice_seed * (0.14 + g * 0.22),
+                0.0,
+                (slice_seed * 1.7).cos() * 0.06 * g,
+            )
+        } else {
+            Vec3::ZERO
+        };
+
+        let mut mat = cube.world_matrix;
+        mat.w_axis = (mat.w_axis.truncate() + tear_off).extend(1.0);
+
+        let c = cube.color;
+        // Tone down pale mask slightly during bright point-blank jumpscare so black sockets/mouth stay razor sharp!
+        let mask_mul = if is_jumpscare && lower.contains("head_mask") {
+            0.78
+        } else {
+            1.0
+        };
+        let rgba = pack_rgba8(c[0] * mask_mul, c[1] * mask_mul, c[2] * mask_mul, 1.0);
+        push_entity_box_uv(
+            out,
+            mat,
+            cube.size,
+            cam_pos,
+            [white_uv; 6],
+            rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+
+        // Glowing piercing void-white eyes + cyan/crimson glitch shards
+        if is_eye || is_shard {
+            let em_col = if is_eye {
+                pack_rgba8(0.88, 0.98, 1.0, 0.96)
+            } else {
+                pack_rgba8(c[0], c[1], c[2], 0.78)
+            };
+            push_entity_box_uv(
+                additive_out,
+                mat,
+                cube.size * if is_eye { 1.15 } else { 1.24 },
+                cam_pos,
+                [white_uv; 6],
+                em_col,
+                FULL_BRIGHT_LIGHT,
+            );
+        }
+
+        // Dual RGB Chromatic-Split Reality Ghost Trails (Cyan left + Crimson right!)
+        if g > 0.12 && (is_jumpscare || slice_seed.abs() > 0.55 || idx % 3 == 0) {
+            let split = (0.06 + g * 0.16) * (0.65 + 0.35 * (time_s * 29.0 + idx as f32).sin());
+            let mut cyan_mat = mat;
+            cyan_mat.w_axis = (mat.w_axis.truncate() + Vec3::new(-split, 0.015, 0.0)).extend(1.0);
+            let mut red_mat = mat;
+            red_mat.w_axis = (mat.w_axis.truncate() + Vec3::new(split, -0.015, 0.0)).extend(1.0);
+
+            let alpha = (0.18 + g * 0.30).clamp(0.12, 0.52);
+            push_entity_box_uv(
+                additive_out,
+                cyan_mat,
+                cube.size * 1.02,
+                cam_pos,
+                [white_uv; 6],
+                pack_rgba8(0.18, 0.92, 1.0, alpha),
+                FULL_BRIGHT_LIGHT,
+            );
+            push_entity_box_uv(
+                additive_out,
+                red_mat,
+                cube.size * 1.02,
+                cam_pos,
+                [white_uv; 6],
+                pack_rgba8(0.96, 0.16, 0.28, alpha),
+                FULL_BRIGHT_LIGHT,
+            );
+        }
+    }
+}
+
+/// Renders a subtle warm floor drop-zone frame inside Pine Hollow's foyer while carrying a moving box.
+pub fn push_horror_drop_zone_marker(
+    additive_out: &mut Vec<Vertex>,
+    center: Vec3,
+    time_s: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) {
+    let pulse = 0.42 + 0.28 * (time_s * 3.2).sin();
+    let col = pack_rgba8(0.96, 0.80, 0.44, pulse);
+    let y = center.y + 0.03;
+    let half = 0.85;
+    let bar = 0.06;
+    for &(ox, oz, sx, sz) in &[
+        (0.0, -half, half * 2.0, bar),
+        (0.0, half, half * 2.0, bar),
+        (-half, 0.0, bar, half * 2.0),
+        (half, 0.0, bar, half * 2.0),
+    ] {
+        push_entity_box_uv(
+            additive_out,
+            Mat4::from_translation(Vec3::new(center.x + ox, y, center.z + oz)),
+            Vec3::new(sx, 0.02, sz),
+            cam_pos,
+            [white_uv; 6],
+            col,
+            FULL_BRIGHT_LIGHT,
+        );
+    }
+}
+
 /// Builds Horizon entity quad vertices for posed Blockbench `.bbmodel` cubes.
 pub fn push_posed_cubes(
     out: &mut Vec<Vertex>,

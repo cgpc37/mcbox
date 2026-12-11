@@ -30,14 +30,16 @@ use glam::{Mat4, Vec3};
 use studio_cinematics::{AspectRatioGuide, ParticleKind, PostFxPreset, PostFxStack};
 use studio_gameplay::{
     DEFAULT_INTERACTION_COLOR_RGB, DoomEndAction, DoomMenuAction, DoomPhase, DungeonsPhase,
-    DungeonsUiAction, FishingMenuAction, FishingPhase, InteractionKind, MenuButtonAction,
-    RpgCommand, SideScrollerPhase, SideScrollerUiAction, StyledDialogueAction, SurferBustedAction,
-    SurferMenuAction, SurferPhase, TextStylePreset, WorldInteraction, draw_custom_hud_overlay,
-    draw_doom_end_overlay, draw_doom_hud_and_weapon_overlay, draw_doom_menu_overlay,
-    draw_dungeons_camp_shop_overlay, draw_dungeons_controls_overlay, draw_dungeons_end_overlay,
-    draw_dungeons_floating_numbers, draw_dungeons_hero_select_overlay, draw_dungeons_hud_overlay,
-    draw_dungeons_inventory_overlay, draw_dungeons_title_overlay, draw_dungeons_world_labels,
-    draw_fishing_hud_overlay, draw_fishing_menu_overlay, draw_interaction_prompt,
+    DungeonsUiAction, FishingMenuAction, FishingPhase, HorrorPhase, HorrorUiAction, InteractionKind,
+    MenuButtonAction, RpgCommand, SideScrollerPhase, SideScrollerUiAction, StyledDialogueAction,
+    SurferBustedAction, SurferMenuAction, SurferPhase, TextStylePreset, WorldInteraction,
+    draw_custom_hud_overlay, draw_doom_end_overlay, draw_doom_hud_and_weapon_overlay,
+    draw_doom_menu_overlay, draw_dungeons_camp_shop_overlay, draw_dungeons_controls_overlay,
+    draw_dungeons_end_overlay, draw_dungeons_floating_numbers, draw_dungeons_hero_select_overlay,
+    draw_dungeons_hud_overlay, draw_dungeons_inventory_overlay, draw_dungeons_title_overlay,
+    draw_dungeons_world_labels, draw_fishing_hud_overlay, draw_fishing_menu_overlay,
+    draw_horror_ending_overlay, draw_horror_hud_overlay, draw_horror_title_overlay,
+    draw_interaction_prompt,
     draw_inventory_overlay, draw_main_menu_overlay, draw_quest_tracker_hud, draw_shop_overlay,
     draw_sidescroller_end_overlay, draw_sidescroller_hud_overlay, draw_sidescroller_menu_overlay,
     draw_stat_bars_hud, draw_styled_typewriter_box, draw_surfer_busted_overlay,
@@ -280,6 +282,45 @@ fn draw_viewport_slot_body(
     }
 
     // 5c. DOOMCRAFT: Deep Dark (Classic First-Person DOOM Overlays — Menu, Weapon+Status Bar, End)
+    if state.horror_active && in_play && owns_story_overlays {
+        match state.horror_engine.phase {
+            HorrorPhase::TitleMenu => {
+                if let Some(action) = draw_horror_title_overlay(ui, rect, &mut state.horror_engine) {
+                    match action {
+                        HorrorUiAction::StartGame | HorrorUiAction::RestartGame => {
+                            state.show_main_menu = false;
+                            state.pending_commands.push(StudioCommand::StartHorrorRun);
+                        }
+                        HorrorUiAction::ExploreInEditor | HorrorUiAction::ReturnToStudio => {
+                            state.show_main_menu = false;
+                            state.exit_play_mode();
+                        }
+                    }
+                }
+                return;
+            }
+            HorrorPhase::Ending => {
+                if let Some(action) = draw_horror_ending_overlay(ui, rect, &state.horror_engine) {
+                    match action {
+                        HorrorUiAction::StartGame | HorrorUiAction::RestartGame => {
+                            state.pending_commands.push(StudioCommand::RestartHorrorRun);
+                        }
+                        HorrorUiAction::ExploreInEditor | HorrorUiAction::ReturnToStudio => {
+                            state.exit_play_mode();
+                        }
+                    }
+                }
+                return;
+            }
+            _ => {
+                if rect.width() >= 260.0 && rect.height() >= 160.0 {
+                    draw_horror_hud_overlay(ui, rect, &state.horror_engine);
+                }
+                return;
+            }
+        }
+    }
+
     if state.doom_active && in_play && owns_story_overlays {
         match state.doom_engine.phase {
             DoomPhase::TitleMenu => {
@@ -1351,6 +1392,8 @@ fn draw_standalone_pause_overlay(state: &mut StudioState, ui: &mut egui::Ui, rec
                         state
                             .pending_commands
                             .push(StudioCommand::RestartSideScrollerRun);
+                    } else if state.horror_active {
+                        state.pending_commands.push(StudioCommand::RestartHorrorRun);
                     } else if state.dungeons_active {
                         state.dungeons_engine.reset_run();
                     } else if let Some(kind) = state.active_showcase {

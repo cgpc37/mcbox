@@ -437,6 +437,7 @@ pub fn world_projects_panel(
                             ShowcasePreset::NarrativeAdventure
                             | ShowcasePreset::RiverfrontFishing
                             | ShowcasePreset::CaveFallShort => PillTone::Info,
+                            ShowcasePreset::ForestHorror => PillTone::Danger,
                             ShowcasePreset::MinecraftSurfer | ShowcasePreset::EmeraldValeRpg => {
                                 PillTone::Success
                             }
@@ -702,8 +703,15 @@ mod tests {
         });
         out_empty.textures_delta.clear();
 
-        // Populated with showcase + duplicate folder (including Minecraft Dungeons) renders cleanly
-        assert_eq!(ShowcasePreset::ALL.len(), 9);
+        // Populated with showcase + duplicate folder (including Pine Hollow & Minecraft Dungeons) renders cleanly
+        assert_eq!(ShowcasePreset::ALL.len(), 10);
+        let mut horror = WorldProject::new("Pine Hollow — 1st-Person Horror", WorldTemplate::default());
+        horror.folder_name = "pine_hollow_horror".to_owned();
+        horror.id = "pine_hollow_horror".to_owned();
+        assert_eq!(
+            matching_showcase_preset(&horror),
+            Some(ShowcasePreset::ForestHorror)
+        );
         let mut rpg = WorldProject::new("Emerald Vale RPG", WorldTemplate::default());
         rpg.folder_name = "emerald_vale_rpg".to_owned();
         rpg.id = "emerald_vale_rpg".to_owned();

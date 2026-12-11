@@ -68,7 +68,8 @@ use studio_gameplay::{
     BEHAVIORS_EXTENSION_KEY, BehaviorAction, BehaviorRegistry, BehaviorsPanelState,
     CameraOverrideMode, CollectibleItem, DUNGEONS_EXTENSION_KEY, DoomFpsEngine, DungeonsConfig,
     DungeonsEngine, DungeonsMinimapCorner, ENGINE_OVERRIDES_EXTENSION_KEY, EngineOverrides,
-    ExperienceUiConfig, FishingEngine, GameDataPanelState, GameEvent, GameRules, HudOverrideMode,
+    ExperienceUiConfig, FishingEngine, GameDataPanelState, GameEvent, GameRules, HorrorEngine,
+    HudOverrideMode,
     InteractKey, InteractionKind, NPC_WORLD_EXTENSION_KEY, NpcWorldState, PhysicsConfig,
     PhysicsSimWorld, PlayGamemode, PlayerControllerMode, RULES_EXTENSION_KEY, RpgProject,
     RpgSession, SIDESCROLLER_EXTENSION_KEY, SideScrollerConfig, SideScrollerEngine,
@@ -429,10 +430,12 @@ pub enum StudioShowcaseKind {
     EmeraldValeRpg,
     MinecraftDungeons,
     CaveFallShort,
+    ForestHorror,
 }
 
 impl StudioShowcaseKind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
+        Self::ForestHorror,
         Self::AnimationSandbox,
         Self::NarrativeAdventure,
         Self::SideScroller2D,
@@ -455,6 +458,7 @@ impl StudioShowcaseKind {
             Self::EmeraldValeRpg => "RPG: Emerald Vale (100% Data-Driven Quests, FSM, Shop, Cutscene & Portals)",
             Self::MinecraftDungeons => "Minecraft Dungeons — Creeper Woods (Isometric ARPG + Loot + Boss)",
             Self::CaveFallShort => "The Sign in the Dark (3D Cinematic Animation)",
+            Self::ForestHorror => "Pine Hollow (1st-Person Horror Adventure + 2-Story House & Attic)",
         }
     }
 
@@ -469,6 +473,7 @@ impl StudioShowcaseKind {
             Self::EmeraldValeRpg => "RPG: Emerald Vale",
             Self::MinecraftDungeons => "Minecraft Dungeons",
             Self::CaveFallShort => "The Sign in the Dark",
+            Self::ForestHorror => "Pine Hollow (Horror)",
         }
     }
 
@@ -483,6 +488,7 @@ impl StudioShowcaseKind {
             Self::EmeraldValeRpg => "rpg",
             Self::MinecraftDungeons => "dungeons",
             Self::CaveFallShort => "cave_fall",
+            Self::ForestHorror => "pine_hollow",
         }
     }
 
@@ -497,6 +503,7 @@ impl StudioShowcaseKind {
             Self::EmeraldValeRpg => "emerald_vale_rpg",
             Self::MinecraftDungeons => "minecraft_dungeons",
             Self::CaveFallShort => "cave_fall_short",
+            Self::ForestHorror => "pine_hollow_horror",
         }
     }
 }
@@ -553,6 +560,7 @@ pub fn build_builtin_prop_model(kind: BuiltinPropKind) -> CustomModel {
                 origin: center,
                 rotation_deg,
                 color,
+                face_colors: None,
                 face_uvs: None,
             }
         };
@@ -998,6 +1006,11 @@ pub enum StudioCommand {
     RestartFishingRun,
     StartSideScrollerRun,
     RestartSideScrollerRun,
+    StartHorrorRun,
+    RestartHorrorRun,
+    HorrorSkipIntro,
+    HorrorToggleFlashlight,
+    HorrorInteract,
     StartPostFxTransition {
         preset: PostFxPreset,
         duration_s: f32,
@@ -1358,6 +1371,9 @@ pub struct StudioState {
     pub cave_fall_active: bool,
     pub cave_fall_origin: glam::IVec3,
     pub cave_fall_break_time: f64,
+    /// Active **Pine Hollow** first-person psychological horror adventure showcase flag + engine.
+    pub horror_active: bool,
+    pub horror_engine: HorrorEngine,
     /// Real GPU Entity Preview bridge state (populated by `studio-engine`'s `EntityPreviewPass`).
     pub entity_preview_texture: Option<egui::TextureId>,
     pub entity_preview_is_real_gpu: bool,
@@ -1682,6 +1698,8 @@ impl Default for StudioState {
             cave_fall_active: false,
             cave_fall_origin: glam::IVec3::new(0, 64, 0),
             cave_fall_break_time: 6.2,
+            horror_active: false,
+            horror_engine: HorrorEngine::new(IVec3::new(0, 64, 0)),
             entity_preview_texture: None,
             entity_preview_is_real_gpu: false,
             entity_preview_request: None,

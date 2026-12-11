@@ -193,6 +193,7 @@ pub fn draw_scene_manager(state: &mut StudioState, ui: &mut egui::Ui) {
                     ShowcasePreset::EmeraldValeRpg => StudioShowcaseKind::EmeraldValeRpg,
                     ShowcasePreset::MinecraftDungeons => StudioShowcaseKind::MinecraftDungeons,
                     ShowcasePreset::CaveFallShort => StudioShowcaseKind::CaveFallShort,
+                    ShowcasePreset::ForestHorror => StudioShowcaseKind::ForestHorror,
                 };
                 state
                     .pending_commands
@@ -1214,6 +1215,7 @@ pub fn draw_ai_chat(ui: &mut egui::Ui, state: &mut StudioState) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
                 for (label, kind) in [
+                    ("Pine Hollow (Horror)", StudioShowcaseKind::ForestHorror),
                     ("The Sign in the Dark", StudioShowcaseKind::CaveFallShort),
                     ("Minecraft Dungeons", StudioShowcaseKind::MinecraftDungeons),
                     ("Animation Sandbox", StudioShowcaseKind::AnimationSandbox),

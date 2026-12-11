@@ -36,6 +36,7 @@ pub mod controller_modes;
 pub mod doom_fps;
 pub mod dungeons;
 pub mod fishing;
+pub mod horror;
 pub mod menu_hud;
 pub mod npc_ai;
 pub mod overrides;
@@ -81,6 +82,12 @@ pub use fishing::{
     CatchRecord, FishBehavior, FishGeometryHint, FishSpecies, FishingEngine, FishingEvents,
     FishingInput, FishingMenuAction, FishingPhase, build_fishing_river_blocks,
     draw_fishing_hud_overlay, draw_fishing_menu_overlay,
+};
+pub use horror::{
+    HorrorCameraPose, HorrorClue, HorrorEngine, HorrorInteractable, HorrorPhase, HorrorPostFxFrame,
+    HorrorStepEvents, HorrorUiAction, MovingBoxLocation, MovingBoxState,
+    build_pine_hollow_world_blocks, draw_horror_ending_overlay, draw_horror_hud_overlay,
+    draw_horror_title_overlay,
 };
 pub use menu_hud::{
     EXTENSION_KEY as UI_CONFIG_EXTENSION_KEY, ExperienceUiConfig, HudLayoutConfig, MainMenuConfig,

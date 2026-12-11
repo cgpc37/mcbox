@@ -450,6 +450,9 @@ pub fn build_palette_items(state: &StudioState) -> Vec<PaletteItem> {
             StudioShowcaseKind::CaveFallShort => {
                 " sign dark cave fall steve sad animation cinema short slowmo spotlight"
             }
+            StudioShowcaseKind::ForestHorror => {
+                " horror pine hollow house attic boxes car ghost glitch jumpscare first person"
+            }
             _ => "",
         };
         items.push(PaletteItem {

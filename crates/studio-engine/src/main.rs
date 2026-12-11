@@ -399,9 +399,12 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
                     "cave_fall" | "sign_in_the_dark" | "cave" | "short" => {
                         StudioShowcaseKind::CaveFallShort
                     }
+                    "pine_hollow" | "horror" | "forest_horror" | "attic" => {
+                        StudioShowcaseKind::ForestHorror
+                    }
                     other => {
                         return Err(format!(
-                            "Unknown --showcase `{other}` (expected sandbox|narrative|sidescroller|surfer|doom|fishing|rpg|dungeons|cave_fall)"
+                            "Unknown --showcase `{other}` (expected sandbox|narrative|sidescroller|surfer|doom|fishing|rpg|dungeons|cave_fall|pine_hollow)"
                         ));
                     }
                 });
@@ -493,6 +496,9 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
             }
             "--dungeons-chest-demo" => {
                 cfg.dungeons_chest_demo = true;
+            }
+            "--horror-stage" => {
+                cfg.horror_stage = Some(next_val(&mut i, "--horror-stage")?);
             }
             "--postfx" => {
                 let val = next_val(&mut i, "--postfx")?;

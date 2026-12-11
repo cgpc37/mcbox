@@ -23,6 +23,9 @@ pub struct ModelCube {
     pub rotation_deg: Vec3,
     /// Preview tint color `[r, g, b]` in `0.0..=1.0`.
     pub color: [f32; 3],
+    /// Optional per-face sampled RGB colors `[+X, -X, +Y, -Y, +Z, -Z]` from `embedded_texture`.
+    #[serde(default)]
+    pub face_colors: Option<[[f32; 3]; 6]>,
     /// Normalized per-face UV rects `[+X, -X, +Y, -Y, +Z, -Z]` in `0.0..=1.0` when `.bbmodel` has UVs.
     #[serde(default)]
     pub face_uvs: Option<[[f32; 4]; 6]>,
@@ -67,6 +70,8 @@ pub struct PosedCube {
     pub world_matrix: Mat4,
     pub size: Vec3,
     pub color: [f32; 3],
+    pub face_colors: Option<[[f32; 3]; 6]>,
+    pub cube_name: String,
     pub bone_name: String,
     pub face_uvs: Option<[[f32; 4]; 6]>,
 }
@@ -155,8 +160,9 @@ impl CustomModel {
 
     /// Parses a Blockbench `.bbmodel` JSON string.
     pub fn parse_bbmodel_str(json: &str) -> Result<Self, String> {
+        let cleaned = json.trim_start_matches('\u{feff}');
         let raw: BbModelFile =
-            serde_json::from_str(json).map_err(|e| format!("Invalid .bbmodel JSON: {e}"))?;
+            serde_json::from_str(cleaned).map_err(|e| format!("Invalid .bbmodel JSON: {e}"))?;
 
         let res_w = raw.resolution.width.max(1.0);
         let res_h = raw.resolution.height.max(1.0);
@@ -188,8 +194,22 @@ impl CustomModel {
             let size = (to - from).abs().max(Vec3::splat(1.0 / 256.0));
             let center = (from + to) * 0.5;
             let origin = Vec3::from_array(el.origin) / 16.0;
-            let color = BLOCKBENCH_PALETTE[el.color % BLOCKBENCH_PALETTE.len()];
             let face_uvs = parse_bb_face_uvs(&el.faces, res_w, res_h);
+            let face_colors = embedded_texture
+                .as_ref()
+                .zip(face_uvs)
+                .map(|(tex, uvs)| sample_face_colors_from_texture(tex, uvs));
+            let color = face_colors
+                .map(|fc| {
+                    let mut sum = [0.0f32; 3];
+                    for c in fc {
+                        sum[0] += c[0];
+                        sum[1] += c[1];
+                        sum[2] += c[2];
+                    }
+                    [sum[0] / 6.0, sum[1] / 6.0, sum[2] / 6.0]
+                })
+                .unwrap_or(BLOCKBENCH_PALETTE[el.color % BLOCKBENCH_PALETTE.len()]);
 
             if !el.uuid.is_empty() {
                 uuid_to_idx.insert(el.uuid.clone(), idx);
@@ -202,6 +222,7 @@ impl CustomModel {
                 origin,
                 rotation_deg: Vec3::from_array(el.rotation),
                 color,
+                face_colors,
                 face_uvs,
             });
         }
@@ -299,6 +320,8 @@ impl CustomModel {
                 world_matrix,
                 size: cube.size,
                 color: cube.color,
+                face_colors: cube.face_colors,
+                cube_name: cube.name.clone(),
                 bone_name: bone.name.clone(),
                 face_uvs: cube.face_uvs,
             });
@@ -447,6 +470,55 @@ fn parse_bb_face_uvs(faces: &Value, res_w: f32, res_h: f32) -> Option<[[f32; 4];
     found_any.then_some(out)
 }
 
+/// Samples average RGB `[0..1]` colors for each of the 6 faces from an embedded `.bbmodel` texture.
+fn sample_face_colors_from_texture(
+    tex: &EmbeddedTexture,
+    face_uvs: [[f32; 4]; 6],
+) -> [[f32; 3]; 6] {
+    let mut out = [[0.75f32; 3]; 6];
+    if tex.width == 0 || tex.height == 0 || tex.rgba.len() < (tex.width * tex.height * 4) as usize {
+        return out;
+    }
+    let w = tex.width as i32;
+    let h = tex.height as i32;
+    for (idx, uv) in face_uvs.iter().enumerate() {
+        let u0 = uv[0].min(uv[2]).clamp(0.0, 1.0);
+        let u1 = uv[0].max(uv[2]).clamp(0.0, 1.0);
+        let v0 = uv[1].min(uv[3]).clamp(0.0, 1.0);
+        let v1 = uv[1].max(uv[3]).clamp(0.0, 1.0);
+        let x0 = ((u0 * w as f32).floor() as i32).clamp(0, w - 1);
+        let x1 = ((u1 * w as f32).ceil() as i32).clamp(x0 + 1, w);
+        let y0 = ((v0 * h as f32).floor() as i32).clamp(0, h - 1);
+        let y1 = ((v1 * h as f32).ceil() as i32).clamp(y0 + 1, h);
+
+        let mut r_sum = 0.0f64;
+        let mut g_sum = 0.0f64;
+        let mut b_sum = 0.0f64;
+        let mut weight = 0.0f64;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let off = ((y * w + x) * 4) as usize;
+                let a = f64::from(tex.rgba[off + 3]) / 255.0;
+                if a <= 0.01 {
+                    continue;
+                }
+                r_sum += f64::from(tex.rgba[off]) / 255.0 * a;
+                g_sum += f64::from(tex.rgba[off + 1]) / 255.0 * a;
+                b_sum += f64::from(tex.rgba[off + 2]) / 255.0 * a;
+                weight += a;
+            }
+        }
+        if weight > 0.0 {
+            out[idx] = [
+                (r_sum / weight) as f32,
+                (g_sum / weight) as f32,
+                (b_sum / weight) as f32,
+            ];
+        }
+    }
+    out
+}
+
 /// Compact standard RFC 4648 base64 decoder (zero external crate dependency).
 fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     let mut buf = 0u32;
@@ -548,5 +620,36 @@ mod tests {
         assert!((res.mid_joint.distance(root) - upper).abs() < 1e-4);
         assert!((res.end_effector.distance(res.mid_joint) - lower).abs() < 1e-4);
         assert!((res.end_effector.distance(target)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn loads_pine_hollow_horror_bbmodel_assets_with_sampled_texture_colors() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("assets")
+            .join("models")
+            .join("horror");
+        for (file, min_cubes) in [
+            ("arrival_car.bbmodel", 20usize),
+            ("moving_box.bbmodel", 8usize),
+            ("attic_anomaly.bbmodel", 20usize),
+        ] {
+            let model = CustomModel::load_bbmodel(&root.join(file))
+                .unwrap_or_else(|e| panic!("failed to load {file}: {e}"));
+            assert!(
+                model.cubes.len() >= min_cubes,
+                "{file} expected >= {min_cubes} cubes, got {}",
+                model.cubes.len()
+            );
+            assert!(
+                model.embedded_texture.is_some(),
+                "{file} must embed its Blockbench PNG texture"
+            );
+            assert!(
+                model.cubes.iter().all(|c| c.face_colors.is_some()),
+                "{file} cubes should sample RGB colors from embedded texture"
+            );
+        }
     }
 }

@@ -31,7 +31,14 @@ struct ShowcaseCardMeta {
     description: &'static str,
 }
 
-const FLAGSHIP_SHOWCASES: [ShowcaseCardMeta; 9] = [
+const FLAGSHIP_SHOWCASES: [ShowcaseCardMeta; 10] = [
+    ShowcaseCardMeta {
+        kind: StudioShowcaseKind::ForestHorror,
+        title: "Pine Hollow",
+        genre: "1st-Person Horror",
+        tone: PillTone::Danger,
+        description: "2-story forest house & attic, Blockbench car/boxes/glitch entity, 1st-person carry & jumpscare.",
+    },
     ShowcaseCardMeta {
         kind: StudioShowcaseKind::CaveFallShort,
         title: "The Sign in the Dark",
@@ -996,8 +1003,14 @@ mod tests {
         assert_eq!(dedup[1].project.folder_name, "emerald_vale_rpg");
         assert!(dedup[1].is_showcase_folder);
 
-        // Verify all 9 flagship showcases including The Sign in the Dark & Minecraft Dungeons are present
-        assert_eq!(FLAGSHIP_SHOWCASES.len(), 9);
+        // Verify all 10 flagship showcases including Pine Hollow, The Sign in the Dark & Minecraft Dungeons are present
+        assert_eq!(FLAGSHIP_SHOWCASES.len(), 10);
+        let horror_card = FLAGSHIP_SHOWCASES
+            .iter()
+            .find(|c| c.kind == StudioShowcaseKind::ForestHorror)
+            .expect("Pine Hollow flagship horror showcase card must exist");
+        assert_eq!(horror_card.title, "Pine Hollow");
+        assert_eq!(horror_card.genre, "1st-Person Horror");
         let cave_card = FLAGSHIP_SHOWCASES
             .iter()
             .find(|c| c.kind == StudioShowcaseKind::CaveFallShort)

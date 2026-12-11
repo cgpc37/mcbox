@@ -20,11 +20,13 @@ pub enum ShowcasePreset {
     EmeraldValeRpg,
     MinecraftDungeons,
     CaveFallShort,
+    ForestHorror,
 }
 
 impl ShowcasePreset {
     /// All showcase presets in UI card display order.
-    pub const ALL: [ShowcasePreset; 9] = [
+    pub const ALL: [ShowcasePreset; 10] = [
+        ShowcasePreset::ForestHorror,
         ShowcasePreset::AnimationSandbox,
         ShowcasePreset::NarrativeAdventure,
         ShowcasePreset::SideScroller2D,
@@ -48,6 +50,7 @@ impl ShowcasePreset {
             ShowcasePreset::EmeraldValeRpg => "emerald_vale_rpg",
             ShowcasePreset::MinecraftDungeons => "minecraft_dungeons",
             ShowcasePreset::CaveFallShort => "cave_fall_short",
+            ShowcasePreset::ForestHorror => "pine_hollow_horror",
         }
     }
 
@@ -63,6 +66,7 @@ impl ShowcasePreset {
             ShowcasePreset::EmeraldValeRpg => "Emerald Vale RPG",
             ShowcasePreset::MinecraftDungeons => "Minecraft Dungeons — Creeper Woods",
             ShowcasePreset::CaveFallShort => "The Sign in the Dark (Animation)",
+            ShowcasePreset::ForestHorror => "Pine Hollow (1st-Person Horror)",
         }
     }
 
@@ -96,6 +100,9 @@ impl ShowcasePreset {
             ShowcasePreset::CaveFallShort => {
                 "4-shot cinematic Steve animation: sad-face sign zoom, breaking trap floor & slow-motion dark cave spotlight fall."
             }
+            ShowcasePreset::ForestHorror => {
+                "2-Story Forest House & Attic • Blockbench Car/Boxes/Glitch Entity • First-Person Carry & Jumpscare"
+            }
         }
     }
 
@@ -111,6 +118,7 @@ impl ShowcasePreset {
             ShowcasePreset::EmeraldValeRpg => "RPG",
             ShowcasePreset::MinecraftDungeons => "ARPG",
             ShowcasePreset::CaveFallShort => "Cinema",
+            ShowcasePreset::ForestHorror => "Horror",
         }
     }
 
@@ -126,6 +134,7 @@ impl ShowcasePreset {
             ShowcasePreset::EmeraldValeRpg => "emerald_vale_rpg",
             ShowcasePreset::MinecraftDungeons => "minecraft_dungeons",
             ShowcasePreset::CaveFallShort => "cave_fall_short",
+            ShowcasePreset::ForestHorror => "pine_hollow_horror",
         }
     }
 }

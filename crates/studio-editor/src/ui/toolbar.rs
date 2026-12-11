@@ -729,6 +729,7 @@ fn draw_play_menu(state: &mut StudioState, ui: &mut egui::Ui) {
 
 fn showcase_menu_label(kind: StudioShowcaseKind) -> &'static str {
     match kind {
+        StudioShowcaseKind::ForestHorror => "Pine Hollow (1st-Person Horror)",
         StudioShowcaseKind::MinecraftDungeons => "Minecraft Dungeons (Isometric ARPG)",
         StudioShowcaseKind::CaveFallShort => "The Sign in the Dark (Animation)",
         _ => kind.short_label(),

@@ -25,13 +25,15 @@ use crate::hooks::{StudioEventQueue, StudioHooks, drain_events};
 use crate::mc_sound_prepare::McSoundImporter;
 use crate::mod_native_assets::{NativeModAssetsCache, push_animated_tv_screen_quads};
 use crate::overlay_geometry::{
-    build_skinned_actor_vertices, pack_rgba8, push_agent_health_bar, push_camera_frustum,
-    push_camera_path, push_cave_fall_set_and_vfx, push_dashed_line, push_doom_pickup,
-    push_doom_projectile, push_dungeons_articulated_hero, push_dungeons_chest,
+    build_skinned_actor_vertices, pack_rgba8, push_agent_health_bar, push_bbmodel_shaded_cubes,
+    push_camera_frustum, push_camera_path, push_cave_fall_set_and_vfx, push_dashed_line,
+    push_doom_pickup, push_doom_projectile, push_dungeons_articulated_hero, push_dungeons_chest,
     push_dungeons_click_marker, push_dungeons_enchanted_aura, push_dungeons_ground_ring,
     push_dungeons_impact_spark, push_dungeons_lightning_bolt, push_dungeons_loot_drop,
     push_dungeons_projectile, push_dungeons_slash_arc, push_dynamic_light_bulb,
-    push_entity_box_uv, push_fishing_rod_and_line, push_line, push_named_camera_gizmos,
+    push_entity_box_uv, push_first_person_carry_arms, push_first_person_flashlight,
+    push_fishing_rod_and_line, push_glitched_anomaly_bbmodel, push_horror_drop_zone_marker,
+    push_line, push_named_camera_gizmos,
     push_onion_skin_ghost, push_particle_emitter_quads, push_physics_block, push_portal_gizmo,
     push_posed_cubes, push_ragdoll_body, push_rpg_agent_and_health_bar, push_scene_light_gizmos,
     push_seated_fishing_angler, push_skeleton_gizmos, push_spawn_point_gizmo, push_spawner_gizmo,
@@ -88,11 +90,12 @@ use studio_gameplay::{
     DungeonsClickMarkerKind, DungeonsEngine, DungeonsInput, DungeonsLootKind, DungeonsPhase,
     DungeonsTelegraphKind, DungeonsUiAction, FishSpecies,
     FishingEngine, FishingInput, FishingPhase,
-    GameDataSubTab, HudOverrideMode, InteractKey, InteractionKind, ItemRarity,
-    LaneRunnerConfig, ModeCameraOverride, PlayGamemode, PlayerControllerMode, RpgCommand,
-    SideScrollerEngine, SideScrollerInput, SideScrollerPhase, SurferEngine, SurferInput,
-    SurferObstacleKind, SurferPhase, WorldInteraction, build_dungeons_world_blocks,
-    build_fishing_river_blocks, build_sidescroller_world_blocks, compute_isometric_arpg_camera,
+    GameDataSubTab, HorrorEngine, HorrorPhase, HorrorStepEvents, HudOverrideMode, InteractKey,
+    InteractionKind, ItemRarity, LaneRunnerConfig, ModeCameraOverride, MovingBoxLocation,
+    PlayGamemode, PlayerControllerMode, RpgCommand, SideScrollerEngine, SideScrollerInput,
+    SideScrollerPhase, SurferEngine, SurferInput, SurferObstacleKind, SurferPhase,
+    WorldInteraction, build_dungeons_world_blocks, build_fishing_river_blocks,
+    build_pine_hollow_world_blocks, build_sidescroller_world_blocks, compute_isometric_arpg_camera,
     compute_mode_camera_override,
 };
 use studio_hmod::java_import::{
@@ -329,6 +332,7 @@ pub struct StudioLaunchConfig {
     pub dungeons_open_hero_select_on_settle: bool,
     pub dungeons_hero_skin: Option<String>,
     pub dungeons_chest_demo: bool,
+    pub horror_stage: Option<String>,
     pub postfx_preset: Option<PostFxPreset>,
     pub smoke_mode: bool,
     pub ui_screenshot: Option<PathBuf>,
@@ -377,6 +381,7 @@ impl Default for StudioLaunchConfig {
             dungeons_open_hero_select_on_settle: false,
             dungeons_hero_skin: None,
             dungeons_chest_demo: false,
+            horror_stage: None,
             postfx_preset: None,
             smoke_mode: false,
             ui_screenshot: None,
@@ -417,6 +422,7 @@ impl StudioLaunchConfig {
             && !self.dungeons_open_inventory_on_settle
             && !self.dungeons_open_hero_select_on_settle
             && !self.dungeons_chest_demo
+            && self.horror_stage.is_none()
             && !self.surfer_capture_intro
             && self.surfer_autoplay_frames == 0
             && !self.surfer_trigger_bust
@@ -558,6 +564,12 @@ pub struct McRustStudioHost {
     dungeons_drag_marker_cooldown: f32,
     dungeons_hero_select_opened_auto: bool,
     dungeons_hero_scroll_cooldown: f32,
+
+    // Pine Hollow (First-Person Horror Adventure) custom Blockbench `.bbmodel` assets
+    horror_car_model: studio_rigging::CustomModel,
+    horror_box_model: studio_rigging::CustomModel,
+    horror_entity_model: studio_rigging::CustomModel,
+    horror_stage_applied: bool,
     dungeons_chest_demo_staged: bool,
 
     physics_demo_elapsed: u32,
@@ -688,6 +700,19 @@ impl McRustStudioHost {
             dungeons_keys: DungeonsHeldKeys::default(),
             dungeons_pending_input: DungeonsPendingInput::default(),
             dungeons_tracked_entities: BTreeSet::new(),
+            horror_car_model: studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+                "../../../assets/models/horror/arrival_car.bbmodel"
+            ))
+            .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::WoodenCrate)),
+            horror_box_model: studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+                "../../../assets/models/horror/moving_box.bbmodel"
+            ))
+            .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::WoodenCrate)),
+            horror_entity_model: studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+                "../../../assets/models/horror/attic_anomaly.bbmodel"
+            ))
+            .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::WoodenCrate)),
+            horror_stage_applied: false,
             dungeons_autoplay_elapsed: 0,
             dungeons_last_elapsed_s: 0.0,
             dungeons_last_creeper_fusing: false,
@@ -963,6 +988,18 @@ impl McRustStudioHost {
                 build_cave_fall_animation_experience(),
                 surface_y64_superflat_template(202614),
             ),
+            StudioShowcaseKind::ForestHorror => (
+                "pine_hollow_horror",
+                "Pine Hollow (1st-Person Horror)",
+                {
+                    let mut seq = studio_timeline::Sequence::demo();
+                    seq.name = "Pine Hollow".to_owned();
+                    seq.actors.clear();
+                    seq.extensions.clear();
+                    seq
+                },
+                surface_y64_superflat_template(202619),
+            ),
         };
 
         self.state.sequence = sequence;
@@ -974,6 +1011,8 @@ impl McRustStudioHost {
         self.state.sidescroller_active = kind == StudioShowcaseKind::SideScroller2D;
         self.state.dungeons_active = kind == StudioShowcaseKind::MinecraftDungeons;
         self.state.cave_fall_active = kind == StudioShowcaseKind::CaveFallShort;
+        self.state.horror_active = kind == StudioShowcaseKind::ForestHorror;
+        self.horror_stage_applied = false;
         self.cave_fall_floor_broken = false;
         self.cave_fall_night_mode = false;
         self.seek_time_applied = false;
@@ -1566,6 +1605,71 @@ impl McRustStudioHost {
                     "The Sign in the Dark (Cave Fall Short) ready — Space to play/pause or scrub the timeline!"
                         .to_owned();
             }
+            StudioShowcaseKind::ForestHorror => {
+                let orig = IVec3::new(0, 64, 0);
+                self.state.surfer_active = false;
+                self.state.doom_active = false;
+                self.state.fishing_active = false;
+                self.state.sidescroller_active = false;
+                self.state.dungeons_active = false;
+                self.state.cave_fall_active = false;
+                self.state.horror_active = true;
+                self.horror_stage_applied = false;
+                self.pending_block_edits.clear();
+                self.state.horror_engine = HorrorEngine::new(orig);
+
+                let blocks = build_pine_hollow_world_blocks(orig);
+                if !blocks.is_empty() {
+                    let _ = bridge.bulk_edit_blocks_fast(&blocks);
+                }
+
+                let _ = bridge.run_command_async("gamerule send_command_feedback false");
+                let _ = bridge.run_command_async("gamerule spawn_mobs false");
+                let _ = bridge.run_command_async("gamerule spawn_monsters false");
+                self.despawn_all_non_player_entities(bridge);
+                bridge.set_time_of_day(12_380); // Haunting indigo twilight for Title Screen establishing shot!
+                bridge.set_editor_paused(false);
+
+                let start_pos = Vec3::new(0.2, 65.0, 12.8);
+                bridge.set_player_pose(start_pos.as_dvec3(), 180.0, -4.0, Some(DVec3::ZERO));
+                self.state.world_spawn = start_pos;
+
+                // Adventure-only horror rules: ZERO block breaking/placing, NO hunger/hotbar — health-only custom HUD!
+                self.state.engine_overrides.play_gamemode = PlayGamemode::CustomLocked;
+                self.state.engine_overrides.hud_mode = HudOverrideMode::CustomOnly;
+                self.state.engine_overrides.camera_mode = CameraOverrideMode::VanillaPlayer;
+                self.state.engine_overrides.allow_block_breaking = false;
+                self.state.engine_overrides.allow_block_placing = false;
+                self.state.engine_overrides.allow_vanilla_inventory = false;
+                self.state.engine_overrides.allow_vanilla_containers = false;
+                self.state.engine_overrides.allow_item_drop = false;
+                self.state.engine_overrides.cinematics_fx = true;
+                self.state.cinematics.postfx.enabled = true;
+                self.state.show_main_menu = false;
+
+                for vp in &mut self.state.viewports {
+                    vp.editor_camera.target = Vec3::new(0.0, 70.0, -2.0);
+                    vp.editor_camera.distance = 22.0;
+                    vp.editor_camera.yaw = 0.25;
+                    vp.editor_camera.pitch = 0.18;
+                }
+
+                if self.config.workspace.is_none() && !self.state.standalone_mode {
+                    self.state.set_workspace(Workspace::Playtest);
+                }
+                self.state.enter_play_mode();
+                self.apply_effective_play_gamemode(bridge);
+                self.play_cursor_captured = false;
+                bridge.set_cursor_captured(false);
+                if self.state.standalone_mode
+                    && let Some(win) = bridge.window()
+                {
+                    win.set_title("PINE HOLLOW — Psychological Horror | MC Rust Studio");
+                }
+                self.state.status_message =
+                    "PINE HOLLOW ready — Click BEGIN NIGHT (WASD + Mouse, F/RMB Interact & Carry Boxes, T Flashlight)!"
+                        .to_owned();
+            }
         }
 
         // Persist the Studio sidecar inside saves/<world>/studio/ immediately!
@@ -2046,6 +2150,11 @@ impl McRustStudioHost {
                 MusicMode::SurferArcade
             } else {
                 MusicMode::NarrativeAmbient
+            }
+        } else if self.state.horror_active {
+            match self.state.horror_engine.phase {
+                HorrorPhase::Ending => MusicMode::Off,
+                _ => MusicMode::HorrorAmbient,
             }
         } else if self.state.fishing_active {
             MusicMode::RiverFishing
@@ -3705,12 +3814,108 @@ impl McRustStudioHost {
             || self.state.fishing_active
             || self.state.sidescroller_active
             || self.state.dungeons_active
+            || (self.state.horror_active
+                && self.state.horror_engine.phase.uses_cinematic_camera())
             || self.state.has_open_dialogue()
             || self.state.rpg_inventory_open
             || self.state.rpg_active_shop.is_some()
             || self.state.active_mod_overlay.is_some()
             || self.state.mod_subsystems_open
             || self.state.cutscene.locks_input(&self.state.sequencer)
+    }
+
+    fn apply_horror_events(
+        &mut self,
+        bridge: &mut StudioGameBridge<'_, '_>,
+        ev: HorrorStepEvents,
+    ) {
+        if ev.play_box_pickup {
+            self.audio.play(StudioSfx::BoxPickup);
+        }
+        if ev.play_box_place {
+            self.audio.play(StudioSfx::BoxPlace);
+        }
+        if ev.play_door_creak {
+            self.audio.play(StudioSfx::HorrorCreak);
+        }
+        if ev.play_attic_thud {
+            self.audio.play(StudioSfx::HorrorThud);
+        }
+        if ev.play_heartbeat {
+            self.audio.play(StudioSfx::HorrorHeartbeat);
+        }
+        if ev.play_glitch_burst {
+            self.audio.play(StudioSfx::HorrorGlitch);
+        }
+        if ev.play_jumpscare {
+            self.audio.play(StudioSfx::HorrorJumpscare);
+        }
+        if ev.play_flashlight_click {
+            self.audio.play(StudioSfx::FlashlightClick);
+        }
+        if ev.play_ui_click {
+            self.audio.play(StudioSfx::UiClick);
+        }
+        for (snd, pos, vol, pitch) in ev.mc_sounds {
+            bridge.play_mc_sound(&snd, pos, vol, pitch);
+        }
+        if !ev.block_edits.is_empty() {
+            let _ = bridge.bulk_edit_blocks_fast(&ev.block_edits);
+        }
+        if let Some(ticks) = ev.set_time_of_day {
+            bridge.set_time_of_day(ticks);
+        }
+        if let Some((pos, yaw, pitch)) = ev.teleport_player {
+            bridge.set_player_pose(pos.as_dvec3(), yaw, pitch, Some(DVec3::ZERO));
+        }
+        if ev.request_release_cursor {
+            self.play_cursor_captured = false;
+            bridge.set_cursor_captured(false);
+            bridge.clear_held_inputs();
+        } else if ev.request_capture_cursor && !self.state.standalone_pause_open {
+            self.play_cursor_captured = true;
+            bridge.set_cursor_captured(true);
+        }
+    }
+
+    fn step_horror_runtime(&mut self, bridge: &mut StudioGameBridge<'_, '_>, dt: f32) {
+        if !self.state.horror_active || self.state.runtime_mode != StudioRuntimeMode::PlayInHorizon {
+            return;
+        }
+        if !self.horror_stage_applied
+            && self.in_world_frames >= 12
+            && let Some(stage) = self.config.horror_stage.clone()
+        {
+            self.horror_stage_applied = true;
+            let ev = self.state.horror_engine.jump_to_stage(&stage);
+            self.apply_horror_events(bridge, ev);
+        }
+        let (pos, yaw, pitch) = bridge
+            .player_pose()
+            .map(|(p, y, pt)| (p.as_vec3(), y, pt))
+            .unwrap_or((Vec3::new(0.2, 65.0, 12.8), 180.0, 0.0));
+        let ev = self.state.horror_engine.step(dt, pos, yaw, pitch);
+        self.apply_horror_events(bridge, ev);
+
+        // Drive live WGSL PostFX continuously from Pine Hollow's horror state!
+        let fx = self.state.horror_engine.postfx_frame();
+        let pf = &mut self.state.cinematics.postfx;
+        pf.enabled = true;
+        pf.exposure = fx.exposure;
+        pf.contrast = fx.contrast;
+        pf.saturation = fx.saturation;
+        pf.temperature = fx.temperature;
+        pf.vignette = fx.vignette;
+        pf.chromatic_aberration = fx.chromatic_aberration;
+        pf.film_grain = fx.film_grain;
+        pf.glitch_intensity = fx.glitch_intensity;
+        pf.vhs_intensity = fx.vhs_intensity;
+        pf.static_noise = fx.static_noise;
+        pf.radial_blur = fx.radial_blur;
+        pf.invert_mix = fx.invert_mix;
+        pf.letterbox_aspect = fx.letterbox_aspect;
+        pf.fade_black = fx.fade_black;
+        pf.flash_white = fx.flash_white;
     }
 
     fn sync_horizon_game_audio(&self, bridge: &mut StudioGameBridge<'_, '_>) {
@@ -8344,6 +8549,23 @@ impl McRustStudioHost {
                     }
                 }))
             }
+            "studio.horror_stage" => {
+                let stage = params
+                    .get("stage")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("title");
+                let ev = self.state.horror_engine.jump_to_stage(stage);
+                self.apply_horror_events(bridge, ev);
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "stage": stage,
+                    "phase": format!("{:?}", self.state.horror_engine.phase),
+                    "health": self.state.horror_engine.health,
+                    "boxes_placed": self.state.horror_engine.boxes_placed_count(),
+                    "carried_box": self.state.horror_engine.carried_box_idx,
+                    "entity_visible": self.state.horror_engine.entity_visible,
+                }))
+            }
             other => Err(format!("Unknown Studio RPC method `{other}`")),
         }
     }
@@ -8367,6 +8589,32 @@ impl McRustStudioHost {
                 }
                 StudioCommand::QuitApplication => {
                     bridge.request_exit();
+                }
+                StudioCommand::StartHorrorRun | StudioCommand::RestartHorrorRun => {
+                    if self.state.horror_active {
+                        let ev = self.state.horror_engine.start_new_run();
+                        self.apply_horror_events(bridge, ev);
+                    }
+                }
+                StudioCommand::HorrorSkipIntro => {
+                    if self.state.horror_active {
+                        let ev = self.state.horror_engine.skip_arrival_cinematic();
+                        self.apply_horror_events(bridge, ev);
+                    }
+                }
+                StudioCommand::HorrorToggleFlashlight => {
+                    if self.state.horror_active {
+                        let ev = self.state.horror_engine.toggle_flashlight();
+                        self.apply_horror_events(bridge, ev);
+                    }
+                }
+                StudioCommand::HorrorInteract => {
+                    if self.state.horror_active
+                        && let Some((p, yaw, pitch)) = bridge.player_pose()
+                    {
+                        let ev = self.state.horror_engine.interact(p.as_vec3(), yaw, pitch);
+                        self.apply_horror_events(bridge, ev);
+                    }
                 }
                 StudioCommand::StartSurferRun => {
                     if self.state.surfer_active {
@@ -9986,6 +10234,25 @@ impl McRustStudioHost {
                 show_player_body: !self.state.dungeons_active,
             });
         } else if is_play
+            && self.state.horror_active
+            && let Some(hcam) = self.state.horror_engine.cinematic_camera_pose()
+        {
+            main_cam_pos = hcam.position.as_dvec3();
+            let (r, u) = horizon_camera_right_up(hcam.yaw_deg, hcam.pitch_deg);
+            main_cam_right = r;
+            main_cam_up = u;
+            inject.suppress_vanilla_hud = true;
+            inject.camera_override = Some(StudioCameraOverride {
+                position: main_cam_pos,
+                yaw: hcam.yaw_deg,
+                pitch: hcam.pitch_deg,
+                roll: hcam.roll_deg,
+                fov_degrees: hcam.fov_deg.clamp(30.0, 110.0),
+                hide_hud: true,
+                hide_hand: true,
+                show_player_body: false,
+            });
+        } else if is_play
             && self.state.active_cutscene_remaining_s > 0.0
             && self.state.active_cutscene_lock_camera
         {
@@ -11285,6 +11552,156 @@ impl McRustStudioHost {
             }
         }
 
+        if self.state.horror_active {
+            let h = &self.state.horror_engine;
+            if h.car_headlights_on {
+                let rad = h.car_yaw_deg.to_radians();
+                let fwd = Vec3::new(-rad.sin(), 0.0, -rad.cos()).normalize_or(Vec3::NEG_Z);
+                let hl_spot = h.car_position + fwd * 4.5 + Vec3::new(0.0, 0.9, 0.0);
+                raw_light_sources.push((
+                    [
+                        f64::from(hl_spot.x),
+                        f64::from(hl_spot.y),
+                        f64::from(hl_spot.z),
+                    ],
+                    0x00FF_EBB8,
+                    13.0,
+                    1.05,
+                ));
+            }
+            // Flickering eerie attic gable window light (visible from distant Title Menu & Attic!)
+            let attic_lamp_pos = h.base_pos() + Vec3::new(0.0, 12.6, 2.2);
+            raw_light_sources.push((
+                [
+                    f64::from(attic_lamp_pos.x),
+                    f64::from(attic_lamp_pos.y),
+                    f64::from(attic_lamp_pos.z),
+                ],
+                0x00FF_BA64,
+                12.0,
+                1.05 * h.attic_light_flicker,
+            ));
+            // Warm porch & gate archway glow during Title Menu / Arrival so the distant house pops cinematically!
+            if matches!(
+                h.phase,
+                HorrorPhase::TitleMenu | HorrorPhase::ArrivalCinematic | HorrorPhase::Ending
+            ) {
+                let porch_pos = h.base_pos() + Vec3::new(0.0, 3.6, 5.2);
+                raw_light_sources.push((
+                    [
+                        f64::from(porch_pos.x),
+                        f64::from(porch_pos.y),
+                        f64::from(porch_pos.z),
+                    ],
+                    0x00FF_A854,
+                    14.0,
+                    0.95,
+                ));
+                let gate_pos = h.base_pos() + Vec3::new(0.0, 4.2, 15.0);
+                raw_light_sources.push((
+                    [
+                        f64::from(gate_pos.x),
+                        f64::from(gate_pos.y),
+                        f64::from(gate_pos.z),
+                    ],
+                    0x00FF_B25E,
+                    11.0,
+                    0.78,
+                ));
+            }
+            // Subtle cold moonlight fill inside the attic rafters during Act 3 so rafters & entity read clearly
+            if h.phase == HorrorPhase::Act3MidnightAttic {
+                let attic_mid = h.base_pos() + Vec3::new(0.0, 12.2, -2.5);
+                raw_light_sources.push((
+                    [
+                        f64::from(attic_mid.x),
+                        f64::from(attic_mid.y),
+                        f64::from(attic_mid.z),
+                    ],
+                    0x007E_B4FF,
+                    11.5,
+                    0.52,
+                ));
+            }
+            // Live player flashlight beam (`[T]`)
+            if is_play
+                && h.flashlight_on
+                && h.phase.is_playable_first_person()
+                && let Some((p, yaw, pitch)) = bridge.player_pose()
+            {
+                let eye = p.as_vec3() + Vec3::new(0.0, 1.56, 0.0);
+                let dir = Self::mc_look_direction(yaw, pitch).as_vec3();
+                let fl_flicker = if h.entity_glitch_level > 0.35
+                    && (self.elapsed_time * 34.0).sin() > 0.72
+                {
+                    0.22
+                } else {
+                    1.0
+                };
+                let far_pt = eye + dir * 4.2;
+                let near_pt = eye + dir * 1.4;
+                raw_light_sources.push((
+                    [
+                        f64::from(far_pt.x),
+                        f64::from(far_pt.y),
+                        f64::from(far_pt.z),
+                    ],
+                    0x00EB_F2FF,
+                    12.5,
+                    1.15 * fl_flicker,
+                ));
+                raw_light_sources.push((
+                    [
+                        f64::from(near_pt.x),
+                        f64::from(near_pt.y),
+                        f64::from(near_pt.z),
+                    ],
+                    0x00F2_F7FF,
+                    6.0,
+                    0.65 * fl_flicker,
+                ));
+            }
+            // Eerie cold cyan/crimson paranormal backlight (+ point-blank jumpscare face flash!)
+            if h.entity_visible {
+                let is_scare = h.phase == HorrorPhase::JumpscareCinematic;
+                let ent_base = h.jumpscare_entity_world_pos();
+                let ent_pos = ent_base + Vec3::new(0.0, 1.9, 0.0);
+                let col_hex = if is_scare && (self.elapsed_time * 24.0).sin() > 0.0 {
+                    0x00FA_2E47
+                } else {
+                    0x0052_E0FF
+                };
+                raw_light_sources.push((
+                    [
+                        f64::from(ent_pos.x),
+                        f64::from(ent_pos.y),
+                        f64::from(ent_pos.z),
+                    ],
+                    col_hex,
+                    if is_scare { 9.0 } else { 7.5 },
+                    if is_scare {
+                        1.45
+                    } else {
+                        0.78 + h.entity_glitch_level * 0.45
+                    },
+                ));
+                if is_scare {
+                    // Subtle cold front rim light so the dark sockets & unhinged jaw stand out sharply!
+                    let face_flash = (h.jumpscare_player_eye + ent_pos) * 0.5;
+                    raw_light_sources.push((
+                        [
+                            f64::from(face_flash.x),
+                            f64::from(face_flash.y),
+                            f64::from(face_flash.z),
+                        ],
+                        0x00A8_D8FF,
+                        5.5,
+                        0.55,
+                    ));
+                }
+            }
+        }
+
         if !raw_light_sources.is_empty() {
             inject.colored_lights =
                 dynamic_light::select_colored(raw_light_sources.into_iter(), main_cam_pos);
@@ -11298,6 +11715,7 @@ impl McRustStudioHost {
             && !self.state.fishing_active
             && !self.state.sidescroller_active
             && !self.state.dungeons_active
+            && !self.state.horror_active
         {
             for (actor_idx, actor) in self.state.sequence.actors.iter().enumerate() {
                 if is_play {
@@ -11368,6 +11786,171 @@ impl McRustStudioHost {
 
         // 5. Posed Blockbench `.bbmodel` / Built-in 3D Props
         let empty_overrides = BTreeMap::new();
+        if self.state.horror_active {
+            let h = &self.state.horror_engine;
+            let outdoor_shade = match h.phase {
+                HorrorPhase::TitleMenu => 0.46,
+                HorrorPhase::ArrivalCinematic | HorrorPhase::Act1MoveBoxes => 0.92,
+                HorrorPhase::Act2ExploreDusk => 0.90 - h.dusk_progress_01 * 0.45,
+                HorrorPhase::SleepCinematic
+                | HorrorPhase::Act3MidnightAttic
+                | HorrorPhase::JumpscareCinematic
+                | HorrorPhase::Ending => 0.34,
+            };
+            // 5-h1. Parked Arrival Sedan (`.bbmodel`)
+            let car_cubes = self.horror_car_model.evaluate(
+                h.car_position,
+                Vec3::new(0.0, h.car_yaw_deg, 0.0),
+                &empty_overrides,
+            );
+            push_bbmodel_shaded_cubes(
+                &mut inject.extra_entity_verts,
+                &mut inject.additive_verts,
+                &car_cubes,
+                white_uv,
+                cam_pos_f32,
+                None,
+                outdoor_shade,
+            );
+
+            // 5-h2. Cardboard Moving Boxes (`.bbmodel`) — Outside Car, Stacked Inside, AND Animated 1st-Person Carry!
+            for b in &h.boxes {
+                match b.location {
+                    MovingBoxLocation::OutsideCar => {
+                        let cubes = self.horror_box_model.evaluate(
+                            b.position,
+                            Vec3::new(0.0, b.yaw_deg, 0.0),
+                            &empty_overrides,
+                        );
+                        push_bbmodel_shaded_cubes(
+                            &mut inject.extra_entity_verts,
+                            &mut inject.additive_verts,
+                            &cubes,
+                            white_uv,
+                            cam_pos_f32,
+                            None,
+                            outdoor_shade,
+                        );
+                    }
+                    MovingBoxLocation::PlacedInside(_) => {
+                        let cubes = self.horror_box_model.evaluate(
+                            b.position,
+                            Vec3::new(0.0, b.yaw_deg, 0.0),
+                            &empty_overrides,
+                        );
+                        push_bbmodel_shaded_cubes(
+                            &mut inject.extra_entity_verts,
+                            &mut inject.additive_verts,
+                            &cubes,
+                            white_uv,
+                            cam_pos_f32,
+                            None,
+                            0.84,
+                        );
+                    }
+                    MovingBoxLocation::CarriedFirstPerson => {
+                        if is_play && let Some((_, yaw, pitch)) = bridge.player_pose() {
+                            let (bpos, brot) = h.carried_box_world_pose(cam_pos_f32, yaw, pitch);
+                            let box_scale = 0.56;
+                            let mut cubes =
+                                self.horror_box_model.evaluate(bpos, brot, &empty_overrides);
+                            for c in &mut cubes {
+                                let rel = c.world_matrix.w_axis.truncate() - bpos;
+                                c.world_matrix.w_axis = (bpos + rel * box_scale).extend(1.0);
+                                c.size *= box_scale;
+                            }
+                            push_bbmodel_shaded_cubes(
+                                &mut inject.extra_entity_verts,
+                                &mut inject.additive_verts,
+                                &cubes,
+                                white_uv,
+                                cam_pos_f32,
+                                None,
+                                0.88,
+                            );
+                            push_first_person_carry_arms(
+                                &mut inject.extra_entity_verts,
+                                bpos,
+                                brot,
+                                box_scale,
+                                white_uv,
+                                cam_pos_f32,
+                                0.88,
+                            );
+                        }
+                    }
+                }
+            }
+            if is_play && h.carried_box_idx.is_some() {
+                push_horror_drop_zone_marker(
+                    &mut inject.additive_verts,
+                    h.drop_zone_center,
+                    self.elapsed_time,
+                    white_uv,
+                    cam_pos_f32,
+                );
+            }
+            // 5-h3. Handheld 3D Flashlight in lower-right corner when active & hands are free
+            if is_play
+                && h.flashlight_on
+                && h.carried_box_idx.is_none()
+                && h.phase.is_playable_first_person()
+                && let Some((_, yaw, pitch)) = bridge.player_pose()
+            {
+                push_first_person_flashlight(
+                    &mut inject.extra_entity_verts,
+                    &mut inject.additive_verts,
+                    cam_pos_f32,
+                    yaw,
+                    pitch,
+                    h.walk_bob_phase,
+                    h.walk_speed_smooth,
+                    self.elapsed_time,
+                    white_uv,
+                );
+            }
+
+            // 5-h4. Eerie Distant Attic Silhouette watching from the attic gable window on the Title Screen!
+            if h.phase == HorrorPhase::TitleMenu {
+                let watcher_pos = h.base_pos() + Vec3::new(0.0, 10.7, 1.35);
+                push_glitched_anomaly_bbmodel(
+                    &mut inject.extra_entity_verts,
+                    &mut inject.additive_verts,
+                    &self.horror_entity_model,
+                    watcher_pos,
+                    0.0,
+                    0.22,
+                    false,
+                    self.elapsed_time,
+                    white_uv,
+                    cam_pos_f32,
+                );
+            }
+
+            // 5-h5. Glitched Out-of-Reality Paranormal Entity (`.bbmodel`) in the Attic & Jumpscare!
+            if h.entity_visible {
+                let is_scare = h.phase == HorrorPhase::JumpscareCinematic;
+                let ent_pos = h.jumpscare_entity_world_pos();
+                let ent_yaw = if is_scare {
+                    let d = h.jumpscare_player_eye - ent_pos;
+                    d.x.atan2(d.z).to_degrees()
+                } else {
+                    h.entity_yaw_deg
+                };
+                push_glitched_anomaly_bbmodel(
+                    &mut inject.extra_entity_verts,
+                    &mut inject.additive_verts,
+                    &self.horror_entity_model,
+                    ent_pos,
+                    ent_yaw,
+                    h.entity_glitch_level,
+                    is_scare,
+                    self.elapsed_time,
+                    white_uv,
+                    cam_pos_f32,
+                );
+            }
+        }
         for placed in &self.state.custom_models {
             let cubes = placed
                 .model
@@ -12330,6 +12913,64 @@ impl StudioHost for McRustStudioHost {
         {
             let pressed = *key_state == ElementState::Pressed;
 
+            // Pine Hollow First-Person Horror Adventure Controls
+            if self.state.horror_active
+                && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+                && !self.state.standalone_pause_open
+            {
+                match self.state.horror_engine.phase {
+                    HorrorPhase::TitleMenu => {
+                        if pressed && !repeat && matches!(code, KeyCode::Space | KeyCode::Enter) {
+                            self.state
+                                .pending_commands
+                                .push(StudioCommand::StartHorrorRun);
+                            return true;
+                        }
+                    }
+                    HorrorPhase::ArrivalCinematic => {
+                        if pressed && !repeat && matches!(code, KeyCode::Space | KeyCode::Enter) {
+                            self.state
+                                .pending_commands
+                                .push(StudioCommand::HorrorSkipIntro);
+                            return true;
+                        }
+                    }
+                    HorrorPhase::Ending => {
+                        if pressed
+                            && !repeat
+                            && matches!(code, KeyCode::Space | KeyCode::Enter | KeyCode::KeyR)
+                        {
+                            self.state
+                                .pending_commands
+                                .push(StudioCommand::RestartHorrorRun);
+                            return true;
+                        }
+                    }
+                    HorrorPhase::Act1MoveBoxes
+                    | HorrorPhase::Act2ExploreDusk
+                    | HorrorPhase::Act3MidnightAttic => match code {
+                        KeyCode::KeyF | KeyCode::KeyE => {
+                            if pressed && !repeat {
+                                self.state
+                                    .pending_commands
+                                    .push(StudioCommand::HorrorInteract);
+                            }
+                            return true;
+                        }
+                        KeyCode::KeyT => {
+                            if pressed && !repeat {
+                                self.state
+                                    .pending_commands
+                                    .push(StudioCommand::HorrorToggleFlashlight);
+                            }
+                            return true;
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+
             // Minecraft Surfer Arcade Controls (cursor stays free, instant arcade response!)
             if self.state.surfer_active
                 && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
@@ -12988,6 +13629,26 @@ impl StudioHost for McRustStudioHost {
             }
         }
 
+        // 3b-h. Pine Hollow Right-Click Interaction (carry boxes, open doors, read clues, sleep — never place blocks!)
+        if self.state.horror_active
+            && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+            && self.state.horror_engine.phase.is_playable_first_person()
+            && self.play_cursor_captured
+            && !self.state.standalone_pause_open
+            && let WindowEvent::MouseInput {
+                state: btn_state,
+                button: MouseButton::Right,
+                ..
+            } = event
+        {
+            if *btn_state == ElementState::Pressed {
+                self.state
+                    .pending_commands
+                    .push(StudioCommand::HorrorInteract);
+            }
+            return true;
+        }
+
         // 3b. DOOMCRAFT mouse fire, weapon wheel, and click-to-aim capture inside Viewport
         if self.state.doom_active
             && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
@@ -13624,6 +14285,7 @@ impl StudioHost for McRustStudioHost {
         self.step_fishing_runtime(bridge, safe_dt);
         self.step_sidescroller_runtime(bridge, safe_dt);
         self.step_dungeons_runtime(bridge, safe_dt);
+        self.step_horror_runtime(bridge, safe_dt);
         self.step_physics_runtime(bridge, safe_dt);
         self.step_realtime_transitions(bridge, safe_dt);
         self.step_narrative_play_runtime(bridge);
@@ -14770,6 +15432,9 @@ fn showcase_kind_from_slug(slug: &str) -> Option<StudioShowcaseKind> {
         }
         "cave_fall" | "sign_in_the_dark" | "cave" | "short" | "cave_fall_short" => {
             Some(StudioShowcaseKind::CaveFallShort)
+        }
+        "pine_hollow" | "horror" | "forest_horror" | "attic" | "pine_hollow_horror" => {
+            Some(StudioShowcaseKind::ForestHorror)
         }
         _ => None,
     }

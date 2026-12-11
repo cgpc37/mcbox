@@ -119,11 +119,21 @@ pub enum StudioSfx {
     FishEscaped,
     RowOar,
     PhysicsThud,
+
+    // Pine Hollow (First-Person Horror Adventure)
+    BoxPickup,
+    BoxPlace,
+    FlashlightClick,
+    HorrorCreak,
+    HorrorThud,
+    HorrorHeartbeat,
+    HorrorGlitch,
+    HorrorJumpscare,
 }
 
 impl StudioSfx {
     /// Total number of sound effect variants.
-    pub const COUNT: usize = 37;
+    pub const COUNT: usize = 45;
 
     /// Complete ordered list of every [`StudioSfx`] variant.
     pub const ALL: [StudioSfx; Self::COUNT] = [
@@ -164,6 +174,14 @@ impl StudioSfx {
         Self::FishEscaped,
         Self::RowOar,
         Self::PhysicsThud,
+        Self::BoxPickup,
+        Self::BoxPlace,
+        Self::FlashlightClick,
+        Self::HorrorCreak,
+        Self::HorrorThud,
+        Self::HorrorHeartbeat,
+        Self::HorrorGlitch,
+        Self::HorrorJumpscare,
     ];
 
     #[inline]
@@ -206,6 +224,14 @@ impl StudioSfx {
             Self::FishEscaped => 34,
             Self::RowOar => 35,
             Self::PhysicsThud => 36,
+            Self::BoxPickup => 37,
+            Self::BoxPlace => 38,
+            Self::FlashlightClick => 39,
+            Self::HorrorCreak => 40,
+            Self::HorrorThud => 41,
+            Self::HorrorHeartbeat => 42,
+            Self::HorrorGlitch => 43,
+            Self::HorrorJumpscare => 44,
         }
     }
 
@@ -245,8 +271,19 @@ impl StudioSfx {
             | Self::WaterSplash
             | Self::ReelClick
             | Self::RowOar
-            | Self::PhysicsThud => 0.03,
-            Self::WardenRoar | Self::DoomBfg | Self::DoomWardenRoar | Self::TypewriterTick => 0.02,
+            | Self::PhysicsThud
+            | Self::BoxPickup
+            | Self::BoxPlace
+            | Self::FlashlightClick
+            | Self::HorrorCreak => 0.03,
+            Self::WardenRoar
+            | Self::DoomBfg
+            | Self::DoomWardenRoar
+            | Self::TypewriterTick
+            | Self::HorrorThud
+            | Self::HorrorHeartbeat
+            | Self::HorrorGlitch
+            | Self::HorrorJumpscare => 0.02,
         }
     }
 
@@ -290,6 +327,14 @@ impl StudioSfx {
             Self::FishEscaped => "fish_escaped",
             Self::RowOar => "row_oar",
             Self::PhysicsThud => "physics_thud",
+            Self::BoxPickup => "box_pickup",
+            Self::BoxPlace => "box_place",
+            Self::FlashlightClick => "flashlight_click",
+            Self::HorrorCreak => "horror_creak",
+            Self::HorrorThud => "horror_thud",
+            Self::HorrorHeartbeat => "horror_heartbeat",
+            Self::HorrorGlitch => "horror_glitch",
+            Self::HorrorJumpscare => "horror_jumpscare",
         }
     }
 
@@ -333,6 +378,14 @@ impl StudioSfx {
             Self::FishEscaped => "Fish Escaped",
             Self::RowOar => "Row Oar",
             Self::PhysicsThud => "Physics Thud",
+            Self::BoxPickup => "Box Pickup",
+            Self::BoxPlace => "Box Place",
+            Self::FlashlightClick => "Flashlight Click",
+            Self::HorrorCreak => "Horror Creak",
+            Self::HorrorThud => "Attic Thud",
+            Self::HorrorHeartbeat => "Horror Heartbeat",
+            Self::HorrorGlitch => "Reality Glitch",
+            Self::HorrorJumpscare => "Horror Jumpscare",
         }
     }
 
@@ -389,11 +442,13 @@ pub enum MusicMode {
     NarrativeAmbient,
     /// Warm peaceful riverside acoustic/kalimba pentatonic arpeggio + soft flowing-water breeze bed.
     RiverFishing,
+    /// Haunting sub-bass horror tension drone with cold pine wind & eerie dissonant shimmer.
+    HorrorAmbient,
 }
 
 impl MusicMode {
     /// Total number of background music mode variants (including [`MusicMode::Off`]).
-    pub const COUNT: usize = 5;
+    pub const COUNT: usize = 6;
 
     /// Complete ordered list of every [`MusicMode`] variant.
     pub const ALL: [MusicMode; Self::COUNT] = [
@@ -402,6 +457,7 @@ impl MusicMode {
         Self::DoomMetal,
         Self::NarrativeAmbient,
         Self::RiverFishing,
+        Self::HorrorAmbient,
     ];
 
     #[inline]
@@ -412,6 +468,7 @@ impl MusicMode {
             Self::DoomMetal => 2,
             Self::NarrativeAmbient => 3,
             Self::RiverFishing => 4,
+            Self::HorrorAmbient => 5,
         }
     }
 
@@ -422,6 +479,7 @@ impl MusicMode {
             2 => Self::DoomMetal,
             3 => Self::NarrativeAmbient,
             4 => Self::RiverFishing,
+            5 => Self::HorrorAmbient,
             _ => Self::Off,
         }
     }
@@ -1637,6 +1695,14 @@ fn synthesize_sfx_stereo(sfx: StudioSfx, sample_rate: u32) -> Vec<[f32; 2]> {
         StudioSfx::FishEscaped => synth_fish_escaped(sr),
         StudioSfx::RowOar => synth_row_oar(sr),
         StudioSfx::PhysicsThud => synth_physics_thud(sr),
+        StudioSfx::BoxPickup => synth_box_pickup(sr),
+        StudioSfx::BoxPlace => synth_box_place(sr),
+        StudioSfx::FlashlightClick => synth_flashlight_click(sr),
+        StudioSfx::HorrorCreak => synth_horror_creak(sr),
+        StudioSfx::HorrorThud => synth_horror_thud(sr),
+        StudioSfx::HorrorHeartbeat => synth_horror_heartbeat(sr),
+        StudioSfx::HorrorGlitch => synth_horror_glitch(sr),
+        StudioSfx::HorrorJumpscare => synth_horror_jumpscare(sr),
     };
     polish_clip_edges(&mut buf, sr);
     buf
@@ -3018,6 +3084,172 @@ fn synth_physics_thud(sr: f32) -> Vec<[f32; 2]> {
     out
 }
 
+fn synth_box_pickup(sr: f32) -> Vec<[f32; 2]> {
+    let mut out = alloc_frames(sr, 0.20);
+    let mut rng = XorShift64::new(0x5101);
+    let mut svf = SvfFilter::new();
+    for (i, frame) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        let (_, bp, _) = svf.process(rng.next_bipolar(), 520.0 + t * 900.0, 1.4, sr);
+        let thump = (TAU * (78.0 + t * 40.0) * t).sin() * ad_env(t, 0.008, 0.065) * 0.35;
+        let rustle = bp * ad_env(t, 0.015, 0.11) * 0.55;
+        let s = (thump + rustle) * 0.85;
+        *frame = [s * 0.96, s * 1.04];
+    }
+    out
+}
+
+fn synth_box_place(sr: f32) -> Vec<[f32; 2]> {
+    let mut out = alloc_frames(sr, 0.18);
+    let mut rng = XorShift64::new(0x5102);
+    let mut svf = SvfFilter::new();
+    for (i, frame) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        let thump = (TAU * (92.0 - t * 240.0).max(38.0) * t).sin() * ad_env(t, 0.002, 0.055) * 0.78;
+        let (lp, bp, _) = svf.process(rng.next_bipolar(), 380.0, 1.1, sr);
+        let cardboard = (lp * 0.5 + bp * 0.5) * ad_env(t, 0.004, 0.075) * 0.52;
+        let s = ((thump + cardboard) * 1.2).tanh() * 0.78;
+        *frame = [s, s * 0.98];
+    }
+    out
+}
+
+fn synth_flashlight_click(sr: f32) -> Vec<[f32; 2]> {
+    let mut out = alloc_frames(sr, 0.06);
+    let mut rng = XorShift64::new(0x5103);
+    let mut svf = SvfFilter::new();
+    for (i, frame) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        let (_, bp, hp) = svf.process(rng.next_bipolar(), 2600.0, 2.2, sr);
+        let snap1 = (bp * 0.6 + hp * 0.4) * ad_env(t, 0.0005, 0.009) * 0.9;
+        let snap2 = if t > 0.022 {
+            (TAU * 1850.0 * t).sin() * ad_env(t - 0.022, 0.0005, 0.012) * 0.45
+        } else {
+            0.0
+        };
+        let s = (snap1 + snap2) * 0.72;
+        *frame = [s, s];
+    }
+    out
+}
+
+fn synth_horror_creak(sr: f32) -> Vec<[f32; 2]> {
+    let mut out = alloc_frames(sr, 0.62);
+    let mut ph = 0.0_f32;
+    let mut rng = XorShift64::new(0x5104);
+    let mut svf = SvfFilter::new();
+    for (i, frame) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        let env = ad_env(t, 0.06, 0.42);
+        let hz = 148.0 + (t * 9.5).sin() * 28.0 - t * 44.0;
+        ph += TAU * hz.max(60.0) / sr;
+        let groan = (ph.sin() * 0.55 + (ph * 2.03).sin() * 0.35 + (ph * 3.11).sin() * 0.22).tanh();
+        let (_, grit, _) = svf.process(rng.next_bipolar(), 680.0, 3.0, sr);
+        let s = (groan * 0.45 + grit * 0.22) * env * 0.72;
+        *frame = [s * 0.94, s * 1.06];
+    }
+    out
+}
+
+fn synth_horror_thud(sr: f32) -> Vec<[f32; 2]> {
+    // Heavy booming attic overhead thud + eerie wooden drag scrape!
+    let mut out = alloc_frames(sr, 1.05);
+    let mut ph = 0.0_f32;
+    let mut rng = XorShift64::new(0x5105);
+    let mut svf = SvfFilter::new();
+    for (i, frame) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        let hz = 34.0 + 78.0 * (-t * 14.0).exp();
+        ph += TAU * hz / sr;
+        let boom = (ph.sin() * 1.7).tanh() * ad_env(t, 0.004, 0.24) * 0.95;
+        let (lp, bp, _) = svf.process(rng.next_bipolar(), 220.0 + (t * 4.0).sin() * 60.0, 1.8, sr);
+        let drag = if t > 0.22 {
+            (lp * 0.45 + bp * 0.55) * ad_env(t - 0.22, 0.08, 0.58) * 0.55
+        } else {
+            0.0
+        };
+        let l = (boom + drag * 0.85).clamp(-0.95, 0.95);
+        let r = (boom + drag * 1.12).clamp(-0.95, 0.95);
+        *frame = [l * 0.86, r * 0.86];
+    }
+    out
+}
+
+fn synth_horror_heartbeat(sr: f32) -> Vec<[f32; 2]> {
+    let mut out = alloc_frames(sr, 0.42);
+    let mut ph1 = 0.0_f32;
+    let mut ph2 = 0.0_f32;
+    for (i, frame) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        ph1 += TAU * (48.0 + 26.0 * (-t * 22.0).exp()) / sr;
+        let lub = ph1.sin() * ad_env(t, 0.006, 0.085) * 0.88;
+        let dub = if t >= 0.16 {
+            let td = t - 0.16;
+            ph2 += TAU * (42.0 + 22.0 * (-td * 24.0).exp()) / sr;
+            ph2.sin() * ad_env(td, 0.006, 0.095) * 0.68
+        } else {
+            0.0
+        };
+        let s = ((lub + dub) * 1.25).tanh() * 0.80;
+        *frame = [s, s];
+    }
+    out
+}
+
+fn synth_horror_glitch(sr: f32) -> Vec<[f32; 2]> {
+    let mut out = alloc_frames(sr, 0.48);
+    let mut rng = XorShift64::new(0x5107);
+    let mut held = 0.0_f32;
+    for (i, frame) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        let env = ad_env(t, 0.004, 0.34);
+        // Quantized sample-and-hold digital reality tear
+        let step_n = 7 + (((t * 19.0) as usize) % 23);
+        if i % step_n == 0 {
+            held = rng.next_bipolar();
+        }
+        let screech = (TAU * (410.0 + (t * 63.0).sin() * 290.0) * t).sin();
+        let l = (held * 0.58 + screech * 0.34) * env * 0.72;
+        let r = (-held * 0.52 + (screech * 1.3).tanh() * 0.36) * env * 0.72;
+        *frame = [l, r];
+    }
+    out
+}
+
+fn synth_horror_jumpscare(sr: f32) -> Vec<[f32; 2]> {
+    // Piercing layered horror sting: dissonant tritone metallic shriek + sub-bass slam + digital static tear!
+    let mut out = alloc_frames(sr, 1.55);
+    let mut rng = XorShift64::new(0x5108);
+    let mut svf = SvfFilter::new();
+    let mut ph_sub = 0.0_f32;
+    let mut held = 0.0_f32;
+    for (i, frame) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        let env = ad_env(t, 0.004, 1.28);
+        ph_sub += TAU * (44.0 + 95.0 * (-t * 11.0).exp()) / sr;
+        let slam = (ph_sub.sin() * 2.1).tanh() * ad_env(t, 0.003, 0.42) * 0.85;
+
+        // Dissonant horror chord cluster (F#5 + G5 + C6 + harsh FM shriek)
+        let fm = (TAU * 31.0 * t).sin() * 52.0;
+        let shriek = ((TAU * (740.0 + fm) * t).sin() * 0.45
+            + (TAU * (784.0 - fm * 0.7) * t).sin() * 0.42
+            + (TAU * (1108.0 + fm * 1.3) * t).sin() * 0.38
+            + (TAU * (1568.0 - fm) * t).sin() * 0.30)
+            .tanh();
+
+        if i % 11 == 0 {
+            held = rng.next_bipolar();
+        }
+        let (_, bp, hp) = svf.process(rng.next_bipolar(), 1900.0, 1.6, sr);
+        let static_tear = (held * 0.45 + bp * 0.35 + hp * 0.35) * 0.55;
+
+        let raw_l = (slam + shriek * 0.68 + static_tear * 0.52) * env;
+        let raw_r = (slam + shriek * 0.62 - static_tear * 0.48) * env;
+        *frame = [(raw_l * 1.45).tanh() * 0.90, (raw_r * 1.45).tanh() * 0.90];
+    }
+    out
+}
+
 // ============================================================================
 // Real-Time Procedural Music Sequencer (Surfer, Doom, Narrative, RiverFishing)
 // ============================================================================
@@ -3218,6 +3450,7 @@ impl MusicSequencer {
             MusicMode::DoomMetal => self.render_doom_metal_frame(),
             MusicMode::NarrativeAmbient => self.render_narrative_ambient_frame(),
             MusicMode::RiverFishing => self.render_river_fishing_frame(),
+            MusicMode::HorrorAmbient => self.render_horror_ambient_frame(),
         };
 
         (l * self.crossfade_gain, r * self.crossfade_gain)
@@ -3230,6 +3463,7 @@ impl MusicSequencer {
             MusicMode::DoomMetal => self.trigger_doom_step(self.step_index),
             MusicMode::NarrativeAmbient => {}
             MusicMode::RiverFishing => self.trigger_river_step(self.step_index),
+            MusicMode::HorrorAmbient => {}
         }
     }
 
@@ -3466,6 +3700,29 @@ impl MusicSequencer {
     }
 
     // --- RiverFishing (riverside acoustic/kalimba + flowing-water bed) ------
+
+    fn render_horror_ambient_frame(&mut self) -> (f32, f32) {
+        self.river_time += 1.0 / self.sample_rate;
+        let t = self.river_time;
+        // Deep unsettling C1/C#1 beating sub-drone + hollow cold forest wind + faint distant metallic shimmer
+        let sub_a = (TAU * 36.71 * t).sin();
+        let sub_b = (TAU * 38.89 * t + 0.7).sin();
+        let drone = (sub_a * 0.52 + sub_b * 0.48) * (0.65 + 0.35 * (t * 0.19).sin());
+
+        let eerie_pad = ((TAU * 155.56 * t).sin() * 0.5 + (TAU * 220.0 * t).sin() * 0.5)
+            * (0.25 + 0.75 * ((t * 0.11).sin() * 0.5 + 0.5))
+            * 0.18;
+
+        let n_l = self.rng.next_bipolar();
+        let n_r = self.rng.next_bipolar();
+        let wind_hz = 220.0 + (t * 0.27).sin() * 90.0;
+        let (_, wind_l, _) = self.river_water_l.process(n_l, wind_hz, 2.4, self.sample_rate);
+        let (_, wind_r, _) = self.river_water_r.process(n_r, wind_hz * 1.07, 2.4, self.sample_rate);
+
+        let l = (drone * 0.22 + eerie_pad + wind_l * 0.18) * 0.72;
+        let r = (drone * 0.22 - eerie_pad * 0.8 + wind_r * 0.18) * 0.72;
+        (l, r)
+    }
 
     fn trigger_river_step(&mut self, step: usize) {
         // 32-step peaceful G-major riverside progression (Gmaj -> Em7 -> Cadd9 -> D6/9)
@@ -3798,6 +4055,7 @@ mod tests {
             MusicMode::DoomMetal,
             MusicMode::NarrativeAmbient,
             MusicMode::RiverFishing,
+            MusicMode::HorrorAmbient,
         ] {
             let mut mixer = AudioMixerState::new(sr, Arc::clone(&bank));
             mixer.set_music(mode);
@@ -3840,7 +4098,7 @@ mod tests {
     #[test]
     fn cozy_fishing_typewriter_and_physics_sfx_have_expected_durations_and_character() {
         let sr = 48_000_u32;
-        assert_eq!(StudioSfx::COUNT, 37);
+        assert_eq!(StudioSfx::COUNT, 45);
         for (expected_idx, sfx) in StudioSfx::ALL.iter().enumerate() {
             assert_eq!(sfx.index(), expected_idx);
         }
