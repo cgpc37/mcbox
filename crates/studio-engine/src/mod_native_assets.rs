@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use studio_editor::ui::mod_overlays::{BitmapGlyph, NativeBitmapFont};
 use studio_hmod::java_import::load_imported_mods_registry;
 use studio_rigging::skin::decode_png_rgba;
 
@@ -116,6 +117,10 @@ pub struct NativeModAssetsCache {
     pub tv_channels: Vec<NativeAnimatedStrip>,
     /// Verified real sound events present in imported mods' `sounds.json`.
     pub mod_sound_events: BTreeMap<String, Vec<String>>,
+    /// Authentic Minecraft 26.3 default bitmap pixel font (`ascii.png` + `accented.png` + `nonlatin_european.png`).
+    pub mc_default_font: NativeBitmapFont,
+    /// Per-mod custom default bitmap font overrides parsed from `assets/<ns>/font/default.json`.
+    pub mod_fonts: BTreeMap<String, NativeBitmapFont>,
     /// Paths to enabled imported mod `.jar` caches (for lazy on-demand item icon extraction).
     mod_jar_paths: Vec<(String, PathBuf)>,
     /// Path to Horizon's legally prepared Minecraft 26.3 resources directory.
@@ -135,6 +140,8 @@ impl NativeModAssetsCache {
             texture_ids: BTreeMap::new(),
             tv_channels: Vec::new(),
             mod_sound_events: BTreeMap::new(),
+            mc_default_font: NativeBitmapFont::new(),
+            mod_fonts: BTreeMap::new(),
             mod_jar_paths: Vec::new(),
             vanilla_resources_dir: None,
         }
@@ -154,8 +161,13 @@ impl NativeModAssetsCache {
         self.texture_ids.clear();
         self.tv_channels.clear();
         self.mod_sound_events.clear();
+        self.mc_default_font = NativeBitmapFont::new();
+        self.mod_fonts.clear();
         self.mod_jar_paths.clear();
         self.vanilla_resources_dir = Some(vanilla_resources_dir.to_path_buf());
+
+        // 0. Load authentic Minecraft 26.3 default bitmap font (`ascii.png`, `accented.png`, `nonlatin_european.png`)
+        self.load_vanilla_bitmap_font(egui_ctx, vanilla_resources_dir);
 
         // 1. Load vanilla Minecraft 26.3 container GUI sheet (`generic_54.png`) + common item sprites
         let generic_54 = vanilla_resources_dir
@@ -317,12 +329,13 @@ impl NativeModAssetsCache {
             return;
         };
 
-        // Pass 1: Collect `sounds.json` event names & `.png.mcmeta` files first
+        // Pass 1: Collect `sounds.json` event names, `font/default.json`, & `.png.mcmeta` files first
         let mut sound_events: Vec<String> = Vec::new();
         let mut mcmeta_map: BTreeMap<String, String> = BTreeMap::new();
         let mut gui_entries: Vec<(String, String)> = Vec::new();
         let mut item_entries: Vec<(String, String)> = Vec::new();
         let mut tv_entries: Vec<(String, String, String)> = Vec::new();
+        let mut mod_default_fonts: Vec<(String, String)> = Vec::new();
 
         for i in 0..zip.len() {
             let Ok(mut entry) = zip.by_index(i) else {
@@ -348,6 +361,11 @@ impl NativeModAssetsCache {
                     for k in map.keys() {
                         sound_events.push(format!("{ns}:{k}"));
                     }
+                }
+            } else if rest == "font/default.json" {
+                let mut raw = String::new();
+                if entry.read_to_string(&mut raw).is_ok() {
+                    mod_default_fonts.push((ns.to_owned(), raw));
                 }
             } else if rest.starts_with("textures/tv_channels/") && rest.ends_with(".png.mcmeta") {
                 let mut raw = String::new();
@@ -422,14 +440,123 @@ impl NativeModAssetsCache {
                 }
             }
         }
+        // Pass 5: Parse any mod-specific `assets/<ns>/font/default.json` bitmap overrides
+        for (ns, font_json_raw) in mod_default_fonts {
+            if let Ok(val) = serde_json::from_str::<Value>(&font_json_raw)
+                && let Some(providers) = val.get("providers").and_then(Value::as_array)
+            {
+                let mut font = NativeBitmapFont::new();
+                for prov in providers {
+                    let ptype = prov.get("type").and_then(Value::as_str).unwrap_or("");
+                    if ptype == "space"
+                        && let Some(adv) = prov
+                            .get("advances")
+                            .and_then(|a| a.get(" "))
+                            .and_then(Value::as_f64)
+                    {
+                        font.space_advance_px = (adv as f32).clamp(1.0, 16.0);
+                    } else if ptype == "bitmap"
+                        && let Some(file_spec) = prov.get("file").and_then(Value::as_str)
+                    {
+                        let (f_ns, f_path) = file_spec
+                            .split_once(':')
+                            .unwrap_or((ns.as_str(), file_spec));
+                        let zip_tex = format!("assets/{f_ns}/textures/{f_path}");
+                        if let Ok(mut e) = zip.by_name(&zip_tex) {
+                            let mut buf = Vec::new();
+                            if e.read_to_end(&mut buf).is_ok() {
+                                let tex_key = format!("font:{f_ns}:{f_path}");
+                                if let Some((tex_id, w, h, rgba)) =
+                                    self.upload_png_bytes_returning(egui_ctx, &tex_key, &buf)
+                                {
+                                    ingest_bitmap_font_provider(
+                                        &mut font,
+                                        prov,
+                                        tex_id,
+                                        w,
+                                        h,
+                                        &rgba,
+                                        true,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                if !font.is_empty() {
+                    self.mod_fonts.insert(ns, font);
+                }
+            }
+        }
     }
 
-    fn upload_png_bytes(&mut self, egui_ctx: &egui::Context, key: &str, bytes: &[u8]) {
-        let Ok((w, h, rgba)) = decode_png_rgba(bytes) else {
+    fn load_vanilla_bitmap_font(&mut self, egui_ctx: &egui::Context, vanilla_resources_dir: &Path) {
+        let def_path = vanilla_resources_dir
+            .join("assets")
+            .join("minecraft")
+            .join("font")
+            .join("include")
+            .join("default.json");
+        let Ok(raw) = fs::read_to_string(&def_path) else {
             return;
         };
-        if w == 0 || h == 0 {
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
             return;
+        };
+        let Some(providers) = val.get("providers").and_then(Value::as_array) else {
+            return;
+        };
+
+        // Load `ascii.png` FIRST so core ASCII glyphs always get crisp `8x8` Mojangles metrics,
+        // followed by `accented.png` (Spanish/European accents) and `nonlatin_european.png`!
+        let mut ordered: Vec<&Value> = providers.iter().collect();
+        ordered.sort_by_key(|p| {
+            let f = p.get("file").and_then(Value::as_str).unwrap_or("");
+            if f.contains("ascii.png") {
+                0
+            } else if f.contains("accented.png") {
+                1
+            } else {
+                2
+            }
+        });
+
+        let mut font = NativeBitmapFont::new();
+        for prov in ordered {
+            if prov.get("type").and_then(Value::as_str) != Some("bitmap") {
+                continue;
+            }
+            let Some(file_spec) = prov.get("file").and_then(Value::as_str) else {
+                continue;
+            };
+            let (ns, rel) = file_spec.split_once(':').unwrap_or(("minecraft", file_spec));
+            let disk_path = vanilla_resources_dir
+                .join("assets")
+                .join(ns)
+                .join("textures")
+                .join(rel);
+            let Ok(bytes) = fs::read(&disk_path) else {
+                continue;
+            };
+            let tex_key = format!("font:{ns}:{rel}");
+            if let Some((tex_id, w, h, rgba)) =
+                self.upload_png_bytes_returning(egui_ctx, &tex_key, &bytes)
+            {
+                ingest_bitmap_font_provider(&mut font, prov, tex_id, w, h, &rgba, false);
+            }
+        }
+        self.mc_default_font = font;
+    }
+
+    fn upload_png_bytes_returning(
+        &mut self,
+        egui_ctx: &egui::Context,
+        key: &str,
+        bytes: &[u8],
+    ) -> Option<(egui::TextureId, u32, u32, Vec<u8>)> {
+        let (w, h, rgba) = decode_png_rgba(bytes).ok()?;
+        if w == 0 || h == 0 {
+            return None;
         }
         let color_img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
         let handle = egui_ctx.load_texture(
@@ -440,6 +567,112 @@ impl NativeModAssetsCache {
         let id = handle.id();
         self.handles.insert(key.to_owned(), handle);
         self.texture_ids.insert(key.to_owned(), (id, [w, h]));
+        Some((id, w, h, rgba))
+    }
+
+    fn upload_png_bytes(&mut self, egui_ctx: &egui::Context, key: &str, bytes: &[u8]) {
+        let _ = self.upload_png_bytes_returning(egui_ctx, key, bytes);
+    }
+}
+
+fn ingest_bitmap_font_provider(
+    out: &mut NativeBitmapFont,
+    prov: &Value,
+    tex_id: egui::TextureId,
+    img_w: u32,
+    img_h: u32,
+    rgba: &[u8],
+    overwrite_existing: bool,
+) {
+    let Some(rows_arr) = prov.get("chars").and_then(Value::as_array) else {
+        return;
+    };
+    let rows_count = rows_arr.len() as u32;
+    if rows_count == 0 || img_w == 0 || img_h == 0 {
+        return;
+    }
+    let cols_count = rows_arr
+        .first()
+        .and_then(Value::as_str)
+        .map(|s| s.chars().count() as u32)
+        .unwrap_or(0);
+    if cols_count == 0 {
+        return;
+    }
+
+    let cell_w = img_w / cols_count;
+    let cell_h = img_h / rows_count;
+    if cell_w == 0 || cell_h == 0 {
+        return;
+    }
+
+    let height_px = prov
+        .get("height")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(8.0)
+        .max(1.0);
+    let ascent_px = prov
+        .get("ascent")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(7.0);
+    let scale_ratio = height_px / (cell_h as f32);
+    let render_w_px = (cell_w as f32) * scale_ratio;
+
+    let fw = img_w as f32;
+    let fh = img_h as f32;
+
+    for (r_idx, row_val) in rows_arr.iter().enumerate() {
+        let Some(row_str) = row_val.as_str() else {
+            continue;
+        };
+        let r = r_idx as u32;
+        for (c_idx, ch) in row_str.chars().enumerate() {
+            let c = c_idx as u32;
+            if c >= cols_count || ch == '\0' || ch == ' ' {
+                continue;
+            }
+            if !overwrite_existing && out.glyphs.contains_key(&ch) {
+                continue;
+            }
+
+            // Measure exact rightmost opaque pixel column inside the cell (exact Minecraft `BitmapProvider` algorithm!)
+            let x0 = c * cell_w;
+            let y0 = r * cell_h;
+            let mut rightmost: Option<u32> = None;
+            'col_scan: for lx in (0..cell_w).rev() {
+                for ly in 0..cell_h {
+                    let px_idx = (((y0 + ly) * img_w + (x0 + lx)) * 4) as usize;
+                    if px_idx + 3 < rgba.len() && rgba[px_idx + 3] > 0 {
+                        rightmost = Some(lx);
+                        break 'col_scan;
+                    }
+                }
+            }
+            let glyph_px = rightmost.map_or(0.0, |rx| ((rx + 1) as f32) * scale_ratio);
+            let advance_px = if glyph_px <= 0.0 {
+                4.0
+            } else {
+                (glyph_px + 1.0).ceil()
+            };
+
+            let uv = egui::Rect::from_min_max(
+                egui::pos2((x0 as f32) / fw, (y0 as f32) / fh),
+                egui::pos2(((x0 + cell_w) as f32) / fw, ((y0 + cell_h) as f32) / fh),
+            );
+            out.glyphs.insert(
+                ch,
+                BitmapGlyph {
+                    tex_id,
+                    uv,
+                    width_px: render_w_px,
+                    height_px,
+                    ascent_px,
+                    advance_px,
+                },
+            );
+        }
     }
 }
 

@@ -1153,6 +1153,10 @@ pub enum StudioCommand {
         mod_id: String,
         subsystems: Vec<String>,
     },
+    /// Opens a native OS file picker to load a custom `.ttf` / `.otf` font for in-game UIs.
+    BrowseInGameFontFile,
+    /// Loads a user-supplied `.ttf` / `.otf` font file and activates `InGameUiFontMode::CustomTtf`.
+    LoadInGameFontFile(PathBuf),
     LoadExperience(PathBuf),
 }
 
@@ -1558,6 +1562,14 @@ pub struct StudioState {
     pub native_mod_textures: BTreeMap<String, (egui::TextureId, [u32; 2])>,
     /// Monotonic animation clock (seconds) driving native GUI flipbooks (stove fan, flames, etc.).
     pub mod_gui_anim_time_s: f32,
+    /// Configurable font mode for in-game Minecraft & mod UIs (defaults to Mod Native / Minecraft Default).
+    pub in_game_font_mode: mod_overlays::InGameUiFontMode,
+    /// Display name of the user's loaded custom `.ttf`/`.otf` in-game font, if any.
+    pub custom_in_game_font_name: Option<String>,
+    /// Authentic Minecraft 26.3 default bitmap pixel font loaded at runtime from `prepared-26.3`.
+    pub mc_default_bitmap_font: mod_overlays::NativeBitmapFont,
+    /// Per-mod custom bitmap font overrides loaded at runtime from `assets/<ns>/font/*.json`.
+    pub mod_bitmap_fonts: BTreeMap<String, mod_overlays::NativeBitmapFont>,
     /// Whether the Fase 3 Mod Subsystems & Horizon WASM Porting modal is currently open.
     pub mod_subsystems_open: bool,
     /// Cached Fase 3 subsystem porting overviews synced from `studio-engine`.
@@ -1825,6 +1837,10 @@ impl Default for StudioState {
             active_mod_overlay: None,
             native_mod_textures: BTreeMap::new(),
             mod_gui_anim_time_s: 0.0,
+            in_game_font_mode: mod_overlays::InGameUiFontMode::ModNativeDefault,
+            custom_in_game_font_name: None,
+            mc_default_bitmap_font: mod_overlays::NativeBitmapFont::default(),
+            mod_bitmap_fonts: BTreeMap::new(),
             mod_subsystems_open: false,
             mod_subsystem_plans: Vec::new(),
             mod_overlay_toast: None,

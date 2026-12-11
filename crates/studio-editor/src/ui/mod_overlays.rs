@@ -1,20 +1,339 @@
-//! Fase 3 — 1:1 Native Mod GUI Renderer & Mod Subsystems WASM Porting Modal.
+//! Fase 3 — 1:1 Native Mod GUI Renderer, Native Minecraft/Mod Bitmap Font Engine &
+//! Mod Subsystems WASM Porting Modal.
 //!
 //! Renders authentic Minecraft / mod container screens using the **exact original `.png` GUI
-//! texture sheets & pixel-art item sprites** extracted strictly at runtime from the user's
-//! locally cached mod `.jar` (`assets/<ns>/textures/gui/container/*.png`, `widgets.png`,
-//! `program_icons.png`, `textures/item/*.png`) and the user's legal local Minecraft 26.3
-//! resources (`assets/minecraft/textures/gui/container/generic_54.png`, `textures/item/*.png`).
+//! texture sheets, pixel-art item sprites, and native bitmap fonts (`ascii.png`, `accented.png`,
+//! `nonlatin_european.png`, plus any mod `assets/<ns>/font/*.json`)** extracted strictly at
+//! runtime from the user's locally cached mod `.jar` and legally prepared Minecraft 26.3
+//! resources.
 //!
-//! Zero copyrighted assets are ever bundled in this repository; zero invented UI cards are
-//! drawn when the native `.png` sheets are present.
+//! Zero copyrighted assets are ever bundled in this repository.
 
 use super::theme;
 use super::{StudioCommand, StudioState};
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke,
-    StrokeKind, TextureId, Vec2, pos2, vec2,
+    Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Margin, Pos2, Rect, RichText, Sense,
+    Stroke, StrokeKind, TextureId, Vec2, pos2, vec2,
 };
+use std::collections::BTreeMap;
+
+/// Custom egui `FontFamily::Name` registered when the user loads a `.ttf` / `.otf` file
+/// for in-game UI text.
+pub const CUSTOM_INGAME_FONT_FAMILY: &str = "studio_ingame_custom";
+
+/// User-configurable font mode for all in-game Minecraft & mod UI screens and prompts.
+///
+/// Defaults to [`Self::ModNativeDefault`], which uses the mod's own native font from
+/// `assets/<ns>/font/*.json` (when present) and falls back seamlessly to the user's legal
+/// Minecraft 26.3 default bitmap pixel font — 1:1 matching original Minecraft mod rendering.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InGameUiFontMode {
+    /// Default: mod's native font (from `assets/<ns>/font/*.json`) + Minecraft 26.3 default bitmap font.
+    #[default]
+    ModNativeDefault,
+    /// Always use the authentic Minecraft 26.3 default bitmap pixel font.
+    MinecraftDefault,
+    /// Smooth MC Rust Studio vector UI font (optional creator preference).
+    StudioClean,
+    /// User-supplied `.ttf` / `.otf` custom font file.
+    CustomTtf,
+}
+
+impl InGameUiFontMode {
+    pub const ALL: [Self; 4] = [
+        Self::ModNativeDefault,
+        Self::MinecraftDefault,
+        Self::StudioClean,
+        Self::CustomTtf,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ModNativeDefault => "Mod Native / Minecraft Default",
+            Self::MinecraftDefault => "Minecraft Default Pixel Font",
+            Self::StudioClean => "Studio Smooth UI Font",
+            Self::CustomTtf => "Custom Font (.ttf / .otf)",
+        }
+    }
+
+    pub fn uses_bitmap_font(self) -> bool {
+        matches!(self, Self::ModNativeDefault | Self::MinecraftDefault)
+    }
+}
+
+/// A single pixel-art glyph entry measured directly from a Minecraft/mod bitmap font PNG.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BitmapGlyph {
+    pub tex_id: TextureId,
+    pub uv: Rect,
+    /// Logical cell render width in Minecraft pixels (typically `8.0`).
+    pub width_px: f32,
+    /// Logical cell render height in Minecraft pixels (`8.0` for `ascii.png`, `12.0` for `accented.png`).
+    pub height_px: f32,
+    /// Baseline ascent in Minecraft pixels (`7.0` for `ascii.png`, `10.0` for `accented.png`).
+    pub ascent_px: f32,
+    /// Exact Minecraft proportional horizontal advance in pixels (rightmost opaque pixel + 1px gap).
+    pub advance_px: f32,
+}
+
+/// Runtime Minecraft-compatible bitmap pixel font loaded from `assets/minecraft/font/include/default.json`
+/// or a mod's `assets/<ns>/font/*.json`.
+#[derive(Clone, Debug, Default)]
+pub struct NativeBitmapFont {
+    pub glyphs: BTreeMap<char, BitmapGlyph>,
+    pub space_advance_px: f32,
+}
+
+impl NativeBitmapFont {
+    pub fn new() -> Self {
+        Self {
+            glyphs: BTreeMap::new(),
+            space_advance_px: 4.0,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.glyphs.is_empty()
+    }
+
+    pub fn lookup<'a>(
+        &'a self,
+        ch: char,
+        mod_override: Option<&'a NativeBitmapFont>,
+    ) -> Option<&'a BitmapGlyph> {
+        if let Some(ov) = mod_override
+            && let Some(g) = ov.glyphs.get(&ch)
+        {
+            return Some(g);
+        }
+        self.glyphs.get(&ch)
+    }
+
+    /// Measures `text` width in Minecraft logical pixels (`1.0` = 1 pixel at `1x` GUI scale).
+    pub fn measure_px(&self, text: &str, mod_override: Option<&NativeBitmapFont>) -> f32 {
+        let space = mod_override
+            .filter(|m| m.space_advance_px > 0.0)
+            .map_or(self.space_advance_px.max(4.0), |m| m.space_advance_px);
+        let mut w = 0.0f32;
+        for ch in text.chars() {
+            if ch == ' ' {
+                w += space;
+            } else if let Some(g) = self.lookup(ch, mod_override) {
+                w += g.advance_px;
+            } else {
+                w += 6.0;
+            }
+        }
+        w
+    }
+
+    /// Draws `text` in authentic pixel-art Minecraft bitmap glyphs at `pos` with `pixel_scale`.
+    /// When `shadow == true`, uses vanilla Minecraft's exact `(rgb >> 2)` 1px offset drop shadow.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &self,
+        painter: &egui::Painter,
+        pos: Pos2,
+        pixel_scale: f32,
+        text: &str,
+        color: Color32,
+        shadow: bool,
+        mod_override: Option<&NativeBitmapFont>,
+    ) -> f32 {
+        if shadow {
+            let shadow_col = Color32::from_rgba_unmultiplied(
+                color.r() / 4,
+                color.g() / 4,
+                color.b() / 4,
+                color.a(),
+            );
+            self.draw_pass(
+                painter,
+                pos + vec2(pixel_scale, pixel_scale),
+                pixel_scale,
+                text,
+                shadow_col,
+                mod_override,
+            );
+        }
+        self.draw_pass(painter, pos, pixel_scale, text, color, mod_override)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_pass(
+        &self,
+        painter: &egui::Painter,
+        pos: Pos2,
+        pixel_scale: f32,
+        text: &str,
+        color: Color32,
+        mod_override: Option<&NativeBitmapFont>,
+    ) -> f32 {
+        let space = mod_override
+            .filter(|m| m.space_advance_px > 0.0)
+            .map_or(self.space_advance_px.max(4.0), |m| m.space_advance_px);
+        let mut cursor_x = 0.0f32;
+        for ch in text.chars() {
+            if ch == ' ' {
+                cursor_x += space;
+                continue;
+            }
+            if let Some(g) = self.lookup(ch, mod_override) {
+                // Align baseline identically to Minecraft (`7.0 - ascent_px`) so `accented.png`
+                // (`height=12, ascent=10`) aligns dead-level with `ascii.png` (`height=8, ascent=7`)!
+                let y_off = (7.0 - g.ascent_px) * pixel_scale;
+                let dst = Rect::from_min_size(
+                    pos2(
+                        (pos.x + cursor_x * pixel_scale).round(),
+                        (pos.y + y_off).round(),
+                    ),
+                    vec2(g.width_px * pixel_scale, g.height_px * pixel_scale),
+                );
+                painter.image(g.tex_id, dst, g.uv, color);
+                cursor_x += g.advance_px;
+            } else {
+                // Rare glyph missing from bitmap sheets: clean fallback
+                painter.text(
+                    pos2(pos.x + cursor_x * pixel_scale, pos.y),
+                    Align2::LEFT_TOP,
+                    ch.to_string(),
+                    FontId::proportional((7.5 * pixel_scale).clamp(10.0, 24.0)),
+                    color,
+                );
+                cursor_x += 6.0;
+            }
+        }
+        cursor_x * pixel_scale
+    }
+}
+
+/// Draws in-game UI text honoring the active [`InGameUiFontMode`]:
+/// - `ModNativeDefault` / `MinecraftDefault` -> pixel-art Minecraft/mod bitmap font
+/// - `StudioClean` -> smooth Studio proportional vector font
+/// - `CustomTtf` -> user-loaded `.ttf` / `.otf` font family
+#[allow(clippy::too_many_arguments)]
+pub fn draw_in_game_text(
+    painter: &egui::Painter,
+    pos: Pos2,
+    pixel_scale: f32,
+    text: &str,
+    color: Color32,
+    shadow: bool,
+    mode: InGameUiFontMode,
+    mc_font: &NativeBitmapFont,
+    mod_font: Option<&NativeBitmapFont>,
+) -> f32 {
+    if mode.uses_bitmap_font() && !mc_font.is_empty() {
+        let ov = if mode == InGameUiFontMode::ModNativeDefault {
+            mod_font
+        } else {
+            None
+        };
+        return mc_font.draw(painter, pos, pixel_scale, text, color, shadow, ov);
+    }
+
+    let family = match mode {
+        InGameUiFontMode::CustomTtf => FontFamily::Name(CUSTOM_INGAME_FONT_FAMILY.into()),
+        _ => FontFamily::Proportional,
+    };
+    let font_id = FontId::new((8.0 * pixel_scale).clamp(10.0, 26.0), family);
+    if shadow {
+        let shadow_col = Color32::from_rgba_unmultiplied(
+            color.r() / 4,
+            color.g() / 4,
+            color.b() / 4,
+            color.a(),
+        );
+        painter.text(
+            pos + vec2(pixel_scale * 0.75, pixel_scale * 0.75),
+            Align2::LEFT_TOP,
+            text,
+            font_id.clone(),
+            shadow_col,
+        );
+    }
+    let galley = painter.text(pos, Align2::LEFT_TOP, text, font_id, color);
+    galley.width()
+}
+
+/// Measures width of `text` in screen points for the active [`InGameUiFontMode`].
+pub fn measure_in_game_text_w(
+    painter: &egui::Painter,
+    pixel_scale: f32,
+    text: &str,
+    mode: InGameUiFontMode,
+    mc_font: &NativeBitmapFont,
+    mod_font: Option<&NativeBitmapFont>,
+) -> f32 {
+    if mode.uses_bitmap_font() && !mc_font.is_empty() {
+        let ov = if mode == InGameUiFontMode::ModNativeDefault {
+            mod_font
+        } else {
+            None
+        };
+        return mc_font.measure_px(text, ov) * pixel_scale;
+    }
+    let family = match mode {
+        InGameUiFontMode::CustomTtf => FontFamily::Name(CUSTOM_INGAME_FONT_FAMILY.into()),
+        _ => FontFamily::Proportional,
+    };
+    let font_id = FontId::new((8.0 * pixel_scale).clamp(10.0, 26.0), family);
+    painter
+        .layout_no_wrap(text.to_owned(), font_id, Color32::WHITE)
+        .size()
+        .x
+}
+
+/// Draws the Play Mode crosshair interaction prompt (`[RMB / F] ...`) using the configured
+/// in-game Minecraft/mod pixel font.
+pub fn draw_native_interaction_prompt(
+    state: &StudioState,
+    painter: &egui::Painter,
+    viewport_rect: Rect,
+    prompt: &str,
+) {
+    let px_scale = 2.0f32;
+    let text_w = measure_in_game_text_w(
+        painter,
+        px_scale,
+        prompt,
+        state.in_game_font_mode,
+        &state.mc_default_bitmap_font,
+        None,
+    );
+    let pad_x = 12.0;
+    let pad_y = 6.0;
+    let box_h = 8.0 * px_scale + pad_y * 2.0;
+    let box_w = text_w + pad_x * 2.0;
+    let center_x = viewport_rect.center().x;
+    let bottom_y = viewport_rect.bottom() - 56.0;
+    let pill = Rect::from_min_size(
+        pos2((center_x - box_w * 0.5).round(), (bottom_y - box_h).round()),
+        vec2(box_w, box_h),
+    );
+    painter.rect_filled(
+        pill,
+        CornerRadius::same(2),
+        Color32::from_rgba_unmultiplied(16, 16, 20, 195),
+    );
+    painter.rect_stroke(
+        pill,
+        CornerRadius::same(2),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 55)),
+        StrokeKind::Inside,
+    );
+    draw_in_game_text(
+        painter,
+        pos2(pill.min.x + pad_x, pill.min.y + pad_y),
+        px_scale,
+        prompt,
+        Color32::from_rgb(255, 255, 255),
+        true,
+        state.in_game_font_mode,
+        &state.mc_default_bitmap_font,
+        None,
+    );
+}
 
 /// Lightweight item stack rendered inside a native mod container or appliance slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +415,18 @@ impl ActiveModOverlay {
             | Self::Computer { cell, .. } => *cell,
         }
     }
+
+    pub fn mod_namespace(&self) -> &str {
+        let block_id = match self {
+            Self::Container { block_id, .. }
+            | Self::Appliance { block_id, .. }
+            | Self::Generator { block_id, .. }
+            | Self::Computer { block_id, .. } => block_id.as_str(),
+        };
+        block_id
+            .split_once(':')
+            .map_or("minecraft", |(ns, _)| ns)
+    }
 }
 
 /// Subsystem row rendered in the Editor-only Mod Subsystems & WASM Porting modal.
@@ -131,7 +462,10 @@ struct NativeGuiCanvas<'a> {
     origin: Pos2,
     scale: f32,
     painter: egui::Painter,
-    textures: &'a std::collections::BTreeMap<String, (TextureId, [u32; 2])>,
+    textures: &'a BTreeMap<String, (TextureId, [u32; 2])>,
+    font_mode: InGameUiFontMode,
+    mc_font: &'a NativeBitmapFont,
+    mod_font: Option<&'a NativeBitmapFont>,
 }
 
 impl<'a> NativeGuiCanvas<'a> {
@@ -159,26 +493,31 @@ impl<'a> NativeGuiCanvas<'a> {
     }
 
     fn draw_mc_title(&self, x: f32, y: f32, text: &str, color: Color32) {
-        self.painter.text(
+        draw_in_game_text(
+            &self.painter,
             pos2(self.origin.x + x * self.scale, self.origin.y + y * self.scale),
-            Align2::LEFT_TOP,
+            self.scale,
             text,
-            FontId::proportional((7.5 * self.scale).clamp(11.0, 22.0)),
             color,
+            false,
+            self.font_mode,
+            self.mc_font,
+            self.mod_font,
         );
     }
 
-    fn draw_shadow_text(&self, x: f32, y: f32, text: &str, px_size: f32, color: Color32) {
-        let font = FontId::proportional((px_size * self.scale).clamp(10.0, 20.0));
-        let p = pos2(self.origin.x + x * self.scale, self.origin.y + y * self.scale);
-        self.painter.text(
-            p + vec2(self.scale * 0.7, self.scale * 0.7),
-            Align2::LEFT_TOP,
+    fn draw_mc_small(&self, x: f32, y: f32, text: &str, rel_scale: f32, color: Color32, shadow: bool) {
+        draw_in_game_text(
+            &self.painter,
+            pos2(self.origin.x + x * self.scale, self.origin.y + y * self.scale),
+            self.scale * rel_scale,
             text,
-            font.clone(),
-            Color32::from_rgba_unmultiplied(12, 12, 16, 210),
+            color,
+            shadow,
+            self.font_mode,
+            self.mc_font,
+            self.mod_font,
         );
-        self.painter.text(p, Align2::LEFT_TOP, text, font, color);
     }
 
     /// Draws a pixel-art `16×16` item icon inside a slot (top-left of the `18×18` slot is `slot_x, slot_y`).
@@ -212,7 +551,6 @@ impl<'a> NativeGuiCanvas<'a> {
                     Color32::WHITE,
                 );
             } else {
-                // Fallback neutral block chip if a custom item has no 2D sprite PNG
                 self.painter.rect_filled(
                     icon_rect.shrink(self.scale),
                     CornerRadius::same(2),
@@ -224,30 +562,56 @@ impl<'a> NativeGuiCanvas<'a> {
                     .filter_map(|w| w.chars().next())
                     .take(2)
                     .collect();
-                self.painter.text(
-                    icon_rect.center(),
-                    Align2::CENTER_CENTER,
-                    abbr,
-                    FontId::monospace((6.5 * self.scale).clamp(10.0, 18.0)),
+                let w = measure_in_game_text_w(
+                    &self.painter,
+                    self.scale * 0.85,
+                    &abbr,
+                    self.font_mode,
+                    self.mc_font,
+                    self.mod_font,
+                );
+                draw_in_game_text(
+                    &self.painter,
+                    pos2(
+                        icon_rect.center().x - w * 0.5,
+                        icon_rect.center().y - 4.0 * self.scale * 0.85,
+                    ),
+                    self.scale * 0.85,
+                    &abbr,
                     Color32::WHITE,
+                    true,
+                    self.font_mode,
+                    self.mc_font,
+                    self.mod_font,
                 );
             }
 
             if stack.count > 1 {
                 let txt = stack.count.to_string();
-                let font = FontId::monospace((7.0 * self.scale).clamp(10.0, 19.0));
-                let br = pos2(
-                    slot_rect.max.x - self.scale * 1.5,
-                    slot_rect.max.y - self.scale * 1.0,
-                );
-                self.painter.text(
-                    br + vec2(self.scale * 0.7, self.scale * 0.7),
-                    Align2::RIGHT_BOTTOM,
+                let count_w = measure_in_game_text_w(
+                    &self.painter,
+                    self.scale,
                     &txt,
-                    font.clone(),
-                    Color32::from_rgb(35, 35, 35),
+                    self.font_mode,
+                    self.mc_font,
+                    self.mod_font,
                 );
-                self.painter.text(br, Align2::RIGHT_BOTTOM, &txt, font, Color32::WHITE);
+                // Authentic Minecraft bottom-right item stack count with 1px `(rgb >> 2)` drop shadow!
+                let pos = pos2(
+                    slot_rect.max.x - count_w - self.scale * 1.0,
+                    slot_rect.max.y - 9.0 * self.scale,
+                );
+                draw_in_game_text(
+                    &self.painter,
+                    pos,
+                    self.scale,
+                    &txt,
+                    Color32::WHITE,
+                    true,
+                    self.font_mode,
+                    self.mc_font,
+                    self.mod_font,
+                );
             }
         }
 
@@ -265,7 +629,13 @@ impl<'a> NativeGuiCanvas<'a> {
                     tip.push('\n');
                     tip.push_str(extra);
                 }
-                draw_mc_hover_tooltip(ui.ctx(), &tip);
+                draw_mc_hover_tooltip(
+                    ui.ctx(),
+                    &tip,
+                    self.font_mode,
+                    self.mc_font,
+                    self.mod_font,
+                );
             }
         }
 
@@ -273,31 +643,64 @@ impl<'a> NativeGuiCanvas<'a> {
     }
 }
 
-/// Draws an authentic Minecraft dark-purple bordered hover tooltip near the pointer.
-fn draw_mc_hover_tooltip(ctx: &egui::Context, text: &str) {
+/// Draws an authentic Minecraft dark-purple bordered hover tooltip using the active in-game font.
+fn draw_mc_hover_tooltip(
+    ctx: &egui::Context,
+    text: &str,
+    mode: InGameUiFontMode,
+    mc_font: &NativeBitmapFont,
+    mod_font: Option<&NativeBitmapFont>,
+) {
     let Some(ptr) = ctx.pointer_hover_pos() else {
         return;
     };
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() {
+        return;
+    }
+    let px_scale = 2.0f32;
     egui::Area::new(egui::Id::unique("mc_native_slot_tooltip"))
         .order(egui::Order::Tooltip)
         .fixed_pos(ptr + vec2(14.0, -10.0))
         .interactable(false)
         .show(ctx, |ui| {
-            Frame::new()
-                .fill(Color32::from_rgba_unmultiplied(16, 0, 16, 240))
-                .stroke(Stroke::new(2.0, Color32::from_rgb(80, 0, 255)))
-                .corner_radius(CornerRadius::same(2))
-                .inner_margin(Margin::symmetric(8, 5))
-                .show(ui, |ui| {
-                    for (idx, line) in text.lines().enumerate() {
-                        let col = if idx == 0 {
-                            Color32::WHITE
-                        } else {
-                            Color32::from_rgb(170, 170, 170)
-                        };
-                        ui.label(RichText::new(line).size(12.0).color(col));
-                    }
-                });
+            let painter = ui.painter().clone();
+            let max_w = lines
+                .iter()
+                .map(|l| measure_in_game_text_w(&painter, px_scale, l, mode, mc_font, mod_font))
+                .fold(0.0f32, f32::max);
+            let line_h = 10.0 * px_scale;
+            let total_size = vec2(max_w + 16.0, (lines.len() as f32) * line_h + 10.0);
+            let (rect, _) = ui.allocate_exact_size(total_size, Sense::hover());
+            painter.rect_filled(
+                rect,
+                CornerRadius::same(2),
+                Color32::from_rgba_unmultiplied(16, 0, 16, 240),
+            );
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(2),
+                Stroke::new(2.0, Color32::from_rgb(80, 0, 255)),
+                StrokeKind::Inside,
+            );
+            for (idx, line) in lines.iter().enumerate() {
+                let col = if idx == 0 {
+                    Color32::WHITE
+                } else {
+                    Color32::from_rgb(170, 170, 170)
+                };
+                draw_in_game_text(
+                    &painter,
+                    pos2(rect.min.x + 8.0, rect.min.y + 6.0 + (idx as f32) * line_h),
+                    px_scale,
+                    line,
+                    col,
+                    true,
+                    mode,
+                    mc_font,
+                    mod_font,
+                );
+            }
         });
 }
 
@@ -308,7 +711,6 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
     };
 
     let screen = ctx.content_rect();
-    // Choose a crisp integer Minecraft GUI scale (2x or 3x) that fits comfortably inside the window
     let scale: f32 = if screen.width() >= 1100.0 && screen.height() >= 680.0 {
         3.0
     } else {
@@ -351,6 +753,10 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
 
     let anim_t = state.mod_gui_anim_time_s;
     let textures = &state.native_mod_textures;
+    let font_mode = state.in_game_font_mode;
+    let mc_font = &state.mc_default_bitmap_font;
+    let mod_ns = overlay.mod_namespace();
+    let mod_font = state.mod_bitmap_fonts.get(mod_ns);
     let mut pending = Vec::new();
 
     egui::Area::new(egui::Id::unique("mc_native_mod_gui_sheet"))
@@ -365,6 +771,9 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                 scale,
                 painter,
                 textures,
+                font_mode,
+                mc_font,
+                mod_font,
             };
 
             match &overlay {
@@ -378,19 +787,32 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                     let rows = (*slot_count).div_ceil(9).clamp(1, 3);
                     let top_h = 17.0 + (rows as f32) * 18.0;
 
-                    // Slice vanilla `generic_54.png` pixel-for-pixel like Minecraft's ContainerScreen!
-                    let ok_top = canvas.blit("minecraft:gui/container/generic_54", 0.0, 0.0, 176.0, top_h, 0.0, 0.0);
-                    let ok_bot = canvas.blit("minecraft:gui/container/generic_54", 0.0, 126.0, 176.0, 96.0, 0.0, top_h);
+                    let ok_top = canvas.blit(
+                        "minecraft:gui/container/generic_54",
+                        0.0,
+                        0.0,
+                        176.0,
+                        top_h,
+                        0.0,
+                        0.0,
+                    );
+                    let ok_bot = canvas.blit(
+                        "minecraft:gui/container/generic_54",
+                        0.0,
+                        126.0,
+                        176.0,
+                        96.0,
+                        0.0,
+                        top_h,
+                    );
                     if !ok_top || !ok_bot {
                         draw_vanilla_bevel_fallback(&canvas, 176.0, top_h + 96.0);
                     }
 
-                    // Authentic Minecraft `#404040` container & inventory headers
                     let mc_text = Color32::from_rgb(64, 64, 64);
                     canvas.draw_mc_title(8.0, 6.0, title, mc_text);
                     canvas.draw_mc_title(8.0, top_h + 3.0, "Inventory", mc_text);
 
-                    // Container slots (`rows x 9` at `(7, 17)` step `18`)
                     for r in 0..rows {
                         for c in 0..9 {
                             let idx = r * 9 + c;
@@ -417,7 +839,6 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                         }
                     }
 
-                    // Player hotbar row (quick-deposit starter pantry items straight into the container!)
                     let hotbar_y = top_h + 72.0;
                     let pantry = [
                         ("minecraft:potato", "Potato", 4u8),
@@ -487,7 +908,6 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
 
                     match appliance_kind.as_str() {
                         "microwave" => {
-                            // Input slot `(47, 34)`
                             let _ = canvas.draw_item_in_slot(
                                 ui,
                                 "mw_in",
@@ -498,12 +918,10 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                                 active_in_item.as_ref(),
                                 Some("Heating in microwave"),
                             );
-                            // Animated white microwave waves `(176, 0, 24x17)` over `(71, 35)`
                             let fill_w = (24.0 * progress_01.clamp(0.0, 1.0)).round();
                             if fill_w > 0.0 {
                                 canvas.blit(sheet_key, 176.0, 0.0, fill_w, 17.0, 71.0, 35.0);
                             }
-                            // Big output slot `(103, 30, 26x26)`
                             let out_resp = canvas.draw_item_in_slot(
                                 ui,
                                 "mw_out",
@@ -548,8 +966,6 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                             }
                         }
                         _ => {
-                            // Native Stove (`stove.png`):
-                            // 1. Real 3-frame animated convection fan at `(32, 23, 40x40)`!
                             let fan_frame = if *powered || active_in_item.is_some() {
                                 ((anim_t * 10.0) as usize) % 3
                             } else {
@@ -558,7 +974,6 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                             let fan_v = 16.0 + (fan_frame as f32) * 40.0;
                             canvas.blit(sheet_key, 176.0, fan_v, 40.0, 40.0, 32.0, 23.0);
 
-                            // 2. Three baking input slots `(84, 17)`, `(102, 17)`, `(120, 17)`
                             let _ = canvas.draw_item_in_slot(
                                 ui,
                                 "stove_in_0",
@@ -569,16 +984,32 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                                 active_in_item.as_ref(),
                                 Some("Baking in oven"),
                             );
-                            let _ = canvas.draw_item_in_slot(ui, "stove_in_1", 102.0, 17.0, 18.0, 18.0, None, None);
-                            let _ = canvas.draw_item_in_slot(ui, "stove_in_2", 120.0, 17.0, 18.0, 18.0, None, None);
+                            let _ = canvas.draw_item_in_slot(
+                                ui,
+                                "stove_in_1",
+                                102.0,
+                                17.0,
+                                18.0,
+                                18.0,
+                                None,
+                                None,
+                            );
+                            let _ = canvas.draw_item_in_slot(
+                                ui,
+                                "stove_in_2",
+                                120.0,
+                                17.0,
+                                18.0,
+                                18.0,
+                                None,
+                                None,
+                            );
 
-                            // 3. Real white downward baking arrow fill `(190, 0, 17x16)` over `(85, 36)`
                             let fill_h = (16.0 * progress_01.clamp(0.0, 1.0)).round();
                             if fill_h > 0.0 {
                                 canvas.blit(sheet_key, 190.0, 0.0, 17.0, fill_h, 85.0, 36.0);
                             }
 
-                            // 4. Three baking output slots `(84, 53)`, `(102, 53)`, `(120, 53)`
                             let out_resp = canvas.draw_item_in_slot(
                                 ui,
                                 "stove_out_0",
@@ -592,14 +1023,29 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                             if out_resp.clicked() && ready_output.is_some() {
                                 pending.push(StudioCommand::ModApplianceCollectOutput { cell: *cell });
                             }
-                            let _ = canvas.draw_item_in_slot(ui, "stove_out_1", 102.0, 53.0, 18.0, 18.0, None, None);
-                            let _ = canvas.draw_item_in_slot(ui, "stove_out_2", 120.0, 53.0, 18.0, 18.0, None, None);
+                            let _ = canvas.draw_item_in_slot(
+                                ui,
+                                "stove_out_1",
+                                102.0,
+                                53.0,
+                                18.0,
+                                18.0,
+                                None,
+                                None,
+                            );
+                            let _ = canvas.draw_item_in_slot(
+                                ui,
+                                "stove_out_2",
+                                120.0,
+                                53.0,
+                                18.0,
+                                18.0,
+                                None,
+                                None,
+                            );
                         }
                     }
 
-                    // Populate the native Minecraft Player Inventory (`(7, 83)`) with the real
-                    // JAR recipe ingredients for this appliance — clicking any ingredient places
-                    // it straight into the appliance and starts cooking 1:1 like vanilla Minecraft!
                     for (idx, rec) in recipes.iter().take(27).enumerate() {
                         let r = idx / 9;
                         let c = idx % 9;
@@ -647,7 +1093,6 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                     canvas.draw_mc_title(8.0, 6.0, title, mc_text);
                     canvas.draw_mc_title(8.0, 72.0, "Inventory", mc_text);
 
-                    // Real fuel slot `(25, 41)` with Coal sprite when fuel > 0
                     let fuel_item = (*fuel_percent > 0.5).then(|| ModOverlayItemView {
                         item_id: "minecraft:coal".to_owned(),
                         display_name: "Coal".to_owned(),
@@ -664,7 +1109,6 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                         Some("Generator Fuel Reserve"),
                     );
 
-                    // Real orange burning flame sprite `(176, 0, 14x14)` rising at `(27, 24)`
                     if *active && *fuel_percent > 0.0 {
                         let frac = (*fuel_percent / 100.0).clamp(0.0, 1.0);
                         let h = (14.0 * frac).ceil().clamp(1.0, 14.0);
@@ -672,36 +1116,47 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                         canvas.blit(sheet_key, 176.0, src_y, 14.0, h, 27.0, 24.0 + src_y);
                     }
 
-                    // Dark LED status screen `(59, 23, 92x40)`: status text + real `widgets.png` toggle switch!
                     let status_col = if *active {
                         Color32::from_rgb(112, 230, 82)
                     } else {
                         Color32::from_rgb(232, 82, 82)
                     };
-                    canvas.draw_shadow_text(
+                    canvas.draw_mc_small(
                         64.0,
-                        27.0,
+                        28.0,
                         if *active { "Powered" } else { "Stopped" },
-                        6.2,
+                        1.0,
                         status_col,
+                        true,
                     );
-                    canvas.draw_shadow_text(
+                    canvas.draw_mc_small(
                         64.0,
-                        46.0,
-                        &format!("Nodes: {}/16  {:.0}%", powered_devices.len(), fuel_percent),
-                        5.6,
+                        47.0,
+                        &format!("Nodes: {}/16 {:.0}%", powered_devices.len(), fuel_percent),
+                        0.85,
                         Color32::from_rgb(220, 224, 230),
+                        true,
                     );
 
-                    // Exact native ON/OFF switch sprite from `widgets.png` (`22x12`) inside top-right of LED box!
                     let sw_x = 124.0;
                     let sw_y = 26.0;
                     let sw_v = if *active { 12.0 } else { 0.0 };
                     let sw_rect = canvas.rect_px(sw_x, sw_y, 22.0, 12.0);
-                    if !canvas.blit("refurbished_furniture:gui/widgets", 0.0, sw_v, 22.0, 12.0, sw_x, sw_y) {
-                        canvas.painter.rect_filled(sw_rect, CornerRadius::same(2), status_col);
+                    if !canvas.blit(
+                        "refurbished_furniture:gui/widgets",
+                        0.0,
+                        sw_v,
+                        22.0,
+                        12.0,
+                        sw_x,
+                        sw_y,
+                    ) {
+                        canvas
+                            .painter
+                            .rect_filled(sw_rect, CornerRadius::same(2), status_col);
                     }
-                    let sw_resp = ui.interact(sw_rect, ui.scope_id().with("gen_native_switch"), Sense::click());
+                    let sw_resp =
+                        ui.interact(sw_rect, ui.scope_id().with("gen_native_switch"), Sense::click());
                     if sw_resp.hovered() {
                         draw_mc_hover_tooltip(
                             ui.ctx(),
@@ -710,6 +1165,9 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                             } else {
                                 "Click to turn Generator ON"
                             },
+                            font_mode,
+                            mc_font,
+                            mod_font,
                         );
                     }
                     if sw_resp.clicked() {
@@ -719,7 +1177,6 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                         });
                     }
 
-                    // Clickable Coal / Charcoal fuel items in player inventory row `(7, 83)` to refuel!
                     for (c, (id, name, cnt)) in [
                         ("minecraft:coal", "Coal", 8u8),
                         ("minecraft:charcoal", "Charcoal", 8u8),
@@ -753,19 +1210,24 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                     mail_count,
                     ..
                 } => {
-                    // Exact `computer.png` CRT monitor bezel (`256x150`)!
-                    if !canvas.blit("refurbished_furniture:gui/container/computer", 0.0, 0.0, 256.0, 150.0, 0.0, 0.0) {
+                    if !canvas.blit(
+                        "refurbished_furniture:gui/container/computer",
+                        0.0,
+                        0.0,
+                        256.0,
+                        150.0,
+                        0.0,
+                        0.0,
+                    ) {
                         draw_vanilla_bevel_fallback(&canvas, 256.0, 150.0);
                     }
 
-                    // Authentic MrCrayfish Computer desktop screen inside the CRT bezel `(10, 10, 236x130)`
                     let desktop_rect = canvas.rect_px(10.0, 10.0, 236.0, 130.0);
                     canvas.painter.rect_filled(
                         desktop_rect,
                         CornerRadius::ZERO,
                         Color32::from_rgb(56, 118, 158),
                     );
-                    // Bottom retro taskbar inside CRT screen
                     let taskbar_rect = canvas.rect_px(10.0, 127.0, 236.0, 13.0);
                     canvas.painter.rect_filled(
                         taskbar_rect,
@@ -776,14 +1238,15 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                         [taskbar_rect.left_top(), taskbar_rect.right_top()],
                         Stroke::new(scale * 0.8, Color32::WHITE),
                     );
-                    canvas.draw_mc_title(
+                    canvas.draw_mc_small(
                         15.0,
-                        129.5,
+                        130.0,
                         &format!("Home Control  |  Mailbox: {mail_count}"),
+                        0.85,
                         Color32::from_rgb(48, 48, 48),
+                        false,
                     );
 
-                    // Left desktop icon column using the EXACT 4 native 16x16 icons from `program_icons.png`!
                     for (idx, label) in ["Paddle", "Home", "Market", "Tools"].iter().enumerate() {
                         let iy = 16.0 + (idx as f32) * 26.0;
                         let icon_rect = canvas.rect_px(16.0, iy, 16.0, 16.0);
@@ -796,11 +1259,14 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                             16.0,
                             iy,
                         );
-                        canvas.draw_shadow_text(13.0, iy + 17.0, label, 4.6, Color32::WHITE);
-                        let _ = ui.interact(icon_rect, ui.scope_id().with(format!("pc_icon_{idx}")), Sense::hover());
+                        canvas.draw_mc_small(12.0, iy + 17.5, label, 0.72, Color32::WHITE, true);
+                        let _ = ui.interact(
+                            icon_rect,
+                            ui.scope_id().with(format!("pc_icon_{idx}")),
+                            Sense::hover(),
+                        );
                     }
 
-                    // Native beveled OS inner window `(46, 16, 192x106)` for Home Control
                     let win_rect = canvas.rect_px(46.0, 16.0, 192.0, 106.0);
                     canvas.painter.rect_filled(
                         win_rect,
@@ -813,34 +1279,27 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                         Stroke::new(scale, Color32::from_rgb(55, 55, 55)),
                         StrokeKind::Inside,
                     );
-                    // Classic blue OS title bar inside the window
                     let bar_rect = canvas.rect_px(48.0, 18.0, 188.0, 13.0);
                     canvas.painter.rect_filled(
                         bar_rect,
                         CornerRadius::ZERO,
                         Color32::from_rgb(44, 88, 152),
                     );
-                    canvas.draw_shadow_text(
+                    canvas.draw_mc_small(
                         52.0,
-                        20.0,
+                        21.0,
                         &format!("Home Control ({} devices)", devices.len()),
-                        5.8,
+                        0.88,
                         Color32::WHITE,
+                        true,
                     );
-                    // Native window close `[X]` button
                     let close_rect = canvas.rect_px(224.0, 19.5, 10.0, 10.0);
                     canvas.painter.rect_filled(
                         close_rect,
                         CornerRadius::ZERO,
                         Color32::from_rgb(192, 62, 62),
                     );
-                    canvas.painter.text(
-                        close_rect.center(),
-                        Align2::CENTER_CENTER,
-                        "X",
-                        FontId::monospace((5.5 * scale).clamp(9.0, 16.0)),
-                        Color32::WHITE,
-                    );
+                    canvas.draw_mc_small(226.5, 21.0, "X", 0.85, Color32::WHITE, false);
                     if ui
                         .interact(close_rect, ui.scope_id().with("pc_win_close"), Sense::click())
                         .clicked()
@@ -848,7 +1307,6 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                         pending.push(StudioCommand::CloseModOverlay);
                     }
 
-                    // Device rows with EXACT `widgets.png` Red/Green toggle switches (`22x12`)!
                     let list_rect = canvas.rect_px(50.0, 34.0, 184.0, 84.0);
                     canvas.painter.rect_filled(
                         list_rect,
@@ -863,11 +1321,13 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                             CornerRadius::ZERO,
                             Color32::from_rgb(168, 168, 168),
                         );
-                        canvas.draw_mc_title(
+                        canvas.draw_mc_small(
                             55.0,
-                            ry + 3.0,
+                            ry + 3.5,
                             &format!("{} ({:.0}m)", dev.label, dev.distance_m),
+                            0.88,
                             Color32::from_rgb(38, 38, 38),
+                            false,
                         );
                         let sw_x = 207.0;
                         let sw_y = ry + 1.2;
@@ -952,7 +1412,7 @@ pub fn draw_mod_subsystems_modal(state: &mut StudioState, ctx: &egui::Context) {
     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
     .collapsible(false)
     .resizable(true)
-    .default_size(Vec2::new(680.0, 480.0))
+    .default_size(Vec2::new(680.0, 500.0))
     .frame(frame)
     .open(&mut open)
     .show(ctx, |ui| {
@@ -970,6 +1430,33 @@ pub fn draw_mod_subsystems_modal(state: &mut StudioState, ctx: &egui::Context) {
                         .push(StudioCommand::RefreshModSubsystems { mod_id: None });
                 }
             });
+        });
+
+        // Configurable In-Game Font strip (defaults to Mod Native / Minecraft Default pixel font!)
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.small(RichText::new("In-Game UI Font:").strong().color(theme::TEXT_PRIMARY));
+            egui::ComboBox::from_id_salt("mod_subsystems_ingame_font_combo")
+                .selected_text(match state.in_game_font_mode {
+                    InGameUiFontMode::CustomTtf => state
+                        .custom_in_game_font_name
+                        .as_deref()
+                        .unwrap_or("Custom Font (.ttf / .otf)"),
+                    other => other.label(),
+                })
+                .show_ui(ui, |ui| {
+                    for mode in InGameUiFontMode::ALL {
+                        if mode == InGameUiFontMode::CustomTtf
+                            && state.custom_in_game_font_name.is_none()
+                        {
+                            continue;
+                        }
+                        ui.selectable_value(&mut state.in_game_font_mode, mode, mode.label());
+                    }
+                });
+            if ui.small_button("Load .ttf/.otf...").clicked() {
+                state.pending_commands.push(StudioCommand::BrowseInGameFontFile);
+            }
         });
         ui.add_space(8.0);
 
@@ -1096,7 +1583,8 @@ pub fn draw_mod_subsystems_modal(state: &mut StudioState, ctx: &egui::Context) {
     state.mod_subsystems_open = open;
 }
 
-/// Renders a brief translucent bottom-center OSD pill (TV channel name, lightswitch, etc.).
+/// Renders a brief translucent bottom-center OSD pill (TV channel name, lightswitch, etc.)
+/// using the active in-game Minecraft/mod pixel font.
 pub fn draw_mod_overlay_toast(state: &StudioState, ctx: &egui::Context) {
     if state.active_mod_overlay.is_some() {
         return;
@@ -1108,27 +1596,50 @@ pub fn draw_mod_overlay_toast(state: &StudioState, ctx: &egui::Context) {
         return;
     }
     let alpha = ((*remaining).clamp(0.0, 0.45) / 0.45 * 235.0) as u8;
+    let px_scale = 2.0f32;
     egui::Area::new(egui::Id::unique("studio_mod_overlay_toast"))
         .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -112.0))
         .interactable(false)
         .show(ctx, |ui| {
-            Frame::NONE
-                .fill(Color32::from_rgba_unmultiplied(18, 20, 26, alpha))
-                .stroke(Stroke::new(
+            let painter = ui.painter().clone();
+            let text_w = measure_in_game_text_w(
+                &painter,
+                px_scale,
+                text,
+                state.in_game_font_mode,
+                &state.mc_default_bitmap_font,
+                None,
+            );
+            let pad_x = 14.0;
+            let pad_y = 7.0;
+            let (rect, _) = ui.allocate_exact_size(
+                vec2(text_w + pad_x * 2.0, 8.0 * px_scale + pad_y * 2.0),
+                Sense::hover(),
+            );
+            painter.rect_filled(
+                rect,
+                CornerRadius::same(3),
+                Color32::from_rgba_unmultiplied(18, 20, 26, alpha),
+            );
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(3),
+                Stroke::new(
                     1.0,
                     Color32::from_rgba_unmultiplied(91, 194, 54, alpha),
-                ))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::symmetric(14, 7))
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(text).strong().color(
-                                Color32::from_rgba_unmultiplied(240, 244, 248, alpha),
-                            ),
-                        )
-                        .extend(),
-                    );
-                });
+                ),
+                StrokeKind::Inside,
+            );
+            draw_in_game_text(
+                &painter,
+                pos2(rect.min.x + pad_x, rect.min.y + pad_y),
+                px_scale,
+                text,
+                Color32::from_rgba_unmultiplied(245, 248, 252, alpha),
+                true,
+                state.in_game_font_mode,
+                &state.mc_default_bitmap_font,
+                None,
+            );
         });
 }

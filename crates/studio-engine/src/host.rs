@@ -69,8 +69,8 @@ use studio_editor::showcase_experiences::{
     build_sidescroller_2d_experience, build_subway_surfer_experience,
 };
 use studio_editor::ui::mod_overlays::{
-    ActiveModOverlay, ModApplianceRecipeView, ModOverlayItemView, ModSmartDeviceView,
-    ModSubsystemPlanView, ModSubsystemRowView,
+    ActiveModOverlay, CUSTOM_INGAME_FONT_FAMILY, InGameUiFontMode, ModApplianceRecipeView,
+    ModOverlayItemView, ModSmartDeviceView, ModSubsystemPlanView, ModSubsystemRowView,
 };
 use studio_editor::ui::{
     BuiltinPropKind, ImportedModSummary, LiveEntityEntry, PRIMARY_VIEWPORT_ID, Selection,
@@ -225,6 +225,50 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 
 #[cfg(not(target_os = "windows"))]
 fn pick_jar_file_blocking() -> Option<PathBuf> {
+    None
+}
+
+/// Spawns a non-blocking native OS file picker for custom `.ttf` / `.otf` in-game UI fonts.
+fn spawn_native_font_file_picker() -> std::sync::mpsc::Receiver<Option<PathBuf>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("studio-font-file-picker".into())
+        .spawn(move || {
+            let picked = pick_font_file_blocking();
+            let _ = tx.send(picked);
+        });
+    rx
+}
+
+#[cfg(target_os = "windows")]
+fn pick_font_file_blocking() -> Option<PathBuf> {
+    let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = 'Select In-Game UI Font (.ttf / .otf) — MC Rust Studio'
+$dlg.Filter = 'Font Files (*.ttf;*.otf)|*.ttf;*.otf|All Files (*.*)|*.*'
+$dlg.Multiselect = $false
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    [Console]::Out.Write($dlg.FileName)
+}
+"#;
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-Command", script])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if path.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pick_font_file_blocking() -> Option<PathBuf> {
     None
 }
 
@@ -532,6 +576,7 @@ pub struct McRustStudioHost {
     pending_audio_preview: Option<(AudioSource, Option<String>, f32, f32)>,
     audio_file_picker_rx: Option<std::sync::mpsc::Receiver<(AudioFilePickTarget, Option<PathBuf>)>>,
     jar_file_picker_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
+    font_file_picker_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     current_music_mode: MusicMode,
 
     // Tier-2A + Fase 3 universal data-driven mod block interactivity & BlockEntity runtime
@@ -662,6 +707,7 @@ impl McRustStudioHost {
             pending_audio_preview: None,
             audio_file_picker_rx: None,
             jar_file_picker_rx: None,
+            font_file_picker_rx: None,
             current_music_mode: MusicMode::Off,
             mod_behaviors: Vec::new(),
             mod_subsystem_plans: Vec::new(),
@@ -2657,7 +2703,7 @@ impl McRustStudioHost {
             }
         }
 
-        // 2b. Poll native Java Mod (.jar) OS file picker
+        // 2b. Poll native Java Mod (.jar) & custom in-game font OS file pickers
         let picked_jar = self
             .jar_file_picker_rx
             .as_ref()
@@ -2666,6 +2712,16 @@ impl McRustStudioHost {
             self.jar_file_picker_rx = None;
             if let Some(jar_path) = jar_opt {
                 self.handle_import_java_mod(&jar_path);
+            }
+        }
+        let picked_font = self
+            .font_file_picker_rx
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok());
+        if let Some(font_opt) = picked_font {
+            self.font_file_picker_rx = None;
+            if let Some(font_path) = font_opt {
+                self.apply_custom_in_game_font_file(&font_path);
             }
         }
 
@@ -3483,6 +3539,36 @@ impl McRustStudioHost {
             .collect();
     }
 
+    fn apply_custom_in_game_font_file(&mut self, path: &Path) {
+        let Ok(bytes) = std::fs::read(path) else {
+            self.state.status_message = format!("Failed to read font file: {}", path.display());
+            return;
+        };
+        let Some(gpu) = &self.gpu else {
+            return;
+        };
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            CUSTOM_INGAME_FONT_FAMILY.to_owned(),
+            Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        fonts.families.insert(
+            egui::FontFamily::Name(CUSTOM_INGAME_FONT_FAMILY.into()),
+            vec![
+                CUSTOM_INGAME_FONT_FAMILY.to_owned(),
+                "Ubuntu-Light".to_owned(),
+            ],
+        );
+        gpu.egui_ctx.set_fonts(fonts);
+        let label = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Custom Font".to_owned());
+        self.state.custom_in_game_font_name = Some(label.clone());
+        self.state.in_game_font_mode = InGameUiFontMode::CustomTtf;
+        self.state.status_message = format!("Loaded custom in-game UI font: {label}");
+    }
+
     fn show_mod_toast(&mut self, msg: impl Into<String>, secs: f32) {
         let text = msg.into();
         self.state.status_message = text.clone();
@@ -3993,6 +4079,8 @@ impl McRustStudioHost {
             self.native_mod_assets
                 .ensure_item_icon(&gpu.egui_ctx, &chosen.result_id);
             self.state.native_mod_textures = self.native_mod_assets.texture_ids.clone();
+        self.state.mc_default_bitmap_font = self.native_mod_assets.mc_default_font.clone();
+        self.state.mod_bitmap_fonts = self.native_mod_assets.mod_fonts.clone();
         }
 
         // Turn on lit / powered visual state on the 3D appliance block!
@@ -9338,6 +9426,14 @@ impl McRustStudioHost {
                         }
                     }
                 }
+                StudioCommand::BrowseInGameFontFile => {
+                    self.font_file_picker_rx = Some(spawn_native_font_file_picker());
+                    self.state.status_message =
+                        "Select a custom .ttf or .otf font for in-game UIs...".to_owned();
+                }
+                StudioCommand::LoadInGameFontFile(path) => {
+                    self.apply_custom_in_game_font_file(&path);
+                }
                 StudioCommand::CaptureSchematic { name, min, max } => {
                     let lo = min.min(max);
                     let raw_hi = min.max(max);
@@ -11942,6 +12038,8 @@ impl StudioHost for McRustStudioHost {
             bridge.resources_dir(),
         );
         self.state.native_mod_textures = self.native_mod_assets.texture_ids.clone();
+        self.state.mc_default_bitmap_font = self.native_mod_assets.mc_default_font.clone();
+        self.state.mod_bitmap_fonts = self.native_mod_assets.mod_fonts.clone();
 
         self.gpu = Some(GpuUiRuntime {
             surface,

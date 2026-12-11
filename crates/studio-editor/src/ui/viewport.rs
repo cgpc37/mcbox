@@ -567,7 +567,18 @@ fn draw_viewport_slot_body(
                 && state.speech_bubble.is_none()
                 && let Some(prompt) = state.active_interaction_prompt.clone()
             {
-                draw_interaction_prompt(ui, rect, &prompt);
+                if state.in_game_font_mode.uses_bitmap_font()
+                    && !state.mc_default_bitmap_font.is_empty()
+                {
+                    super::mod_overlays::draw_native_interaction_prompt(
+                        state,
+                        ui.painter(),
+                        rect,
+                        &prompt,
+                    );
+                } else {
+                    draw_interaction_prompt(ui, rect, &prompt);
+                }
             }
 
             if !overlay.consumed_pointer

@@ -504,6 +504,38 @@ fn draw_view_menu(state: &mut StudioState, ui: &mut egui::Ui) {
             }
         });
 
+        ui.menu_button("In-Game UI Font", |ui| {
+            use super::mod_overlays::InGameUiFontMode;
+            for mode in [
+                InGameUiFontMode::ModNativeDefault,
+                InGameUiFontMode::MinecraftDefault,
+                InGameUiFontMode::StudioClean,
+            ] {
+                let selected = state.in_game_font_mode == mode;
+                if ui.selectable_label(selected, mode.label()).clicked() {
+                    state.in_game_font_mode = mode;
+                    state.status_message = format!("In-Game UI Font: {}", mode.label());
+                    ui.close();
+                }
+            }
+            if let Some(custom_name) = state.custom_in_game_font_name.clone() {
+                let selected = state.in_game_font_mode == InGameUiFontMode::CustomTtf;
+                if ui
+                    .selectable_label(selected, format!("Custom: {custom_name}"))
+                    .clicked()
+                {
+                    state.in_game_font_mode = InGameUiFontMode::CustomTtf;
+                    state.status_message = format!("In-Game UI Font: {custom_name}");
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if ui.button("Load Custom Font (.ttf / .otf)...").clicked() {
+                state.pending_commands.push(StudioCommand::BrowseInGameFontFile);
+                ui.close();
+            }
+        });
+
         ui.separator();
 
         if ui.checkbox(&mut state.overlays.show_grid, "Show Grid").changed() {
