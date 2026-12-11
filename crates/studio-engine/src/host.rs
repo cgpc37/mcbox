@@ -493,6 +493,7 @@ pub struct McRustStudioHost {
     // Input & Play Mode state
     modifiers: ModifiersState,
     play_cursor_captured: bool,
+    prev_play_modal_open: bool,
     cursor_pos_px: [f64; 2],
 
     // World synchronization & telemetry throttling
@@ -646,6 +647,7 @@ impl McRustStudioHost {
             entity_preview_mesh_cache: BTreeMap::new(),
             modifiers: ModifiersState::empty(),
             play_cursor_captured: false,
+            prev_play_modal_open: false,
             cursor_pos_px: [0.0, 0.0],
             synced_world_dir: None,
             world_camera_initialized: false,
@@ -3692,6 +3694,40 @@ impl McRustStudioHost {
         }
     }
 
+    fn is_play_modal_open(&self) -> bool {
+        self.state.show_main_menu
+            || self.state.standalone_pause_open
+            || self.state.command_palette_open
+            || self.state.world_hub_open
+            || self.state.shortcuts_modal_open
+            || self.state.surfer_active
+            || self.state.doom_active
+            || self.state.fishing_active
+            || self.state.sidescroller_active
+            || self.state.dungeons_active
+            || self.state.has_open_dialogue()
+            || self.state.rpg_inventory_open
+            || self.state.rpg_active_shop.is_some()
+            || self.state.active_mod_overlay.is_some()
+            || self.state.mod_subsystems_open
+            || self.state.cutscene.locks_input(&self.state.sequencer)
+    }
+
+    fn sync_horizon_game_audio(&self, bridge: &mut StudioGameBridge<'_, '_>) {
+        let master = if self.state.audio_muted {
+            0.0
+        } else {
+            self.state.audio_volume.clamp(0.0, 1.0)
+        };
+        bridge.set_game_audio_volumes(
+            master,
+            self.state.game_audio_music,
+            self.state.game_audio_blocks,
+            self.state.game_audio_ambient,
+            self.state.game_audio_entities,
+        );
+    }
+
     fn is_smart_device_block(block_state: &str) -> bool {
         if block_state.starts_with("minecraft:") || block_state.is_empty() {
             return false;
@@ -3701,8 +3737,15 @@ impl McRustStudioHost {
             .split_once(':')
             .map_or(bare, |(_, p)| p)
             .to_ascii_lowercase();
+        if path.contains("electricity_generator") || path.contains("generator") {
+            return false;
+        }
+        // Match real electrical devices (avoid bare `contains("light")` which matches white-colored
+        // `light_bathtub`, `light_toilet`, `light_sink`, `light_kitchen_cabinetry`, etc.!).
         path.contains("lamp")
-            || path.contains("light")
+            || path.contains("ceiling_light")
+            || path.contains("light_bulb")
+            || path.contains("lightswitch")
             || path.contains("ceiling_fan")
             || path.contains("television")
             || path.contains("computer")
@@ -3710,8 +3753,9 @@ impl McRustStudioHost {
             || path.contains("microwave")
             || path.contains("toaster")
             || path.contains("fridge")
-            || path.contains("generator")
+            || path.contains("freezer")
             || path.contains("range_hood")
+            || path.contains("doorbell")
     }
 
     fn is_lighting_device_block(block_state: &str) -> bool {
@@ -3966,6 +4010,24 @@ impl McRustStudioHost {
         {
             let _ = bridge.bulk_edit_blocks_fast(&[(cell, on_state.clone())]);
             after = on_state;
+        } else if kind == "generator" {
+            let bare = before.split('[').next().unwrap_or(&before);
+            let initial_on = Self::block_bool_property(&before, "powered")
+                .or_else(|| Self::block_bool_property(&before, "enabled"))
+                .unwrap_or(true);
+            let desired_on = {
+                let g = self
+                    .mod_entity_store
+                    .get_or_create_generator(cell.x, cell.y, cell.z, bare, initial_on);
+                g.active && g.fuel_percent > 0.5
+            };
+            if let Some(synced) = Self::set_block_bool_property(&before, "powered", desired_on)
+                .or_else(|| Self::set_block_bool_property(&before, "enabled", desired_on))
+                && synced != before
+            {
+                let _ = bridge.bulk_edit_blocks_fast(&[(cell, synced.clone())]);
+                after = synced;
+            }
         }
 
         if let Some(rule) = find_interaction_rule(&self.mod_behaviors, &before, false)
@@ -3980,6 +4042,7 @@ impl McRustStudioHost {
         self.state.active_mod_overlay = Some(overlay);
         self.play_cursor_captured = false;
         bridge.set_cursor_captured(false);
+        bridge.clear_held_inputs();
         self.save_mod_entity_store_if_dirty(bridge);
 
         Some(serde_json::json!({
@@ -4164,30 +4227,34 @@ impl McRustStudioHost {
     ) -> serde_json::Value {
         let before = bridge.get_block_state(cell);
         let bare = before.split('[').next().unwrap_or(&before);
-        let radius = {
+        let (effective_active, fuel_percent, radius) = {
             let g = self
                 .mod_entity_store
                 .get_or_create_generator(cell.x, cell.y, cell.z, bare, active);
-            g.active = active && g.fuel_percent > 0.0;
-            g.radius_blocks
+            let can_run = active && g.fuel_percent > 0.5;
+            g.active = can_run;
+            (can_run, g.fuel_percent, g.radius_blocks)
         };
+        let out_of_fuel = active && !effective_active;
         self.mod_entity_store_dirty = true;
 
         let mut edits = Vec::new();
-        if let Some(updated) = Self::set_block_bool_property(&before, "powered", active)
-            .or_else(|| Self::set_block_bool_property(&before, "enabled", active))
+        let mut after_gen = before.clone();
+        if let Some(updated) = Self::set_block_bool_property(&before, "powered", effective_active)
+            .or_else(|| Self::set_block_bool_property(&before, "enabled", effective_active))
         {
+            after_gen = updated.clone();
             edits.push((cell, updated));
         }
 
-        // Cascade power state to lamps / TVs / fans in radius!
+        // Cascade power state to real electrical devices (lamps, TVs, computers, fans, stoves) in radius!
         let devices = self.discover_nearby_smart_devices(bridge, cell, radius);
         let mut cascaded = 0usize;
         for dev in &devices {
             let dc = IVec3::new(dev.cell[0], dev.cell[1], dev.cell[2]);
             let dst = bridge.get_block_state(dc);
-            if let Some(updated) = Self::set_block_bool_property(&dst, "powered", active)
-                .or_else(|| Self::set_block_bool_property(&dst, "lit", active))
+            if let Some(updated) = Self::set_block_bool_property(&dst, "powered", effective_active)
+                .or_else(|| Self::set_block_bool_property(&dst, "lit", effective_active))
             {
                 edits.push((dc, updated));
                 cascaded += 1;
@@ -4208,7 +4275,7 @@ impl McRustStudioHost {
             0.85,
             1.0,
         );
-        if active {
+        if effective_active {
             bridge.play_mc_sound(
                 "refurbished_furniture:block.electricity_generator.engine",
                 Some(sound_pos),
@@ -4217,10 +4284,14 @@ impl McRustStudioHost {
             );
         }
         self.show_mod_toast(
-            format!(
-                "Generator {} — updated {cascaded} nearby device(s)",
-                if active { "ONLINE" } else { "OFFLINE" }
-            ),
+            if out_of_fuel {
+                "Generator out of fuel — click Coal below to refuel!".to_owned()
+            } else {
+                format!(
+                    "Generator {} — updated {cascaded} electrical node(s)",
+                    if effective_active { "ONLINE" } else { "OFFLINE" }
+                )
+            },
             2.6,
         );
         self.refresh_active_mod_overlay_view(bridge);
@@ -4228,8 +4299,12 @@ impl McRustStudioHost {
         serde_json::json!({
             "ok": true,
             "cell": [cell.x, cell.y, cell.z],
-            "active": active,
+            "active": effective_active,
+            "out_of_fuel": out_of_fuel,
+            "fuel_percent": fuel_percent,
+            "block_after": after_gen,
             "cascaded_devices": cascaded,
+            "discovered_devices": devices.len(),
         })
     }
 
@@ -4608,6 +4683,14 @@ impl McRustStudioHost {
                         "[RMB / F] Turn TV Off  |  [Shift+RMB] Next Channel".to_owned()
                     } else {
                         "[RMB / F] Turn TV On".to_owned()
+                    });
+                } else if let Some(overlay_kind) = Self::classify_mod_overlay_kind(&hit.block_state) {
+                    let bare = hit.block_state.split('[').next().unwrap_or(&hit.block_state);
+                    let pretty = pretty_resource_name(bare);
+                    self.state.active_interaction_prompt = Some(match overlay_kind {
+                        "generator" => "[RMB / F] Open Electricity Generator".to_owned(),
+                        "computer" => "[RMB / F] Use Computer".to_owned(),
+                        _ => format!("[RMB / F] Open {pretty}"),
                     });
                 } else if let Some(rule) =
                     find_interaction_rule(&self.mod_behaviors, &hit.block_state, self.modifiers.shift_key())
@@ -6559,6 +6642,14 @@ impl McRustStudioHost {
                     "audio": {
                         "volume": self.state.audio_volume,
                         "muted": self.state.audio_muted,
+                        "popup_open": self.state.audio_popup_open,
+                        "game_volumes": {
+                            "master": bridge.game_audio_volumes().0,
+                            "music": bridge.game_audio_volumes().1,
+                            "blocks": bridge.game_audio_volumes().2,
+                            "ambient": bridge.game_audio_volumes().3,
+                            "entities": bridge.game_audio_volumes().4,
+                        },
                         "mc_sounds_prepared": self.state.mc_sounds_prepared,
                         "mc_sound_count": self.state.mc_sound_catalog.len(),
                         "tracks": self.state.sequence.audio_tracks.iter().map(|tr| {
@@ -8213,6 +8304,46 @@ impl McRustStudioHost {
                         }),
                 }
             }
+            "studio.set_audio" => {
+                if let Some(m) = params.get("muted").and_then(serde_json::Value::as_bool) {
+                    self.state.audio_muted = m;
+                    self.audio.set_muted(m);
+                }
+                if let Some(v) = params.get("master").and_then(serde_json::Value::as_f64) {
+                    let clamped = (v as f32).clamp(0.0, 1.0);
+                    self.state.audio_volume = clamped;
+                    self.audio.set_volume(clamped);
+                }
+                if let Some(v) = params.get("music").and_then(serde_json::Value::as_f64) {
+                    self.state.game_audio_music = (v as f32).clamp(0.0, 1.0);
+                }
+                if let Some(v) = params.get("blocks").and_then(serde_json::Value::as_f64) {
+                    self.state.game_audio_blocks = (v as f32).clamp(0.0, 1.0);
+                }
+                if let Some(v) = params.get("ambient").and_then(serde_json::Value::as_f64) {
+                    self.state.game_audio_ambient = (v as f32).clamp(0.0, 1.0);
+                }
+                if let Some(v) = params.get("entities").and_then(serde_json::Value::as_f64) {
+                    self.state.game_audio_entities = (v as f32).clamp(0.0, 1.0);
+                }
+                if let Some(open) = params.get("popup_open").and_then(serde_json::Value::as_bool) {
+                    self.state.audio_popup_open = open;
+                }
+                self.sync_horizon_game_audio(bridge);
+                let (gm, gmu, gbl, gam, gent) = bridge.game_audio_volumes();
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "muted": self.state.audio_muted,
+                    "popup_open": self.state.audio_popup_open,
+                    "game_volumes": {
+                        "master": gm,
+                        "music": gmu,
+                        "blocks": gbl,
+                        "ambient": gam,
+                        "entities": gent,
+                    }
+                }))
+            }
             other => Err(format!("Unknown Studio RPC method `{other}`")),
         }
     }
@@ -8472,9 +8603,29 @@ impl McRustStudioHost {
                     self.state.audio_volume = volume.clamp(0.0, 1.0);
                     self.audio.set_muted(self.state.audio_muted);
                     self.audio.set_volume(self.state.audio_volume);
+                    self.sync_horizon_game_audio(bridge);
                     if !muted {
                         self.audio.play(StudioSfx::UiClick);
                     }
+                }
+                StudioCommand::SetGameAudioConfig {
+                    master,
+                    music,
+                    blocks,
+                    ambient,
+                    entities,
+                } => {
+                    self.state.game_audio_music = music.clamp(0.0, 1.0);
+                    self.state.game_audio_blocks = blocks.clamp(0.0, 1.0);
+                    self.state.game_audio_ambient = ambient.clamp(0.0, 1.0);
+                    self.state.game_audio_entities = entities.clamp(0.0, 1.0);
+                    bridge.set_game_audio_volumes(
+                        master.clamp(0.0, 1.0),
+                        self.state.game_audio_music,
+                        self.state.game_audio_blocks,
+                        self.state.game_audio_ambient,
+                        self.state.game_audio_entities,
+                    );
                 }
                 StudioCommand::TeleportPlayer(pos) => {
                     bridge.set_player_pose(pos.as_dvec3(), 0.0, 0.0, None);
@@ -9351,14 +9502,32 @@ impl McRustStudioHost {
                     let c = IVec3::new(cell[0], cell[1], cell[2]);
                     let before = bridge.get_block_state(c);
                     let bare = before.split('[').next().unwrap_or(&before);
-                    let g = self
-                        .mod_entity_store
-                        .get_or_create_generator(c.x, c.y, c.z, bare, true);
-                    g.fuel_percent = 100.0;
+                    let was_empty = {
+                        let g = self
+                            .mod_entity_store
+                            .get_or_create_generator(c.x, c.y, c.z, bare, true);
+                        let empty = g.fuel_percent <= 0.5;
+                        g.fuel_percent = 100.0;
+                        empty
+                    };
                     self.mod_entity_store_dirty = true;
-                    self.show_mod_toast("Generator refueled to 100%!", 2.2);
-                    self.refresh_active_mod_overlay_view(bridge);
-                    self.save_mod_entity_store_if_dirty(bridge);
+                    bridge.play_mc_sound(
+                        "minecraft:item.firecharge.use",
+                        Some([
+                            f64::from(c.x) + 0.5,
+                            f64::from(c.y) + 0.5,
+                            f64::from(c.z) + 0.5,
+                        ]),
+                        0.75,
+                        1.05,
+                    );
+                    if was_empty {
+                        let _ = self.set_mod_generator_active(bridge, c, true);
+                    } else {
+                        self.show_mod_toast("Generator refueled to 100%!", 2.2);
+                        self.refresh_active_mod_overlay_view(bridge);
+                        self.save_mod_entity_store_if_dirty(bridge);
+                    }
                 }
                 StudioCommand::ModSmartHomeToggleDevice { cell } => {
                     let c = IVec3::new(cell[0], cell[1], cell[2]);
@@ -12085,9 +12254,10 @@ impl StudioHost for McRustStudioHost {
             self.apply_demo_cinematics_preset();
         }
 
-        // Keep OS cursor unlocked & visible on startup
+        // Keep OS cursor unlocked & visible on startup, and sync Horizon's live audio mixer!
         self.play_cursor_captured = false;
         bridge.set_cursor_captured(false);
+        self.sync_horizon_game_audio(bridge);
 
         // 4. Open or create initial real Horizon Minecraft 26.3 World Project (or Showcase!)
         self.open_or_create_initial_world(bridge);
@@ -12119,6 +12289,7 @@ impl StudioHost for McRustStudioHost {
             WindowEvent::Focused(false) => {
                 self.surfer_duck_held = false;
                 self.dungeons_keys = DungeonsHeldKeys::default();
+                bridge.clear_held_inputs();
                 if self.play_cursor_captured {
                     self.play_cursor_captured = false;
                     bridge.set_cursor_captured(false);
@@ -12704,6 +12875,7 @@ impl StudioHost for McRustStudioHost {
                             self.state.rpg_active_shop = None;
                             self.play_cursor_captured = false;
                             bridge.set_cursor_captured(false);
+                            bridge.clear_held_inputs();
                         }
                     }
                     return true;
@@ -12767,9 +12939,13 @@ impl StudioHost for McRustStudioHost {
                             if self.play_cursor_captured {
                                 self.play_cursor_captured = false;
                                 bridge.set_cursor_captured(false);
+                                bridge.clear_held_inputs();
                                 self.state.standalone_pause_open = true;
                             } else {
                                 self.state.standalone_pause_open = !self.state.standalone_pause_open;
+                                if self.state.standalone_pause_open {
+                                    bridge.clear_held_inputs();
+                                }
                             }
                             return true;
                         }
@@ -13075,22 +13251,7 @@ impl StudioHost for McRustStudioHost {
         }
 
         // 4. Play Mode input routing -> forward straight to REAL `horizon-client` Minecraft 26.3
-        let studio_modal_open = self.state.show_main_menu
-            || self.state.standalone_pause_open
-            || self.state.command_palette_open
-            || self.state.world_hub_open
-            || self.state.shortcuts_modal_open
-            || self.state.surfer_active
-            || self.state.doom_active
-            || self.state.fishing_active
-            || self.state.sidescroller_active
-            || self.state.dungeons_active
-            || self.state.has_open_dialogue()
-            || self.state.rpg_inventory_open
-            || self.state.rpg_active_shop.is_some()
-            || self.state.active_mod_overlay.is_some()
-            || self.state.mod_subsystems_open
-            || self.state.cutscene.locks_input(&self.state.sequencer);
+        let studio_modal_open = self.is_play_modal_open();
 
         if self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon && !studio_modal_open {
             if let WindowEvent::MouseInput {
@@ -13141,22 +13302,7 @@ impl StudioHost for McRustStudioHost {
             return true;
         }
 
-        let studio_modal_open = self.state.show_main_menu
-            || self.state.standalone_pause_open
-            || self.state.command_palette_open
-            || self.state.world_hub_open
-            || self.state.shortcuts_modal_open
-            || self.state.surfer_active
-            || self.state.doom_active
-            || self.state.fishing_active
-            || self.state.sidescroller_active
-            || self.state.dungeons_active
-            || self.state.has_open_dialogue()
-            || self.state.rpg_inventory_open
-            || self.state.rpg_active_shop.is_some()
-            || self.state.active_mod_overlay.is_some()
-            || self.state.mod_subsystems_open
-            || self.state.cutscene.locks_input(&self.state.sequencer);
+        let studio_modal_open = self.is_play_modal_open();
 
         if self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
             && self.play_cursor_captured
@@ -13176,6 +13322,21 @@ impl StudioHost for McRustStudioHost {
         let safe_dt = dt.clamp(0.0001, 0.1);
         self.elapsed_time += safe_dt;
         self.state.last_fps = self.state.last_fps * 0.9 + (1.0 / safe_dt) * 0.1;
+
+        // 0. Whenever ANY Studio modal opens during Play Mode (even from UI/scripts/RPC), release
+        //    Horizon's held movement keys & mouse capture immediately so the player never runs
+        //    endlessly in the background behind the modal!
+        if self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon {
+            let modal_now = self.is_play_modal_open();
+            if modal_now && !self.prev_play_modal_open {
+                self.play_cursor_captured = false;
+                bridge.set_cursor_captured(false);
+                bridge.clear_held_inputs();
+            }
+            self.prev_play_modal_open = modal_now;
+        } else {
+            self.prev_play_modal_open = false;
+        }
 
         // 1. Sync newly opened world & complete pending showcase stamping
         self.sync_newly_opened_world(bridge);
@@ -14782,5 +14943,53 @@ fn push_solid_block_outline_frame(
                 full_bright,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod mod_device_tests {
+    use super::McRustStudioHost;
+
+    #[test]
+    fn smart_device_classification_excludes_non_electrical_light_color_variants() {
+        assert!(McRustStudioHost::is_smart_device_block(
+            "refurbished_furniture:white_lamp[powered=true]"
+        ));
+        assert!(McRustStudioHost::is_smart_device_block(
+            "refurbished_furniture:light_ceiling_light[powered=false]"
+        ));
+        assert!(McRustStudioHost::is_smart_device_block(
+            "refurbished_furniture:television[facing=south,powered=true]"
+        ));
+        assert!(McRustStudioHost::is_smart_device_block(
+            "refurbished_furniture:computer[facing=north,powered=false]"
+        ));
+        assert!(McRustStudioHost::is_smart_device_block(
+            "refurbished_furniture:light_stove[facing=south,lit=false]"
+        ));
+        assert!(McRustStudioHost::is_smart_device_block(
+            "refurbished_furniture:light_fridge[facing=south,open=false]"
+        ));
+        assert!(McRustStudioHost::is_smart_device_block(
+            "refurbished_furniture:light_lightswitch[powered=true]"
+        ));
+
+        // White (`light_`) color variants of plumbing/cabinetry & the generator itself must NOT be nodes!
+        assert!(!McRustStudioHost::is_smart_device_block(
+            "refurbished_furniture:light_electricity_generator[facing=north,powered=true]"
+        ));
+        assert!(!McRustStudioHost::is_smart_device_block(
+            "refurbished_furniture:light_bathtub[facing=north]"
+        ));
+        assert!(!McRustStudioHost::is_smart_device_block(
+            "refurbished_furniture:light_toilet[facing=north]"
+        ));
+        assert!(!McRustStudioHost::is_smart_device_block(
+            "refurbished_furniture:light_sink[facing=north]"
+        ));
+        assert!(!McRustStudioHost::is_smart_device_block(
+            "refurbished_furniture:light_kitchen_cabinetry[facing=north]"
+        ));
+        assert!(!McRustStudioHost::is_smart_device_block("minecraft:oak_planks"));
     }
 }

@@ -1971,7 +1971,7 @@ fn draw_status_audio_control(state: &mut StudioState, ui: &mut egui::Ui) {
     };
 
     let btn_resp = draw_status_segment(ui, &label, fg, Some(dot)).on_hover_text(format!(
-        "Studio Master Audio ({:.0}%) — Click to mute/unmute, hover or right-click for volume slider",
+        "Master Audio — Studio + Minecraft Game ({:.0}%)\nClick to mute/unmute all audio; hover or right-click to adjust Game Music, Blocks/Mods & SFX",
         state.audio_volume * 100.0
     ));
 
@@ -1996,7 +1996,7 @@ fn draw_status_audio_control(state: &mut StudioState, ui: &mut egui::Ui) {
     let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
     // Bridge upward toward the popover so moving the pointer up keeps it open smoothly
     let btn_bridge_rect = Rect::from_min_max(
-        Pos2::new(btn_rect.left() - 6.0, btn_rect.top() - 12.0),
+        Pos2::new(btn_rect.left() - 6.0, btn_rect.top() - 14.0),
         Pos2::new(btn_rect.right() + 6.0, btn_rect.bottom() + 4.0),
     );
     let hovering_btn = btn_resp.hovered()
@@ -2014,8 +2014,8 @@ fn draw_status_audio_control(state: &mut StudioState, ui: &mut egui::Ui) {
     }
 
     let screen = ctx.content_rect();
-    let pop_w = 204.0f32;
-    let pop_h = 96.0f32;
+    let pop_w = 266.0f32;
+    let pop_h = 248.0f32;
     let pop_x = (btn_rect.right() - pop_w).clamp(
         screen.left() + 8.0,
         (screen.right() - pop_w - 8.0).max(screen.left() + 8.0),
@@ -2025,7 +2025,12 @@ fn draw_status_audio_control(state: &mut StudioState, ui: &mut egui::Ui) {
 
     let mut next_muted = state.audio_muted;
     let mut vol_pct = (state.audio_volume * 100.0).round();
-    let mut changed = false;
+    let mut music_pct = (state.game_audio_music * 100.0).round();
+    let mut blocks_pct = (state.game_audio_blocks * 100.0).round();
+    let mut ambient_pct = (state.game_audio_ambient * 100.0).round();
+    let mut entities_pct = (state.game_audio_entities * 100.0).round();
+    let mut master_changed = false;
+    let mut game_changed = false;
 
     let area_resp = egui::Area::new(popup_id)
         .order(egui::Order::Foreground)
@@ -2036,23 +2041,23 @@ fn draw_status_audio_control(state: &mut StudioState, ui: &mut egui::Ui) {
                 .fill(theme::BG_ELEVATED)
                 .stroke(Stroke::new(1.0, theme::BORDER_STRONG))
                 .corner_radius(CornerRadius::same(theme::CORNER_RADIUS_U8))
-                .inner_margin(Margin::same(8))
+                .inner_margin(Margin::same(9))
                 .show(ui, |ui| {
-                    ui.set_width(pop_w - 16.0);
+                    ui.set_width(pop_w - 18.0);
                     ui.spacing_mut().item_spacing.y = 5.0;
 
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Studio Audio")
+                            RichText::new("Audio Mixer (Studio + Game)")
                                 .strong()
                                 .size(11.5)
                                 .color(theme::TEXT_PRIMARY),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let mute_txt = if next_muted { "Unmute" } else { "Mute" };
+                            let mute_txt = if next_muted { "Unmute" } else { "Mute All" };
                             if ui.small_button(mute_txt).clicked() {
                                 next_muted = !next_muted;
-                                changed = true;
+                                master_changed = true;
                             }
                         });
                     });
@@ -2062,31 +2067,107 @@ fn draw_status_audio_control(state: &mut StudioState, ui: &mut egui::Ui) {
                             egui::Slider::new(&mut vol_pct, 0.0..=100.0)
                                 .step_by(1.0)
                                 .suffix("%")
-                                .text("Vol"),
+                                .text("Master"),
                         )
                         .changed()
                     {
                         if vol_pct > 0.0 && next_muted {
                             next_muted = false;
                         }
-                        changed = true;
+                        master_changed = true;
                     }
 
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        for pct in [25.0f32, 50.0, 75.0, 100.0] {
+                        for pct in [0.0f32, 25.0, 50.0, 75.0, 100.0] {
                             if ui.small_button(format!("{pct:.0}%")).clicked() {
                                 vol_pct = pct;
-                                next_muted = false;
-                                changed = true;
+                                next_muted = pct <= 0.0;
+                                master_changed = true;
                             }
                         }
                     });
+
+                    ui.separator();
+
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Minecraft Game Sound")
+                                .strong()
+                                .size(11.0)
+                                .color(theme::TEXT_SECONDARY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let music_off = music_pct <= 0.5;
+                            let btn_lbl = if music_off {
+                                "Music: OFF"
+                            } else {
+                                "Mute Music"
+                            };
+                            if ui.small_button(btn_lbl).clicked() {
+                                music_pct = if music_off { 60.0 } else { 0.0 };
+                                game_changed = true;
+                            }
+                        });
+                    });
+
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut music_pct, 0.0..=100.0)
+                                .step_by(1.0)
+                                .suffix("%")
+                                .text("Music"),
+                        )
+                        .changed()
+                    {
+                        game_changed = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut blocks_pct, 0.0..=100.0)
+                                .step_by(1.0)
+                                .suffix("%")
+                                .text("Blocks/Mods"),
+                        )
+                        .changed()
+                    {
+                        game_changed = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut ambient_pct, 0.0..=100.0)
+                                .step_by(1.0)
+                                .suffix("%")
+                                .text("Ambient"),
+                        )
+                        .changed()
+                    {
+                        game_changed = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut entities_pct, 0.0..=100.0)
+                                .step_by(1.0)
+                                .suffix("%")
+                                .text("Entities"),
+                        )
+                        .changed()
+                    {
+                        game_changed = true;
+                    }
                 });
         });
 
-    if changed {
+    if master_changed {
         state.set_audio_config(next_muted, vol_pct / 100.0);
+    }
+    if game_changed {
+        state.set_game_audio_categories(
+            music_pct / 100.0,
+            blocks_pct / 100.0,
+            ambient_pct / 100.0,
+            entities_pct / 100.0,
+        );
     }
 
     let pop_rect = area_resp.response.rect.expand2(Vec2::new(6.0, 10.0));

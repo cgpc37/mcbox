@@ -1038,6 +1038,13 @@ pub enum StudioCommand {
         muted: bool,
         volume: f32,
     },
+    SetGameAudioConfig {
+        master: f32,
+        music: f32,
+        blocks: f32,
+        ambient: f32,
+        entities: f32,
+    },
     ApplyGameRules(Vec<String>),
     SetTimeOfDay(i64),
     LoadShaderPack(Option<PathBuf>),
@@ -1385,10 +1392,15 @@ pub struct StudioState {
     pub active_cutscene_remaining_s: f32,
     /// Searchable Entity & 3D Model Library state (docked panel + viewport modal picker).
     pub entity_library: EntityLibraryState,
-    /// Master Studio Audio mute toggle & normalized `[0.0..=1.0]` volume level.
+    /// Master Studio + Game Audio mute toggle & normalized `[0.0..=1.0]` volume level.
     pub audio_muted: bool,
     pub audio_volume: f32,
-    /// Whether the top toolbar audio volume slider popup is pinned open.
+    /// Per-category live Horizon Minecraft 26.3 game audio levels (`[0.0..=1.0]`).
+    pub game_audio_music: f32,
+    pub game_audio_blocks: f32,
+    pub game_audio_ambient: f32,
+    pub game_audio_entities: f32,
+    /// Whether the bottom-right audio mixer popup is pinned open.
     pub audio_popup_open: bool,
 
     // Workspaces & remembered per-workspace dock layouts
@@ -1699,6 +1711,10 @@ impl Default for StudioState {
             entity_library: EntityLibraryState::default(),
             audio_muted: false,
             audio_volume: 0.75,
+            game_audio_music: 0.60,
+            game_audio_blocks: 1.0,
+            game_audio_ambient: 0.85,
+            game_audio_entities: 1.0,
             audio_popup_open: false,
             workspace,
             forced_workspace: None,
@@ -3644,7 +3660,8 @@ impl StudioState {
         self.entity_library.close_picker();
     }
 
-    /// Updates Studio master audio settings and emits [`StudioCommand::SetAudioConfig`].
+    /// Updates Master audio settings (Studio + live Minecraft Game Audio) and emits
+    /// [`StudioCommand::SetAudioConfig`] + [`StudioCommand::SetGameAudioConfig`].
     pub fn set_audio_config(&mut self, muted: bool, volume: f32) {
         let clamped = volume.clamp(0.0, 1.0);
         self.audio_muted = muted;
@@ -3653,11 +3670,44 @@ impl StudioState {
             muted,
             volume: clamped,
         });
+        self.push_game_audio_command();
         self.status_message = if muted {
-            "Studio Audio: Muted".to_string()
+            "Audio (Studio + Game): Muted".to_string()
         } else {
-            format!("Studio Audio: ON ({:.0}%)", clamped * 100.0)
+            format!("Audio (Studio + Game): {:.0}%", clamped * 100.0)
         };
+    }
+
+    /// Updates live Horizon Minecraft 26.3 per-category audio volumes (Music, Blocks & Mods,
+    /// Ambient & Weather, Entities & Player) and syncs immediately to Horizon's sound engine.
+    pub fn set_game_audio_categories(
+        &mut self,
+        music: f32,
+        blocks: f32,
+        ambient: f32,
+        entities: f32,
+    ) {
+        self.game_audio_music = music.clamp(0.0, 1.0);
+        self.game_audio_blocks = blocks.clamp(0.0, 1.0);
+        self.game_audio_ambient = ambient.clamp(0.0, 1.0);
+        self.game_audio_entities = entities.clamp(0.0, 1.0);
+        self.push_game_audio_command();
+    }
+
+    /// Emits [`StudioCommand::SetGameAudioConfig`] reflecting current Master/Mute & categories.
+    pub fn push_game_audio_command(&mut self) {
+        let master = if self.audio_muted {
+            0.0
+        } else {
+            self.audio_volume.clamp(0.0, 1.0)
+        };
+        self.pending_commands.push(StudioCommand::SetGameAudioConfig {
+            master,
+            music: self.game_audio_music.clamp(0.0, 1.0),
+            blocks: self.game_audio_blocks.clamp(0.0, 1.0),
+            ambient: self.game_audio_ambient.clamp(0.0, 1.0),
+            entities: self.game_audio_entities.clamp(0.0, 1.0),
+        });
     }
 
     /// Computes the world-space placement coordinate used when spawning from the docked
@@ -7878,5 +7928,50 @@ mod tests {
         assert!(state.speech_bubble.is_none());
         assert!(state.title_card.is_none());
         assert_eq!(state.current_scene, state.scene_registry.start_scene);
+    }
+
+    #[test]
+    fn master_and_game_audio_controls_sync_both_studio_and_horizon() {
+        let mut state = StudioState::default();
+        state.pending_commands.clear();
+
+        state.set_audio_config(false, 0.50);
+        let cmds = state.take_commands();
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            StudioCommand::SetAudioConfig { muted: false, volume } if (*volume - 0.50).abs() < 1e-4
+        )));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            StudioCommand::SetGameAudioConfig { master, .. } if (*master - 0.50).abs() < 1e-4
+        )));
+
+        // Muting master must immediately drive Horizon game master volume to 0.0
+        state.set_audio_config(true, 0.50);
+        let cmds = state.take_commands();
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            StudioCommand::SetGameAudioConfig { master, .. } if master.abs() < 1e-4
+        )));
+
+        // Per-category sliders preserve master mute state and clamp to [0, 1]
+        state.set_audio_config(false, 0.80);
+        state.pending_commands.clear();
+        state.set_game_audio_categories(0.25, 0.90, 0.40, 1.50);
+        let cmds = state.take_commands();
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            StudioCommand::SetGameAudioConfig {
+                master,
+                music,
+                blocks,
+                ambient,
+                entities,
+            } if (*master - 0.80).abs() < 1e-4
+                && (*music - 0.25).abs() < 1e-4
+                && (*blocks - 0.90).abs() < 1e-4
+                && (*ambient - 0.40).abs() < 1e-4
+                && (*entities - 1.0).abs() < 1e-4
+        )));
     }
 }

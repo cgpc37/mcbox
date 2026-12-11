@@ -1165,8 +1165,8 @@ fn draw_standalone_pause_overlay(state: &mut StudioState, ui: &mut egui::Ui, rec
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(8, 10, 14, 178));
 
-    let card_w = 340.0f32.min((rect.width() - 40.0).max(240.0));
-    let card_h = 228.0;
+    let card_w = 368.0f32.min((rect.width() - 40.0).max(260.0));
+    let card_h = 372.0;
     let card_rect = Rect::from_center_size(rect.center(), Vec2::new(card_w, card_h));
 
     // Crisp Minecraft pixel-art dark stone modal border
@@ -1191,7 +1191,7 @@ fn draw_standalone_pause_overlay(state: &mut StudioState, ui: &mut egui::Ui, rec
             ui.set_min_size(card_rect.size());
             ui.set_max_size(card_rect.size());
             ui.vertical_centered(|ui| {
-                ui.add_space(18.0);
+                ui.add_space(16.0);
                 ui.label(
                     RichText::new("GAME PAUSED")
                         .monospace()
@@ -1211,7 +1211,104 @@ fn draw_standalone_pause_overlay(state: &mut StudioState, ui: &mut egui::Ui, rec
                         .size(12.0)
                         .color(Color32::from_rgb(196, 202, 214)),
                 );
-                ui.add_space(18.0);
+                ui.add_space(12.0);
+
+                // Standalone Live Audio & Music Controls (controls Horizon Minecraft sound engine directly!)
+                let mut master_muted = state.audio_muted;
+                let mut master_pct = (state.audio_volume * 100.0).round();
+                let mut music_pct = (state.game_audio_music * 100.0).round();
+                let mut blocks_pct = (state.game_audio_blocks * 100.0).round();
+                let mut ambient_pct = (state.game_audio_ambient * 100.0).round();
+                let entities_val = state.game_audio_entities;
+                let mut master_changed = false;
+                let mut game_changed = false;
+
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(26, 26, 32))
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(68, 70, 82)))
+                    .corner_radius(CornerRadius::ZERO)
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(card_w - 68.0);
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("AUDIO & MUSIC")
+                                    .monospace()
+                                    .strong()
+                                    .size(11.0)
+                                    .color(Color32::from_rgb(214, 218, 228)),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let m_lbl = if master_muted { "Unmute" } else { "Mute" };
+                                if ui.small_button(m_lbl).clicked() {
+                                    master_muted = !master_muted;
+                                    master_changed = true;
+                                }
+                            });
+                        });
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut master_pct, 0.0..=100.0)
+                                    .step_by(1.0)
+                                    .suffix("%")
+                                    .text("Master"),
+                            )
+                            .changed()
+                        {
+                            if master_pct > 0.0 && master_muted {
+                                master_muted = false;
+                            }
+                            master_changed = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut music_pct, 0.0..=100.0)
+                                    .step_by(1.0)
+                                    .suffix("%")
+                                    .text("Music"),
+                            )
+                            .changed()
+                        {
+                            game_changed = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut blocks_pct, 0.0..=100.0)
+                                    .step_by(1.0)
+                                    .suffix("%")
+                                    .text("Blocks/SFX"),
+                            )
+                            .changed()
+                        {
+                            game_changed = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut ambient_pct, 0.0..=100.0)
+                                    .step_by(1.0)
+                                    .suffix("%")
+                                    .text("Ambient"),
+                            )
+                            .changed()
+                        {
+                            game_changed = true;
+                        }
+                    });
+
+                if master_changed {
+                    state.set_audio_config(master_muted, master_pct / 100.0);
+                }
+                if game_changed {
+                    state.set_game_audio_categories(
+                        music_pct / 100.0,
+                        blocks_pct / 100.0,
+                        ambient_pct / 100.0,
+                        entities_val,
+                    );
+                }
+
+                ui.add_space(12.0);
 
                 let btn_size = Vec2::new(card_w - 48.0, 34.0);
                 if ui

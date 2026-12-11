@@ -717,24 +717,6 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
         2.0
     };
 
-    // 1. Authentic Minecraft dimmed dark backdrop (click outside GUI closes cleanly!)
-    let mut clicked_outside = false;
-    egui::Area::new(egui::Id::unique("mc_native_mod_gui_backdrop"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(screen.min)
-        .default_size(screen.size())
-        .show(ctx, |ui| {
-            let resp = ui.allocate_rect(screen, Sense::click());
-            ui.painter().rect_filled(
-                screen,
-                CornerRadius::ZERO,
-                Color32::from_rgba_unmultiplied(0, 0, 0, 138),
-            );
-            if resp.clicked() {
-                clicked_outside = true;
-            }
-        });
-
     let (gui_w_px, gui_h_px) = match &overlay {
         ActiveModOverlay::Container { slot_count, .. } => {
             let rows = (*slot_count).div_ceil(9).clamp(1, 3) as f32;
@@ -750,6 +732,30 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
         (screen.center().y - total_size.y * 0.5).round(),
     );
     let gui_rect = Rect::from_min_size(origin, total_size);
+
+    // 1. Authentic Minecraft dimmed dark backdrop on Order::Middle (strictly below the GUI sheet
+    // on Order::Foreground) so clicks inside `gui_rect` can NEVER be swallowed or close the modal!
+    let mut clicked_outside = false;
+    egui::Area::new(egui::Id::unique("mc_native_mod_gui_backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .default_size(screen.size())
+        .show(ctx, |ui| {
+            let resp = ui.allocate_rect(screen, Sense::click());
+            ui.painter().rect_filled(
+                screen,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 138),
+            );
+            if resp.clicked()
+                && !ui
+                    .ctx()
+                    .pointer_interact_pos()
+                    .is_some_and(|p| gui_rect.contains(p))
+            {
+                clicked_outside = true;
+            }
+        });
 
     let anim_t = state.mod_gui_anim_time_s;
     let textures = &state.native_mod_textures;
@@ -1098,7 +1104,7 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                         display_name: "Coal".to_owned(),
                         count: ((fuel_percent / 12.5).ceil() as u8).clamp(1, 8),
                     });
-                    let _ = canvas.draw_item_in_slot(
+                    let fuel_slot_resp = canvas.draw_item_in_slot(
                         ui,
                         "gen_fuel",
                         25.0,
@@ -1106,29 +1112,28 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                         18.0,
                         18.0,
                         fuel_item.as_ref(),
-                        Some("Generator Fuel Reserve"),
+                        Some("Generator Fuel Reserve — Click Coal below to refuel"),
                     );
+                    if fuel_slot_resp.clicked() && *fuel_percent < 99.5 {
+                        pending.push(StudioCommand::ModGeneratorRefuel { cell: *cell });
+                    }
 
-                    if *active && *fuel_percent > 0.0 {
+                    let has_fuel = *fuel_percent > 0.5;
+                    if *active && has_fuel {
                         let frac = (*fuel_percent / 100.0).clamp(0.0, 1.0);
                         let h = (14.0 * frac).ceil().clamp(1.0, 14.0);
                         let src_y = 14.0 - h;
                         canvas.blit(sheet_key, 176.0, src_y, 14.0, h, 27.0, 24.0 + src_y);
                     }
 
-                    let status_col = if *active {
-                        Color32::from_rgb(112, 230, 82)
+                    let (status_txt, status_col) = if !has_fuel {
+                        ("No Fuel", Color32::from_rgb(245, 178, 66))
+                    } else if *active {
+                        ("Powered", Color32::from_rgb(112, 230, 82))
                     } else {
-                        Color32::from_rgb(232, 82, 82)
+                        ("Stopped", Color32::from_rgb(232, 82, 82))
                     };
-                    canvas.draw_mc_small(
-                        64.0,
-                        28.0,
-                        if *active { "Powered" } else { "Stopped" },
-                        1.0,
-                        status_col,
-                        true,
-                    );
+                    canvas.draw_mc_small(64.0, 28.0, status_txt, 1.0, status_col, true);
                     canvas.draw_mc_small(
                         64.0,
                         47.0,
@@ -1138,9 +1143,16 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                         true,
                     );
 
+                    // Authentic 3-state `widgets.png` toggle switch (0=Red OFF, 12=Green ON, 24=Orange No Fuel)
                     let sw_x = 124.0;
                     let sw_y = 26.0;
-                    let sw_v = if *active { 12.0 } else { 0.0 };
+                    let sw_v = if !has_fuel {
+                        24.0
+                    } else if *active {
+                        12.0
+                    } else {
+                        0.0
+                    };
                     let sw_rect = canvas.rect_px(sw_x, sw_y, 22.0, 12.0);
                     if !canvas.blit(
                         "refurbished_furniture:gui/widgets",
@@ -1155,12 +1167,21 @@ pub fn draw_active_mod_overlay(state: &mut StudioState, ctx: &egui::Context) {
                             .painter
                             .rect_filled(sw_rect, CornerRadius::same(2), status_col);
                     }
-                    let sw_resp =
-                        ui.interact(sw_rect, ui.scope_id().with("gen_native_switch"), Sense::click());
+                    let sw_resp = ui
+                        .interact(sw_rect, ui.scope_id().with("gen_native_switch"), Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                     if sw_resp.hovered() {
+                        canvas.painter.rect_stroke(
+                            sw_rect.expand(scale * 0.5),
+                            CornerRadius::ZERO,
+                            Stroke::new(scale * 0.65, Color32::from_rgba_unmultiplied(255, 255, 255, 210)),
+                            StrokeKind::Outside,
+                        );
                         draw_mc_hover_tooltip(
                             ui.ctx(),
-                            if *active {
+                            if !has_fuel {
+                                "Out of Fuel — Click Coal below to refuel"
+                            } else if *active {
                                 "Click to turn Generator OFF"
                             } else {
                                 "Click to turn Generator ON"
