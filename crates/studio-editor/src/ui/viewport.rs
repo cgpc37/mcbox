@@ -281,11 +281,14 @@ fn draw_viewport_slot_body(
         }
     }
 
-    // 5c. DOOMCRAFT: Deep Dark (Classic First-Person DOOM Overlays — Menu, Weapon+Status Bar, End)
+    // 5c. PINE HOLLOW (First-Person Horror Adventure Overlays — Minimalist Minecraft-Font UI)
     if state.horror_active && in_play && owns_story_overlays {
+        let mc_font = Some(&state.mc_default_bitmap_font);
         match state.horror_engine.phase {
             HorrorPhase::TitleMenu => {
-                if let Some(action) = draw_horror_title_overlay(ui, rect, &mut state.horror_engine) {
+                if let Some(action) =
+                    draw_horror_title_overlay(ui, rect, &mut state.horror_engine, mc_font)
+                {
                     match action {
                         HorrorUiAction::StartGame | HorrorUiAction::RestartGame => {
                             state.show_main_menu = false;
@@ -300,7 +303,9 @@ fn draw_viewport_slot_body(
                 return;
             }
             HorrorPhase::Ending => {
-                if let Some(action) = draw_horror_ending_overlay(ui, rect, &state.horror_engine) {
+                if let Some(action) =
+                    draw_horror_ending_overlay(ui, rect, &state.horror_engine, mc_font)
+                {
                     match action {
                         HorrorUiAction::StartGame | HorrorUiAction::RestartGame => {
                             state.pending_commands.push(StudioCommand::RestartHorrorRun);
@@ -314,7 +319,7 @@ fn draw_viewport_slot_body(
             }
             _ => {
                 if rect.width() >= 260.0 && rect.height() >= 160.0 {
-                    draw_horror_hud_overlay(ui, rect, &state.horror_engine);
+                    draw_horror_hud_overlay(ui, rect, &state.horror_engine, mc_font);
                 }
                 return;
             }

@@ -18,11 +18,12 @@
 //!   6. **Act 3 — The Attic** (attic door mysteriously swung open -> glitched out-of-reality `.bbmodel` entity!)
 //!   7. **Jumpscare Cinematic & Ending** (multi-layer 3D glitch lunge + WGSL distortion + epilogue).
 
-use egui::{
-    Align2, Color32, CornerRadius, FontId, Rect, RichText, Stroke, StrokeKind, Ui, pos2, vec2,
-};
+use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 use glam::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
+use studio_ui_kit::mc_font::{
+    NativeBitmapFont, draw_minecraft_text, measure_minecraft_text_w,
+};
 
 /// High-level narrative & gameplay phase of **PINE HOLLOW**.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -370,7 +371,7 @@ impl HorrorEngine {
     }
 
     pub fn attic_door_cell(&self) -> IVec3 {
-        self.origin + IVec3::new(2, 6, 1)
+        self.origin + IVec3::new(3, 6, 1)
     }
 
     pub fn bed_pos(&self) -> Vec3 {
@@ -578,7 +579,49 @@ impl HorrorEngine {
                 self.flashlight_equip_01 = 1.0;
                 self.say("Someone scratched every single face out of this portrait...", 6.0);
                 ev.set_time_of_day = Some(17_200);
-                ev.teleport_player = Some((base + Vec3::new(3.0, 5.0, -5.2), 180.0, 2.0));
+                ev.teleport_player = Some((base + Vec3::new(3.0, 5.0, -6.0), 180.0, 2.0));
+            }
+            "attic_door" | "landing" => {
+                self.phase = HorrorPhase::Act3MidnightAttic;
+                for i in 0..self.boxes.len() {
+                    self.boxes[i].location = MovingBoxLocation::PlacedInside(i);
+                    self.boxes[i].position = self.drop_slot_world_pos(i);
+                }
+                self.dusk_progress_01 = 1.0;
+                self.ready_to_sleep = true;
+                self.attic_door_open = true;
+                self.flashlight_on = true;
+                self.flashlight_equip_01 = 1.0;
+                self.entity_visible = true;
+                self.entity_glitch_level = 0.20;
+                self.heart_bpm = 104.0;
+                self.say("The attic door is wide open... something is up there.", 6.0);
+                ev.block_edits
+                    .extend(Self::door_block_edits(self.attic_door_cell(), "north", true));
+                ev.set_time_of_day = Some(18_000);
+                // Clear spot on 2nd-floor landing looking directly at the sealed Attic Door portal!
+                ev.teleport_player = Some((base + Vec3::new(1.55, 5.08, 2.35), -125.0, 2.0));
+            }
+            "attic_stairs" | "stairs" => {
+                self.phase = HorrorPhase::Act3MidnightAttic;
+                for i in 0..self.boxes.len() {
+                    self.boxes[i].location = MovingBoxLocation::PlacedInside(i);
+                    self.boxes[i].position = self.drop_slot_world_pos(i);
+                }
+                self.dusk_progress_01 = 1.0;
+                self.ready_to_sleep = true;
+                self.attic_door_open = true;
+                self.flashlight_on = true;
+                self.flashlight_equip_01 = 1.0;
+                self.entity_visible = true;
+                self.entity_glitch_level = 0.28;
+                self.heart_bpm = 112.0;
+                self.say("Heavy footsteps just stopped right at the top of the stairs...", 6.0);
+                ev.block_edits
+                    .extend(Self::door_block_edits(self.attic_door_cell(), "north", true));
+                ev.set_time_of_day = Some(18_000);
+                // Standing right on the clear interior stair landing looking up into the vaulted attic!
+                ev.teleport_player = Some((base + Vec3::new(3.5, 5.0, 0.45), 180.0, -24.0));
             }
             "attic_off" => {
                 self.phase = HorrorPhase::Act3MidnightAttic;
@@ -659,7 +702,7 @@ impl HorrorEngine {
         self.phase = HorrorPhase::Act1MoveBoxes;
         self.phase_time_s = 0.0;
         self.say(
-            "Let's grab the moving boxes by the trunk and bring them inside. [F / RMB]",
+            "Let's grab the moving boxes by the trunk and bring them inside. [E]",
             5.0,
         );
         HorrorStepEvents {
@@ -755,7 +798,7 @@ impl HorrorEngine {
                 let placed = self.boxes_placed_count();
                 return Some((
                     HorrorInteractable::PlaceCarriedBox,
-                    format!("[F / RMB] Place Box Here ({}/3)", placed + 1),
+                    format!("[E] Place Box ({}/3)", placed + 1),
                 ));
             }
         }
@@ -770,7 +813,8 @@ impl HorrorEngine {
             }
             let dir = delta / dist.max(1e-4);
             let align = dir.dot(look);
-            if align < 0.35 && dist > 1.8 {
+            // Never prompt for doors/objects behind the player's back (e.g. attic door while climbing stairs).
+            if align < 0.20 || (align < 0.40 && dist > 1.6) {
                 return;
             }
             let score = dist - align * 1.4;
@@ -790,9 +834,9 @@ impl HorrorEngine {
             3.2,
             HorrorInteractable::FrontDoor,
             if self.front_door_open {
-                "[F / RMB] Close Front Door".to_owned()
+                "[E] Close Door".to_owned()
             } else {
-                "[F / RMB] Open Front Door".to_owned()
+                "[E] Open Door".to_owned()
             },
         );
 
@@ -808,12 +852,12 @@ impl HorrorEngine {
             HorrorInteractable::AtticDoor,
             if self.phase == HorrorPhase::Act3MidnightAttic {
                 if self.attic_door_open {
-                    "[F / RMB] Close Attic Door".to_owned()
+                    "[E] Close Attic".to_owned()
                 } else {
-                    "[F / RMB] Open Attic Door".to_owned()
+                    "[E] Open Attic".to_owned()
                 }
             } else {
-                "[F / RMB] Try Attic Door".to_owned()
+                "[E] Attic Door".to_owned()
             },
         );
 
@@ -825,7 +869,7 @@ impl HorrorEngine {
                         b.position + Vec3::new(0.0, 0.35, 0.0),
                         3.2,
                         HorrorInteractable::PickUpBox(b.id),
-                        "[F / RMB] Pick Up Moving Box".to_owned(),
+                        "[E] Pick Up Box".to_owned(),
                     );
                 }
             }
@@ -833,11 +877,11 @@ impl HorrorEngine {
 
         // 5. Upstairs Bedroom Bed
         let bed_prompt = if self.phase == HorrorPhase::Act2ExploreDusk && self.ready_to_sleep {
-            "[F / RMB] Go to Sleep".to_owned()
+            "[E] Sleep".to_owned()
         } else if self.phase == HorrorPhase::Act3MidnightAttic {
-            "[F / RMB] Too scared to sleep — check the attic!".to_owned()
+            "[E] Check Attic".to_owned()
         } else {
-            "[F / RMB] Rest in Bed".to_owned()
+            "[E] Rest".to_owned()
         };
         consider(
             self.bed_pos(),
@@ -848,11 +892,7 @@ impl HorrorEngine {
 
         // 6. Clues (notes / portrait / fence marks)
         for clue in &self.clues {
-            let label = if clue.inspected {
-                format!("[F / RMB] Re-read {}", clue.title)
-            } else {
-                format!("[F / RMB] Inspect {}", clue.title)
-            };
+            let label = format!("[E] {}", clue.title);
             consider(clue.position, 3.3, HorrorInteractable::InspectClue(clue.id), label);
         }
 
@@ -1012,7 +1052,7 @@ impl HorrorEngine {
                         self.dusk_progress_01 = 0.72;
                         self.ready_to_sleep = true;
                         self.say(
-                            "Night just fell fast... I can barely keep my eyes open. Press [F / RMB] again to sleep.",
+                            "Night just fell fast... I can barely keep my eyes open. Press [E] to sleep.",
                             4.5,
                         );
                     } else {
@@ -1196,7 +1236,7 @@ impl HorrorEngine {
                     self.phase = HorrorPhase::Act1MoveBoxes;
                     self.phase_time_s = 0.0;
                     self.say(
-                        "Pick up the 3 moving boxes behind the car [F / RMB] and place them inside.",
+                        "Pick up the 3 moving boxes behind the car [E] and place them inside.",
                         5.2,
                     );
                     ev.teleport_player =
@@ -2033,8 +2073,8 @@ pub fn build_pine_hollow_world_blocks(origin: IVec3) -> Vec<(IVec3, String)> {
             if (5..=6).contains(&dx) && (-4..=0).contains(&dz) {
                 continue;
             }
-            let mat = if dx == 1 && (-5..=1).contains(&dz) {
-                // Sleek inlaid oak gallery hallway runner!
+            let mat = if (dx == 1 && (-5..=1).contains(&dz)) || (dx == 3 && dz == 0) {
+                // Sleek inlaid oak gallery hallway runner + attic stair interior threshold!
                 "minecraft:stripped_oak_wood"
             } else if dx == -6 || dx == 6 || dz == -8 || dz == 2 {
                 "minecraft:stripped_spruce_wood"
@@ -2045,10 +2085,12 @@ pub fn build_pine_hollow_world_blocks(origin: IVec3) -> Vec<(IVec3, String)> {
         }
     }
 
-    // Attic Floor Slab (dy = 10) — leave clear attic stairwell cutout over x = 2..=3, z = -4..=0!
+    // Attic Floor Slab (dy = 10) — leave full clear stairwell cutout over x = 3, z = -5..=0!
+    // Opening starts at `z = 0` (the flat landing right inside the attic door) so the player's
+    // head clears the door lintel completely BEFORE stepping onto the first riser at `z = -1`!
     for dx in -6..=6 {
         for dz in -8..=2 {
-            if (2..=3).contains(&dx) && (-4..=0).contains(&dz) {
+            if dx == 3 && (-5..=0).contains(&dz) {
                 continue;
             }
             let mat = if (-1..=1).contains(&dx) && (-7..=1).contains(&dz) {
@@ -2347,7 +2389,7 @@ pub fn build_pine_hollow_world_blocks(origin: IVec3) -> Vec<(IVec3, String)> {
         put(dx, 6, -6, "minecraft:brown_carpet");
     }
 
-    // 2nd-Floor South Gallery Lounge (`x = -6..=1, z = 0..=2`) overlooking front yard & Attic Door!
+    // 2nd-Floor South Gallery Lounge (`x = -6..=1, z = 0..=2`) & Attic Door Portal (`x = 2..=6, z = 1..=2`)
     put(-6, 6, 2, "minecraft:dark_oak_planks");
     put(-6, 7, 2, "minecraft:lantern"); // Warm 2nd-floor front-left window glow!
     put(-5, 6, 2, "minecraft:bookshelf");
@@ -2358,58 +2400,89 @@ pub fn build_pine_hollow_world_blocks(origin: IVec3) -> Vec<(IVec3, String)> {
     for dx in -4..=-2 {
         put(dx, 6, 1, "minecraft:gray_carpet");
     }
+    // Refined attic doorway landing carpet, potted greenery & front-right window seating nook
+    // (Leaves `x = 2..=4, z = 2` wide open so both dark-oak portal pillars frame the doorway cleanly!)
+    put(2, 6, 2, "minecraft:brown_carpet");
+    put(3, 6, 2, "minecraft:gray_carpet");
+    put(4, 6, 2, "minecraft:brown_carpet");
     put(5, 6, 2, "minecraft:dark_oak_planks");
-    put(5, 7, 2, "minecraft:lantern"); // Warm 2nd-floor front-right window glow!
+    put(5, 7, 2, "minecraft:potted_fern");
+    put(6, 6, 2, "minecraft:dark_oak_planks");
+    put(6, 7, 2, "minecraft:lantern"); // Warm 2nd-floor front-right window glow!
 
-    // Attic Stairwell Enclosure (`x = 2..=3, z = -4..=1`) with framed Attic Door at `(2, 6..=7, 1)`!
-    for dz in -4..=0 {
-        for dy in 6..=9 {
-            // Solid wall separating attic stairwell from 1st->2nd stairwell
-            let mat = if dz == -4 || dz == 0 {
-                "minecraft:dark_oak_log"
+    // Fully Sealed Contemporary Timber Attic Stairwell Enclosure (`x = 2..=4, z = -5..=1`)
+    // - Solid West wall (`x = 2`) and East wall (`x = 4`) flush with the Attic Door jambs at `z = 1`
+    //   (ZERO gap beside the door, and leaves the full 1.0-block gallery corridor at `x = 1` open!)
+    // - Flat 1-block interior entry landing at `(3, 6..=9, 0)` beneath the open attic floor cutout
+    //   so players pass smoothly through the doorway and climb all 5 risers (`z = -1..-5`) with
+    //   generous overhead clearance and zero head-clipping!
+    for dz in -5..=0 {
+        let is_post = dz == -5 || dz == -2;
+        for &wx in &[2, 4] {
+            for dy in 6..=9 {
+                let mat = if is_post {
+                    "minecraft:dark_oak_log"
+                } else if dy == 6 {
+                    "minecraft:stripped_spruce_wood"
+                } else if dy == 9 {
+                    "minecraft:dark_oak_log[axis=z]"
+                } else {
+                    "minecraft:spruce_planks"
+                };
+                put(wx, dy, dz, mat);
+            }
+        }
+    }
+    // Framed Attic Door portal at `z = 1` (exact `attic_door_cell` at `(3, 6, 1)`)
+    // Both left (`x = 2`) and right (`x = 4`) timber jamb columns run floor-to-ceiling (`dy = 6..=9`).
+    for dy in 6..=9 {
+        put(2, dy, 1, "minecraft:dark_oak_log");
+        put(4, dy, 1, "minecraft:dark_oak_log");
+    }
+    put(3, 8, 1, "minecraft:dark_oak_log[axis=x]");
+    put(3, 9, 1, "minecraft:stripped_spruce_wood");
+    put(3, 6, 1, "minecraft:dark_oak_door[facing=north,half=lower,hinge=left,open=false,powered=false]");
+    put(3, 7, 1, "minecraft:dark_oak_door[facing=north,half=upper,hinge=left,open=false,powered=false]");
+    put(3, 9, 2, "minecraft:lantern[hanging=true]"); // Warm overhead lantern framing the Attic Door!
+
+    // 2nd-Floor -> Attic Walkable Staircase (`x = 3`, flat landing `z = 0`, climbing North `z = -1..-5`, `dy = 6..=10`!)
+    for step in 0..5 {
+        let dz = -1 - step;
+        let dy = 6 + step;
+        put(3, dy, dz, "minecraft:spruce_stairs[facing=north]");
+        // Solid enclosure beneath attic stair treads so the locked Attic Door truly seals the attic!
+        for fill_y in 6..dy {
+            let mat = if dz == -5 && fill_y == 6 {
+                "minecraft:stripped_spruce_wood"
+            } else if dz == -5 && fill_y == 7 {
+                // Built-in carved gallery bookshelf recessed cleanly under the attic stairs!
+                "minecraft:chiseled_bookshelf"
             } else {
                 "minecraft:spruce_planks"
             };
-            put(4, dy, dz, mat);
+            put(3, fill_y, dz, mat);
         }
     }
-    // Framed Attic Door portal at `z = 1` (exact `attic_door_cell` at `(2, 6, 1)`)
-    put(3, 6, 1, "minecraft:dark_oak_log");
-    put(3, 7, 1, "minecraft:dark_oak_log");
-    put(3, 8, 1, "minecraft:dark_oak_log");
-    put(3, 9, 1, "minecraft:dark_oak_log");
-    put(2, 8, 1, "minecraft:dark_oak_log[axis=x]");
-    put(2, 9, 1, "minecraft:spruce_planks");
-    put(2, 6, 1, "minecraft:dark_oak_door[facing=north,half=lower,hinge=left,open=false,powered=false]");
-    put(2, 7, 1, "minecraft:dark_oak_door[facing=north,half=upper,hinge=left,open=false,powered=false]");
-    put(2, 9, 2, "minecraft:lantern[hanging=true]"); // Eerie hallway landing lantern framing Attic Door
-
-    // 2nd-Floor -> Attic Walkable Staircase (`x = 2..=3`, climbing North `z = 0..-4`, `dy = 6..=10`!)
-    for step in 0..5 {
-        let dz = -step;
-        let dy = 6 + step;
-        for dx in 2..=3 {
-            put(dx, dy, dz, "minecraft:spruce_stairs[facing=north]");
-            // Solid enclosure beneath attic stair treads so the locked Attic Door truly seals the attic!
-            for fill_y in 6..dy {
-                put(dx, fill_y, dz, "minecraft:spruce_planks");
-            }
-        }
-        // Slim vertical timber paneling along East edge of Gallery Corridor (`dx = 1`) sealing the
-        // side of the attic stairs while keeping `0.81` blocks of clear corridor width!
-        for panel_y in dy..=9 {
-            put(1, panel_y, dz, "minecraft:spruce_trapdoor[facing=west,half=bottom,open=true]");
-        }
-    }
+    // Atmospheric pendant lantern suspended high above the attic stairwell (`1.2m`+ above head,
+    // clearing all 3 headroom blocks above stair `(3, 8, -3)` while bathing the climb in moody light!)
+    put(3, 14, -3, "minecraft:iron_chain[axis=y]");
+    put(3, 13, -3, "minecraft:iron_chain[axis=y]");
+    put(3, 12, -3, "minecraft:lantern[hanging=true]");
 
     // 4h. The Vaulted A-Frame Timber Attic (`dy = 11..=16`)
-    // Safety railings cleanly framing the attic stairwell opening
+    // Cleanly connected dark-oak safety railings framing the `x = 3, z = -5..=0` attic stairwell cutout
     for dz in -4..=0 {
-        put(1, 11, dz, "minecraft:dark_oak_fence[north=true,south=true]");
+        put(2, 11, dz, "minecraft:dark_oak_fence[north=true,south=true]");
         put(4, 11, dz, "minecraft:dark_oak_fence[north=true,south=true]");
     }
-    put(2, 11, 1, "minecraft:dark_oak_fence[east=true,west=true]");
+    put(2, 11, -5, "minecraft:dark_oak_fence[south=true]");
+    put(4, 11, -5, "minecraft:dark_oak_fence[south=true]");
+    put(2, 11, 1, "minecraft:dark_oak_fence[north=true,east=true]");
     put(3, 11, 1, "minecraft:dark_oak_fence[east=true,west=true]");
+    put(4, 11, 1, "minecraft:dark_oak_fence[north=true,west=true]");
+    // Clear top-of-stairs landing rug guiding cleanly from `(3, 11, -6)` into the central attic corridor
+    put(3, 11, -6, "minecraft:gray_carpet");
+    put(2, 11, -6, "minecraft:brown_carpet");
     // Vaulted A-frame dark-oak timber rafters, ridge beam & knee-wall posts
     for dz in -8..=2 {
         put(0, 16, dz, "minecraft:dark_oak_log[axis=z]");
@@ -2421,18 +2494,17 @@ pub fn build_pine_hollow_world_blocks(origin: IVec3) -> Vec<(IVec3, String)> {
         put(-5, 11, dz, "minecraft:stripped_dark_oak_log");
         put(5, 11, dz, "minecraft:stripped_dark_oak_log");
     }
-    // Dusty storage barrels, antique attic trunks & cobwebs (leaving center corridor `x = -1..=1`
-    // and `.bbmodel` `attic_trunk_mirror` spot around `(-2.35, 10.0, -0.35)` completely clear!)
+    // Dusty storage barrels, antique attic trunks & cobwebs (leaving stair landing `(3, 11, -6..-7)`,
+    // center corridor `x = -1..=1`, and `.bbmodel` `attic_trunk_mirror` completely clear!)
     put(-4, 11, -7, "minecraft:barrel[facing=up]");
     put(-3, 11, -7, "minecraft:barrel[facing=up]");
+    put(-4, 11, -6, "minecraft:barrel[facing=up]");
     put(-4, 12, -7, "minecraft:cobweb");
     put(-4, 11, -4, "minecraft:chest[facing=east]"); // Antique storage trunk beside cracked mirror
     put(-4, 11, 1, "minecraft:barrel[facing=up]");
     put(-3, 11, 2, "minecraft:chest[facing=north]");
-    put(3, 11, -7, "minecraft:barrel[facing=up]");
     put(4, 11, -7, "minecraft:barrel[facing=up]");
     put(4, 11, -6, "minecraft:chest[facing=west]");
-    put(4, 11, 1, "minecraft:barrel[facing=up]");
     put(4, 11, 2, "minecraft:barrel[facing=up]");
     put(4, 12, 2, "minecraft:barrel[facing=up]");
     put(-3, 13, 2, "minecraft:cobweb");
@@ -2532,478 +2604,545 @@ fn hash2(x: i32, z: i32) -> u32 {
 }
 
 // =================================================================================================
-// PSYCHOLOGICAL HORROR OVERLAYS (Title Screen, Health-Only Horror HUD, Subtitles, Ending Screen)
+// PSYCHOLOGICAL HORROR OVERLAYS (Minimalist Text-Only Minecraft-Font Title, HUD & Ending)
 // =================================================================================================
 
-/// Renders the eerie **PINE HOLLOW** Title Screen over the live distant 3D forest house view.
+/// Interactive box-free Minecraft-font menu item (pure shadowed pixel text + subtle `>` hover cue).
+#[allow(clippy::too_many_arguments)]
+fn draw_mc_menu_item(
+    ui: &mut Ui,
+    id_salt: &str,
+    anchor: egui::Pos2,
+    align: Align2,
+    pixel_scale: f32,
+    label: &str,
+    base_color: Color32,
+    hover_color: Color32,
+    mc_font: Option<&NativeBitmapFont>,
+) -> bool {
+    let painter = ui.painter();
+    let text_w = measure_minecraft_text_w(painter, pixel_scale, label, mc_font);
+    let text_h = 8.0 * pixel_scale;
+    let pad_x = 10.0;
+    let pad_y = 6.0;
+    let hit_w = text_w + pad_x * 2.0 + 18.0;
+    let hit_h = text_h + pad_y * 2.0;
+    let x = match align.x() {
+        egui::Align::LEFT => anchor.x - pad_x,
+        egui::Align::Center => anchor.x - hit_w * 0.5,
+        egui::Align::RIGHT => anchor.x - hit_w + pad_x,
+    };
+    let y = match align.y() {
+        egui::Align::TOP => anchor.y - pad_y,
+        egui::Align::Center => anchor.y - hit_h * 0.5,
+        egui::Align::BOTTOM => anchor.y - hit_h + pad_y,
+    };
+    let hit_rect = Rect::from_min_size(pos2(x, y), vec2(hit_w, hit_h));
+    let resp = ui.interact(hit_rect, ui.scope_id().with(id_salt), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let col = if resp.hovered() {
+        hover_color
+    } else {
+        base_color
+    };
+    if resp.hovered() {
+        let caret_text = format!("> {label}");
+        draw_minecraft_text(painter, anchor, align, pixel_scale, &caret_text, col, mc_font);
+    } else {
+        draw_minecraft_text(painter, anchor, align, pixel_scale, label, col, mc_font);
+    }
+    resp.clicked()
+}
+
+/// Word-wraps `text` cleanly to fit `max_w` using exact Minecraft bitmap font metrics.
+fn wrap_minecraft_lines(
+    painter: &egui::Painter,
+    pixel_scale: f32,
+    text: &str,
+    max_w: f32,
+    mc_font: Option<&NativeBitmapFont>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        if current.is_empty() {
+            current.push_str(word);
+            continue;
+        }
+        let candidate = format!("{current} {word}");
+        if measure_minecraft_text_w(painter, pixel_scale, &candidate, mc_font) <= max_w {
+            current = candidate;
+        } else {
+            lines.push(current);
+            current = word.to_owned();
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+/// Renders an enlarged, box-free Minecraft-font interaction prompt (`[E] Action`) with the
+/// keycap highlighted in warm cream gold and the action label in crisp white.
+fn draw_mc_interaction_prompt(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    pixel_scale: f32,
+    prompt: &str,
+    mc_font: Option<&NativeBitmapFont>,
+) {
+    if let Some(close_bracket) = prompt.find(']')
+        && prompt.starts_with('[')
+    {
+        let key_part = &prompt[..=close_bracket];
+        let rest_part = &prompt[close_bracket + 1..];
+        let key_w = measure_minecraft_text_w(painter, pixel_scale, key_part, mc_font);
+        let rest_w = measure_minecraft_text_w(painter, pixel_scale, rest_part, mc_font);
+        let total_w = key_w + rest_w;
+        let x0 = (center.x - total_w * 0.5).round();
+        let y0 = (center.y - 4.0 * pixel_scale).round();
+        draw_minecraft_text(
+            painter,
+            pos2(x0, y0),
+            Align2::LEFT_TOP,
+            pixel_scale,
+            key_part,
+            Color32::from_rgb(255, 224, 148),
+            mc_font,
+        );
+        draw_minecraft_text(
+            painter,
+            pos2((x0 + key_w).round(), y0),
+            Align2::LEFT_TOP,
+            pixel_scale,
+            rest_part,
+            Color32::from_rgb(248, 246, 240),
+            mc_font,
+        );
+    } else {
+        draw_minecraft_text(
+            painter,
+            center,
+            Align2::CENTER_CENTER,
+            pixel_scale,
+            prompt,
+            Color32::from_rgb(248, 246, 240),
+            mc_font,
+        );
+    }
+}
+
+/// Renders the eerie, minimalist **PINE HOLLOW** Title Screen (pure Minecraft pixel typography
+/// over the live distant 3D forest house view, zero dark translucent boxes).
 pub fn draw_horror_title_overlay(
     ui: &mut Ui,
     rect: Rect,
     engine: &mut HorrorEngine,
+    mc_font: Option<&NativeBitmapFont>,
 ) -> Option<HorrorUiAction> {
     let mut action = None;
     let painter = ui.painter();
 
-    // Soft moody dark gradient wash on left side so distant house & flickering attic window stay prominent on right!
-    painter.rect_filled(
-        rect,
-        CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(6, 8, 12, 72),
-    );
-    let left_panel = Rect::from_min_max(
-        rect.min,
-        pos2(rect.min.x + (rect.width() * 0.44).clamp(280.0, 440.0), rect.max.y),
-    );
-    painter.rect_filled(
-        left_panel,
-        CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(7, 9, 13, 186),
-    );
-
-    // Subtle horror vignette frame border
-    painter.rect_stroke(
-        rect.shrink(12.0),
-        CornerRadius::ZERO,
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(180, 190, 210, 32)),
-        StrokeKind::Inside,
-    );
-
-    // Top-right creepy VHS timestamp / recording indicator
+    // Top-right creepy VHS timestamp / recording indicator (box-free Minecraft font)
     let rec_blink = (engine.elapsed_s * 1.8).sin() > 0.0;
-    let ts_pos = pos2(rect.right() - 28.0, rect.top() + 26.0);
+    let ts_pos = pos2(rect.right() - 26.0, rect.top() + 24.0);
+    let ts_text = "REC  OCT 19  19:42";
+    let ts_w = measure_minecraft_text_w(painter, 1.5, ts_text, mc_font);
     if rec_blink {
         painter.circle_filled(
-            pos2(ts_pos.x - 122.0, ts_pos.y + 6.0),
+            pos2(ts_pos.x - ts_w - 14.0, ts_pos.y + 6.0),
             4.5,
             Color32::from_rgb(218, 44, 48),
         );
     }
-    painter.text(
+    draw_minecraft_text(
+        painter,
         ts_pos,
         Align2::RIGHT_TOP,
-        "REC  OCT 19  19:42",
-        FontId::monospace(12.0),
-        Color32::from_rgba_unmultiplied(214, 220, 226, 175),
+        1.5,
+        ts_text,
+        Color32::from_rgba_unmultiplied(226, 230, 236, 210),
+        mc_font,
     );
 
-    // Left-anchored psychological horror title + menu buttons
-    let x0 = rect.left() + 44.0;
-    let title_y = rect.top() + (rect.height() * 0.22).clamp(64.0, 165.0);
+    // Left-anchored minimalist psychological horror title + box-free Minecraft-font menu items
+    let x0 = rect.left() + 46.0;
+    let title_y = rect.top() + (rect.height() * 0.22).clamp(62.0, 165.0);
 
-    // Subtle occasional RGB chromatic glitch split on title letters!
+    // Subtle occasional RGB chromatic glitch split on title letters
     let glitch_pulse = if (engine.elapsed_s * 1.15).sin() > 0.90 {
         ((engine.elapsed_s * 57.0).sin() * 3.5).round()
     } else {
         0.0
     };
     if glitch_pulse.abs() > 0.5 {
-        painter.text(
+        draw_minecraft_text(
+            painter,
             pos2(x0 - glitch_pulse, title_y),
             Align2::LEFT_TOP,
+            4.75,
             "PINE HOLLOW",
-            FontId::monospace(38.0),
-            Color32::from_rgba_unmultiplied(220, 42, 62, 160),
+            Color32::from_rgba_unmultiplied(220, 42, 62, 175),
+            mc_font,
         );
-        painter.text(
+        draw_minecraft_text(
+            painter,
             pos2(x0 + glitch_pulse, title_y),
             Align2::LEFT_TOP,
+            4.75,
             "PINE HOLLOW",
-            FontId::monospace(38.0),
-            Color32::from_rgba_unmultiplied(64, 228, 245, 160),
+            Color32::from_rgba_unmultiplied(64, 228, 245, 175),
+            mc_font,
         );
     }
-    painter.text(
+    draw_minecraft_text(
+        painter,
         pos2(x0, title_y),
         Align2::LEFT_TOP,
+        4.75,
         "PINE HOLLOW",
-        FontId::monospace(38.0),
-        Color32::from_rgb(236, 234, 228),
+        Color32::from_rgb(242, 240, 234),
+        mc_font,
     );
-    painter.text(
-        pos2(x0 + 2.0, title_y + 46.0),
+    draw_minecraft_text(
+        painter,
+        pos2(x0 + 2.0, title_y + 48.0),
         Align2::LEFT_TOP,
-        "A FIRST-PERSON PSYCHOLOGICAL HORROR ADVENTURE",
-        FontId::monospace(11.0),
-        Color32::from_rgb(156, 164, 176),
+        1.5,
+        "A PSYCHOLOGICAL HORROR ADVENTURE",
+        Color32::from_rgb(186, 192, 202),
+        mc_font,
     );
     painter.line_segment(
-        [pos2(x0, title_y + 68.0), pos2(x0 + 220.0, title_y + 68.0)],
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(190, 56, 56, 155)),
+        [pos2(x0, title_y + 72.0), pos2(x0 + 210.0, title_y + 72.0)],
+        Stroke::new(1.5, Color32::from_rgba_unmultiplied(204, 62, 66, 180)),
     );
-    painter.text(
-        pos2(x0 + 2.0, title_y + 80.0),
+    draw_minecraft_text(
+        painter,
+        pos2(x0 + 2.0, title_y + 84.0),
         Align2::LEFT_TOP,
+        1.6,
         "\"Don't open the attic after midnight.\"",
-        FontId::proportional(13.5),
-        Color32::from_rgba_unmultiplied(198, 202, 210, 178),
+        Color32::from_rgba_unmultiplied(224, 226, 232, 220),
+        mc_font,
     );
 
-    let menu_y = title_y + 132.0;
-    let btn_w = 228.0;
-    let btn_h = 36.0;
+    let menu_y = title_y + 142.0;
+    if draw_mc_menu_item(
+        ui,
+        "pine_hollow_btn_begin",
+        pos2(x0, menu_y),
+        Align2::LEFT_TOP,
+        2.5,
+        "BEGIN NIGHT",
+        Color32::from_rgb(245, 236, 228),
+        Color32::from_rgb(255, 112, 116),
+        mc_font,
+    ) {
+        action = Some(HorrorUiAction::StartGame);
+    }
 
-    egui::Area::new(ui.scope_id().with("pine_hollow_title_buttons"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(pos2(x0, menu_y))
-        .show(ui.ctx(), |ui| {
-            ui.spacing_mut().item_spacing.y = 10.0;
-            if ui
-                .add_sized(
-                    vec2(btn_w, btn_h),
-                    egui::Button::new(
-                        RichText::new("BEGIN NIGHT")
-                            .monospace()
-                            .strong()
-                            .size(14.0)
-                            .color(Color32::from_rgb(245, 242, 236)),
-                    )
-                    .fill(Color32::from_rgba_unmultiplied(136, 28, 34, 224))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(208, 72, 76)))
-                    .corner_radius(CornerRadius::same(2)),
-                )
-                .clicked()
-            {
-                action = Some(HorrorUiAction::StartGame);
-            }
+    if draw_mc_menu_item(
+        ui,
+        "pine_hollow_btn_controls",
+        pos2(x0, menu_y + 40.0),
+        Align2::LEFT_TOP,
+        2.0,
+        if engine.controls_hint_open {
+            "HIDE CONTROLS"
+        } else {
+            "CONTROLS"
+        },
+        Color32::from_rgb(212, 218, 228),
+        Color32::WHITE,
+        mc_font,
+    ) {
+        engine.controls_hint_open = !engine.controls_hint_open;
+    }
 
-            if ui
-                .add_sized(
-                    vec2(btn_w, 32.0),
-                    egui::Button::new(
-                        RichText::new(if engine.controls_hint_open {
-                            "HIDE CONTROLS"
-                        } else {
-                            "CONTROLS"
-                        })
-                        .monospace()
-                        .size(12.5)
-                        .color(Color32::from_rgb(212, 218, 228)),
-                    )
-                    .fill(Color32::from_rgba_unmultiplied(24, 28, 36, 210))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(76, 84, 98)))
-                    .corner_radius(CornerRadius::same(2)),
-                )
-                .clicked()
-            {
-                engine.controls_hint_open = !engine.controls_hint_open;
-            }
+    if draw_mc_menu_item(
+        ui,
+        "pine_hollow_btn_studio",
+        pos2(x0, menu_y + 76.0),
+        Align2::LEFT_TOP,
+        1.75,
+        "RETURN TO STUDIO",
+        Color32::from_rgb(174, 180, 192),
+        Color32::from_rgb(236, 238, 244),
+        mc_font,
+    ) {
+        action = Some(HorrorUiAction::ReturnToStudio);
+    }
 
-            if ui
-                .add_sized(
-                    vec2(btn_w, 32.0),
-                    egui::Button::new(
-                        RichText::new("RETURN TO STUDIO")
-                            .monospace()
-                            .size(12.0)
-                            .color(Color32::from_rgb(164, 170, 182)),
-                    )
-                    .fill(Color32::from_rgba_unmultiplied(18, 20, 26, 185))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(56, 62, 74)))
-                    .corner_radius(CornerRadius::same(2)),
-                )
-                .clicked()
-            {
-                action = Some(HorrorUiAction::ReturnToStudio);
-            }
-
-            if engine.controls_hint_open {
-                ui.add_space(6.0);
-                egui::Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(12, 14, 19, 220))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(64, 70, 82)))
-                    .inner_margin(egui::Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.set_width(btn_w - 20.0);
-                        for line in [
-                            "WASD + Mouse : Move & Look",
-                            "F / Right-Click : Interact / Carry Box",
-                            "T : Toggle Flashlight",
-                            "Esc : Release Mouse / Pause",
-                        ] {
-                            ui.label(
-                                RichText::new(line)
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(Color32::from_rgb(196, 202, 214)),
-                            );
-                        }
-                    });
-            }
-        });
+    if engine.controls_hint_open {
+        let mut cy = menu_y + 122.0;
+        for line in [
+            "WASD   Move",
+            "E      Interact",
+            "T      Flashlight",
+            "ESC    Pause",
+        ] {
+            draw_minecraft_text(
+                ui.painter(),
+                pos2(x0 + 4.0, cy),
+                Align2::LEFT_TOP,
+                1.5,
+                line,
+                Color32::from_rgb(214, 218, 226),
+                mc_font,
+            );
+            cy += 20.0;
+        }
+    }
 
     action
 }
 
-/// Renders the minimal atmospheric **Health-Only Horror HUD** (NO hunger bar, NO hotbar!),
-/// objective tracker, minimal reticle, interaction prompt, and narrative subtitles.
-pub fn draw_horror_hud_overlay(ui: &mut Ui, rect: Rect, engine: &HorrorEngine) {
+/// Renders the minimalist box-free **Health-Only Horror HUD** in authentic Minecraft pixel font
+/// (NO translucent dark boxes, NO hunger bar, single-key enlarged `[E]` interaction prompts).
+pub fn draw_horror_hud_overlay(
+    ui: &mut Ui,
+    rect: Rect,
+    engine: &HorrorEngine,
+    mc_font: Option<&NativeBitmapFont>,
+) {
     let painter = ui.painter();
 
-    // 1. Cinematic skip cue during Arrival
+    // 1. Minimal single-key cinematic skip cue during Arrival
     if engine.phase == HorrorPhase::ArrivalCinematic {
-        painter.text(
-            pos2(rect.right() - 22.0, rect.bottom() - 22.0),
+        draw_minecraft_text(
+            painter,
+            pos2(rect.right() - 24.0, rect.bottom() - 24.0),
             Align2::RIGHT_BOTTOM,
-            "[Space / Enter] Skip",
-            FontId::monospace(11.5),
-            Color32::from_rgba_unmultiplied(210, 214, 222, 175),
+            1.75,
+            "[Space] Skip",
+            Color32::from_rgba_unmultiplied(232, 234, 240, 215),
+            mc_font,
         );
     }
 
-    // 2. Playable 1st-Person minimal Horror HUD
+    // 2. Playable 1st-Person minimalist text-only Horror HUD
     if engine.phase.is_playable_first_person() {
-        // Top-left minimal Objective pill
+        // Top-left box-free Objective text
         let obj = engine.current_objective();
         if !obj.is_empty() {
-            let box_rect = Rect::from_min_size(
-                pos2(rect.left() + 18.0, rect.top() + 18.0),
-                vec2((obj.len() as f32 * 7.2 + 32.0).clamp(180.0, 460.0), 42.0),
-            );
-            painter.rect_filled(
-                box_rect,
-                CornerRadius::same(2),
-                Color32::from_rgba_unmultiplied(10, 12, 16, 172),
-            );
-            painter.line_segment(
-                [box_rect.left_top(), box_rect.left_bottom()],
-                Stroke::new(2.5, Color32::from_rgb(186, 52, 56)),
-            );
-            painter.text(
-                pos2(box_rect.left() + 11.0, box_rect.top() + 7.0),
+            let ox = rect.left() + 24.0;
+            let oy = rect.top() + 22.0;
+            draw_minecraft_text(
+                painter,
+                pos2(ox, oy),
                 Align2::LEFT_TOP,
+                1.35,
                 "OBJECTIVE",
-                FontId::monospace(9.5),
-                Color32::from_rgb(188, 92, 96),
+                Color32::from_rgb(218, 96, 100),
+                mc_font,
             );
-            painter.text(
-                pos2(box_rect.left() + 11.0, box_rect.top() + 21.0),
+            draw_minecraft_text(
+                painter,
+                pos2(ox, oy + 17.0),
                 Align2::LEFT_TOP,
-                obj,
-                FontId::proportional(13.0),
-                Color32::from_rgb(232, 234, 238),
+                1.85,
+                &obj,
+                Color32::from_rgb(242, 240, 236),
+                mc_font,
             );
         }
 
-        // Bottom-left HEALTH-ONLY bar + subtle ECG pulse (strictly ZERO hunger bar!)
-        let hp_rect = Rect::from_min_size(
-            pos2(rect.left() + 18.0, rect.bottom() - 56.0),
-            vec2(188.0, 38.0),
-        );
-        painter.rect_filled(
-            hp_rect,
-            CornerRadius::same(2),
-            Color32::from_rgba_unmultiplied(10, 12, 16, 176),
-        );
-        painter.rect_stroke(
-            hp_rect,
-            CornerRadius::same(2),
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(140, 148, 164, 58)),
-            StrokeKind::Inside,
-        );
+        // Bottom-left box-free HEALTH-ONLY readout + slim bar (strictly ZERO hunger bar!)
+        let hx = rect.left() + 24.0;
+        let hy = rect.bottom() - 48.0;
         let pulse = ((engine.elapsed_s * (engine.heart_bpm / 60.0) * std::f32::consts::TAU).sin()
             * 0.5
             + 0.5)
             .powf(3.0);
         let heart_col = Color32::from_rgb(
-            (188.0 + pulse * 62.0) as u8,
-            (46.0 + pulse * 26.0) as u8,
-            (52.0 + pulse * 20.0) as u8,
+            (196.0 + pulse * 58.0) as u8,
+            (52.0 + pulse * 26.0) as u8,
+            (58.0 + pulse * 20.0) as u8,
         );
+        // Subtle 1px dark drop shadow under heart dot & slim bar for clean readability without a box
         painter.circle_filled(
-            pos2(hp_rect.left() + 16.0, hp_rect.center().y),
-            4.5 + pulse * 1.4,
-            heart_col,
+            pos2(hx + 6.5, hy + 8.5),
+            4.5 + pulse * 1.3,
+            Color32::from_rgba_unmultiplied(8, 8, 12, 210),
         );
-        painter.text(
-            pos2(hp_rect.left() + 28.0, hp_rect.top() + 6.0),
+        painter.circle_filled(pos2(hx + 5.5, hy + 7.5), 4.5 + pulse * 1.3, heart_col);
+        draw_minecraft_text(
+            painter,
+            pos2(hx + 18.0, hy + 1.0),
             Align2::LEFT_TOP,
-            format!("HEALTH  {}", engine.health),
-            FontId::monospace(10.5),
-            Color32::from_rgb(224, 226, 232),
+            1.6,
+            &format!("HEALTH {}", engine.health),
+            Color32::from_rgb(238, 236, 232),
+            mc_font,
         );
-        let bar_bg = Rect::from_min_size(
-            pos2(hp_rect.left() + 28.0, hp_rect.top() + 23.0),
-            vec2(146.0, 7.0),
+        let bar_bg = Rect::from_min_size(pos2(hx, hy + 21.0), vec2(148.0, 5.0));
+        painter.rect_filled(
+            bar_bg.translate(vec2(1.0, 1.0)),
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(6, 6, 10, 195),
         );
-        painter.rect_filled(bar_bg, CornerRadius::same(1), Color32::from_rgb(34, 24, 26));
+        painter.rect_filled(
+            bar_bg,
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(44, 30, 34, 175),
+        );
         let hp_frac = (engine.health as f32 / engine.max_health.max(1) as f32).clamp(0.0, 1.0);
         let bar_fill = Rect::from_min_size(bar_bg.min, vec2(bar_bg.width() * hp_frac, bar_bg.height()));
-        painter.rect_filled(bar_fill, CornerRadius::same(1), heart_col);
+        painter.rect_filled(bar_fill, CornerRadius::ZERO, heart_col);
 
-        // Bottom-right flashlight & carrying status chips
+        // Bottom-right single-key flashlight cue (box-free Minecraft font)
         let fl_txt = if engine.flashlight_on {
-            "[T] Flashlight: ON"
+            "[T] Flashlight ON"
         } else {
-            "[T] Flashlight: OFF"
+            "[T] Flashlight OFF"
         };
-        painter.text(
-            pos2(rect.right() - 18.0, rect.bottom() - 22.0),
+        draw_minecraft_text(
+            painter,
+            pos2(rect.right() - 24.0, rect.bottom() - 24.0),
             Align2::RIGHT_BOTTOM,
+            1.6,
             fl_txt,
-            FontId::monospace(11.0),
             if engine.flashlight_on {
-                Color32::from_rgb(245, 232, 178)
+                Color32::from_rgb(252, 236, 180)
             } else {
-                Color32::from_rgb(138, 144, 156)
+                Color32::from_rgb(164, 170, 182)
             },
+            mc_font,
         );
 
-        // Minimal Center Crosshair (2px white dot -> crisp diamond ring when targeting interactable!)
+        // Minimal Center Crosshair (crisp 2px white dot -> diamond when aiming at interactable)
         let c = rect.center();
         if engine.active_prompt.is_some() {
-            let r = 6.0;
+            let r = 6.5;
+            let sh = Color32::from_rgba_unmultiplied(8, 8, 12, 210);
+            let s = vec2(1.0, 1.0);
+            painter.line_segment([pos2(c.x, c.y - r) + s, pos2(c.x + r, c.y) + s], Stroke::new(1.5, sh));
+            painter.line_segment([pos2(c.x + r, c.y) + s, pos2(c.x, c.y + r) + s], Stroke::new(1.5, sh));
+            painter.line_segment([pos2(c.x, c.y + r) + s, pos2(c.x - r, c.y) + s], Stroke::new(1.5, sh));
+            painter.line_segment([pos2(c.x - r, c.y) + s, pos2(c.x, c.y - r) + s], Stroke::new(1.5, sh));
             painter.line_segment([pos2(c.x, c.y - r), pos2(c.x + r, c.y)], Stroke::new(1.5, Color32::WHITE));
             painter.line_segment([pos2(c.x + r, c.y), pos2(c.x, c.y + r)], Stroke::new(1.5, Color32::WHITE));
             painter.line_segment([pos2(c.x, c.y + r), pos2(c.x - r, c.y)], Stroke::new(1.5, Color32::WHITE));
             painter.line_segment([pos2(c.x - r, c.y), pos2(c.x, c.y - r)], Stroke::new(1.5, Color32::WHITE));
         } else {
-            painter.circle_filled(c, 2.0, Color32::from_rgba_unmultiplied(240, 242, 246, 200));
+            painter.circle_filled(c + vec2(1.0, 1.0), 2.0, Color32::from_rgba_unmultiplied(8, 8, 12, 190));
+            painter.circle_filled(c, 2.0, Color32::from_rgba_unmultiplied(245, 246, 250, 220));
         }
 
-        // Interaction Prompt cleanly below center reticle
+        // Enlarged box-free Minecraft-font interaction prompt cleanly below center reticle
         if let Some(prompt) = &engine.active_prompt {
-            let pw = (prompt.len() as f32 * 7.6 + 24.0).clamp(140.0, 420.0);
-            let pr = Rect::from_center_size(pos2(c.x, c.y + 34.0), vec2(pw, 26.0));
-            painter.rect_filled(
-                pr,
-                CornerRadius::same(2),
-                Color32::from_rgba_unmultiplied(8, 10, 14, 198),
-            );
-            painter.rect_stroke(
-                pr,
-                CornerRadius::same(2),
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(230, 232, 238, 96)),
-                StrokeKind::Inside,
-            );
-            painter.text(
-                pr.center(),
-                Align2::CENTER_CENTER,
-                prompt,
-                FontId::monospace(12.0),
-                Color32::from_rgb(244, 242, 234),
-            );
+            draw_mc_interaction_prompt(painter, pos2(c.x, c.y + 34.0), 2.5, prompt, mc_font);
         }
     }
 
-    // 3. Atmospheric Narrative Subtitle Bar (bottom-center)
+    // 3. Minimalist Box-Free Narrative Subtitle (bottom-center, pure shadowed Minecraft font)
     if !engine.subtitle_text.is_empty() && engine.phase != HorrorPhase::JumpscareCinematic {
-        let sw = (engine.subtitle_text.len() as f32 * 6.8 + 34.0).clamp(240.0, rect.width() - 80.0);
-        let sr = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 84.0), vec2(sw, 34.0));
-        painter.rect_filled(
-            sr,
-            CornerRadius::same(2),
-            Color32::from_rgba_unmultiplied(6, 7, 10, 192),
-        );
-        painter.text(
-            sr.center(),
-            Align2::CENTER_CENTER,
-            &engine.subtitle_text,
-            FontId::proportional(13.5),
-            Color32::from_rgb(236, 234, 228),
-        );
+        let sub_scale = 1.85;
+        let max_w = (rect.width() - 120.0).max(220.0);
+        let lines = wrap_minecraft_lines(painter, sub_scale, &engine.subtitle_text, max_w, mc_font);
+        let line_step = 8.0 * sub_scale + 6.0;
+        let base_y = rect.bottom() - 78.0 - (lines.len().saturating_sub(1) as f32 * line_step);
+        for (idx, line) in lines.iter().enumerate() {
+            draw_minecraft_text(
+                painter,
+                pos2(rect.center().x, base_y + idx as f32 * line_step),
+                Align2::CENTER_CENTER,
+                sub_scale,
+                line,
+                Color32::from_rgb(244, 242, 236),
+                mc_font,
+            );
+        }
     }
 }
 
-/// Renders the chilling **PINE HOLLOW** corrupted-tape ending screen.
+/// Renders the chilling **PINE HOLLOW** corrupted-tape ending screen in minimalist Minecraft font.
 pub fn draw_horror_ending_overlay(
     ui: &mut Ui,
     rect: Rect,
     engine: &HorrorEngine,
+    mc_font: Option<&NativeBitmapFont>,
 ) -> Option<HorrorUiAction> {
     let mut action = None;
     let painter = ui.painter();
 
-    painter.rect_filled(
-        rect,
-        CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(6, 6, 9, 178),
-    );
     let c = rect.center();
     let jitter = if (engine.elapsed_s * 3.7).sin() > 0.85 {
         2.5
     } else {
         0.0
     };
-    painter.text(
-        pos2(c.x - jitter, c.y - 96.0),
+    draw_minecraft_text(
+        painter,
+        pos2(c.x - jitter, c.y - 102.0),
         Align2::CENTER_CENTER,
+        1.75,
         "SIGNAL LOST // 03:14 AM",
-        FontId::monospace(13.0),
-        Color32::from_rgb(208, 62, 66),
+        Color32::from_rgb(220, 68, 72),
+        mc_font,
     );
-    painter.text(
-        pos2(c.x, c.y - 54.0),
+    draw_minecraft_text(
+        painter,
+        pos2(c.x, c.y - 58.0),
         Align2::CENTER_CENTER,
+        4.5,
         "PINE HOLLOW",
-        FontId::monospace(36.0),
-        Color32::from_rgb(238, 236, 230),
+        Color32::from_rgb(242, 240, 234),
+        mc_font,
     );
-    painter.text(
-        pos2(c.x, c.y - 12.0),
+    draw_minecraft_text(
+        painter,
+        pos2(c.x, c.y - 10.0),
         Align2::CENTER_CENTER,
+        1.75,
         "Some doors were locked from the inside for a reason.",
-        FontId::proportional(14.5),
-        Color32::from_rgb(176, 182, 194),
+        Color32::from_rgb(198, 204, 214),
+        mc_font,
     );
 
-    egui::Area::new(ui.scope_id().with("pine_hollow_ending_btns"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(pos2(c.x - 115.0, c.y + 28.0))
-        .show(ui.ctx(), |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
-            if ui
-                .add_sized(
-                    vec2(230.0, 34.0),
-                    egui::Button::new(
-                        RichText::new("PLAY AGAIN")
-                            .monospace()
-                            .strong()
-                            .size(13.0)
-                            .color(Color32::WHITE),
-                    )
-                    .fill(Color32::from_rgb(138, 30, 36))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(208, 72, 76)))
-                    .corner_radius(CornerRadius::same(2)),
-                )
-                .clicked()
-            {
-                action = Some(HorrorUiAction::RestartGame);
-            }
-            if ui
-                .add_sized(
-                    vec2(230.0, 30.0),
-                    egui::Button::new(
-                        RichText::new("INSPECT HOUSE IN EDITOR")
-                            .monospace()
-                            .size(12.0)
-                            .color(Color32::from_rgb(214, 220, 230)),
-                    )
-                    .fill(Color32::from_rgb(30, 34, 42))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(76, 84, 98)))
-                    .corner_radius(CornerRadius::same(2)),
-                )
-                .clicked()
-            {
-                action = Some(HorrorUiAction::ExploreInEditor);
-            }
-            if ui
-                .add_sized(
-                    vec2(230.0, 30.0),
-                    egui::Button::new(
-                        RichText::new("RETURN TO STUDIO")
-                            .monospace()
-                            .size(11.5)
-                            .color(Color32::from_rgb(160, 166, 178)),
-                    )
-                    .fill(Color32::from_rgb(20, 22, 28))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(56, 62, 74)))
-                    .corner_radius(CornerRadius::same(2)),
-                )
-                .clicked()
-            {
-                action = Some(HorrorUiAction::ReturnToStudio);
-            }
-        });
+    if draw_mc_menu_item(
+        ui,
+        "pine_hollow_end_again",
+        pos2(c.x, c.y + 42.0),
+        Align2::CENTER_CENTER,
+        2.25,
+        "PLAY AGAIN",
+        Color32::from_rgb(246, 238, 232),
+        Color32::from_rgb(255, 112, 116),
+        mc_font,
+    ) {
+        action = Some(HorrorUiAction::RestartGame);
+    }
+    if draw_mc_menu_item(
+        ui,
+        "pine_hollow_end_editor",
+        pos2(c.x, c.y + 80.0),
+        Align2::CENTER_CENTER,
+        1.85,
+        "INSPECT HOUSE IN EDITOR",
+        Color32::from_rgb(214, 220, 230),
+        Color32::WHITE,
+        mc_font,
+    ) {
+        action = Some(HorrorUiAction::ExploreInEditor);
+    }
+    if draw_mc_menu_item(
+        ui,
+        "pine_hollow_end_studio",
+        pos2(c.x, c.y + 114.0),
+        Align2::CENTER_CENTER,
+        1.65,
+        "RETURN TO STUDIO",
+        Color32::from_rgb(174, 180, 192),
+        Color32::from_rgb(236, 238, 244),
+        mc_font,
+    ) {
+        action = Some(HorrorUiAction::ReturnToStudio);
+    }
 
     action
 }
@@ -3283,5 +3422,95 @@ mod tests {
         cam += Vec3::new(20.0, 0.0, 0.0);
         eng.step_smooth_locomotion(dt, cam);
         assert!(eng.walk_speed_smooth <= 1.15);
+    }
+
+    #[test]
+    fn attic_door_is_sealed_and_attic_stairs_have_full_walkable_headroom() {
+        use std::collections::HashMap;
+
+        let origin = IVec3::new(0, 64, 0);
+        let eng = HorrorEngine::new(origin);
+        let blocks = build_pine_hollow_world_blocks(origin);
+        let mut world: HashMap<IVec3, &str> = HashMap::with_capacity(blocks.len());
+        for (pos, state) in &blocks {
+            world.insert(*pos, state.as_str());
+        }
+        let get = |dx: i32, dy: i32, dz: i32| -> &str {
+            world
+                .get(&(origin + IVec3::new(dx, dy, dz)))
+                .copied()
+                .unwrap_or("minecraft:air")
+        };
+
+        // 1. Attic door at (3, 6..=7, 1) must be framed solidly on BOTH left (x=2), right (x=4),
+        //    and top (dy=8..=9) with ZERO holes beside the doorway!
+        assert_eq!(eng.attic_door_cell(), origin + IVec3::new(3, 6, 1));
+        assert!(get(3, 6, 1).contains("dark_oak_door"));
+        assert!(get(3, 7, 1).contains("dark_oak_door"));
+        assert_ne!(get(3, 8, 1), "minecraft:air");
+        assert_ne!(get(3, 9, 1), "minecraft:air");
+        for dy in 6..=9 {
+            assert_ne!(get(2, dy, 1), "minecraft:air", "left door jamb (2,{dy},1) must be solid");
+            assert_ne!(get(4, dy, 1), "minecraft:air", "right door jamb (4,{dy},1) must be solid");
+        }
+        // Side enclosure walls along the stairwell must also be completely solid (no gaps!)
+        for dz in -5..=0 {
+            for dy in 6..=9 {
+                assert_ne!(get(2, dy, dz), "minecraft:air", "west stairwell wall (2,{dy},{dz}) must be solid");
+                assert_ne!(get(4, dy, dz), "minecraft:air", "east stairwell wall (4,{dy},{dz}) must be solid");
+            }
+        }
+
+        // 2. Flat interior entry landing at (3, 6..=10, 0) must be 100% open air (no head-clipping!)
+        assert_ne!(get(3, 5, 0), "minecraft:air", "interior landing floor must be solid");
+        for dy in 6..=13 {
+            assert_eq!(
+                get(3, dy, 0),
+                "minecraft:air",
+                "interior attic landing (3,{dy},0) must be clear air"
+            );
+        }
+
+        // 3. Every one of the 5 attic stair risers (`z = -1..-5, dy = 6..=10`) must be north-facing
+        //    spruce stairs with >= 3 blocks of unobstructed headroom right above each tread!
+        for step in 0..5 {
+            let dz = -1 - step;
+            let dy = 6 + step;
+            assert_eq!(
+                get(3, dy, dz),
+                "minecraft:spruce_stairs[facing=north]",
+                "attic stair tread missing at (3,{dy},{dz})"
+            );
+            for head_y in (dy + 1)..=(dy + 3) {
+                assert_eq!(
+                    get(3, head_y, dz),
+                    "minecraft:air",
+                    "headroom blocked above attic stair (3,{dy},{dz}) at y={head_y}: {}",
+                    get(3, head_y, dz)
+                );
+            }
+        }
+
+        // 4. Attic landing at top of stairs `(3, 11..=13, -6..-7)` must be open & walkable!
+        assert_ne!(get(3, 10, -6), "minecraft:air", "attic landing floor must be solid");
+        for dz in [-6, -7] {
+            for dy in 11..=13 {
+                let occ = get(3, dy, dz);
+                assert!(
+                    occ == "minecraft:air" || occ.contains("carpet"),
+                    "top-of-stairs attic landing (3,{dy},{dz}) blocked by `{occ}`"
+                );
+            }
+        }
+
+        // 5. Simplified single-key prompts (`[E] ...`) — never multi-key `[F / RMB]`!
+        let mut act1 = HorrorEngine::new(origin);
+        act1.phase = HorrorPhase::Act1MoveBoxes;
+        let bpos = act1.boxes[0].position;
+        let (_, prompt) = act1
+            .find_target_interactable(bpos + Vec3::new(0.0, 0.0, 1.0), 180.0, 20.0)
+            .expect("box should be interactable");
+        assert!(prompt.starts_with("[E] "), "expected single-key [E] prompt, got `{prompt}`");
+        assert!(!prompt.contains("RMB"), "prompt should not list multiple buttons: `{prompt}`");
     }
 }

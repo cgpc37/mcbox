@@ -4,10 +4,12 @@
 #![forbid(unsafe_code)]
 
 pub mod icons;
+pub mod mc_font;
 pub mod tokens;
 pub mod widgets;
 
 pub use icons::*;
+pub use mc_font::*;
 pub use tokens::*;
 pub use widgets::*;
 
