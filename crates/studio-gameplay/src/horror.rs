@@ -75,6 +75,29 @@ pub struct MovingBoxState {
     pub location: MovingBoxLocation,
 }
 
+/// Contemporary cabin furniture & horror prop `.bbmodel` asset kinds placed inside Pine Hollow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HorrorPropKind {
+    CabinSofa,
+    CoffeeTable,
+    FloorLamp,
+    WallPortrait,
+    VintageRadio,
+    KitchenFridge,
+    AtticMirror,
+}
+
+/// World-space placement and optional warm interior point light for a `.bbmodel` cabin prop.
+#[derive(Clone, Copy, Debug)]
+pub struct HorrorPropPlacement {
+    pub kind: HorrorPropKind,
+    pub position: Vec3,
+    pub yaw_deg: f32,
+    pub scale: f32,
+    /// Warm interior point-light color if this prop emits light (e.g. FloorLamp, CoffeeTable candle, VintageRadio dial).
+    pub emit_light: Option<(u32, f32, f32)>, // (rgb_hex, radius, intensity)
+}
+
 /// Interactive hotspots in Pine Hollow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HorrorInteractable {
@@ -192,6 +215,9 @@ pub struct HorrorEngine {
 
     /// Flashlight & atmospheric lighting flicker.
     pub flashlight_on: bool,
+    /// Smooth `0.0 -> 1.0` first-person tactical flashlight equip raise animation.
+    #[serde(default)]
+    pub flashlight_equip_01: f32,
     pub attic_light_flicker: f32,
 
     /// Paranormal glitched attic entity state.
@@ -215,6 +241,16 @@ pub struct HorrorEngine {
     /// Internal tracking for walking speed & time-of-day throttling.
     pub last_player_pos: Vec3,
     pub last_synced_time_ticks: i64,
+    #[serde(default)]
+    locomotion_tick_accum_s: f32,
+    #[serde(default)]
+    locomotion_idle_s: f32,
+    #[serde(default)]
+    locomotion_target_speed: f32,
+    #[serde(default)]
+    locomotion_last_cam_pos: Option<Vec3>,
+    #[serde(default)]
+    locomotion_external_frames: u8,
 }
 
 impl Default for HorrorEngine {
@@ -257,8 +293,8 @@ impl HorrorEngine {
             HorrorClue {
                 id: 1,
                 title: "Scratched Portrait".to_owned(),
-                position: base + Vec3::new(1.5, 6.2, -3.0),
-                text: "A dusty frame on the 2nd-floor landing. Every face in the photograph has been scratched out with sharp lines...".to_owned(),
+                position: base + Vec3::new(3.0, 6.65, -7.80),
+                text: "A walnut-framed portrait on the 2nd-floor landing. Every face in the photograph has been scratched out with sharp lines...".to_owned(),
                 inspected: false,
             },
             HorrorClue {
@@ -295,6 +331,7 @@ impl HorrorEngine {
             ready_to_sleep: false,
             sleep_thud_played: false,
             flashlight_on: false,
+            flashlight_equip_01: 0.0,
             attic_light_flicker: 1.0,
             entity_visible: false,
             entity_position: base + Vec3::new(-0.4, 10.0, 0.8),
@@ -312,6 +349,11 @@ impl HorrorEngine {
             controls_hint_open: false,
             last_player_pos: base + Vec3::new(0.0, 0.0, 12.2),
             last_synced_time_ticks: 12_380,
+            locomotion_tick_accum_s: 0.0,
+            locomotion_idle_s: 0.0,
+            locomotion_target_speed: 0.0,
+            locomotion_last_cam_pos: None,
+            locomotion_external_frames: 0,
         }
     }
 
@@ -333,6 +375,98 @@ impl HorrorEngine {
 
     pub fn bed_pos(&self) -> Vec3 {
         self.base_pos() + Vec3::new(-4.5, 5.4, -6.0)
+    }
+
+    /// Returns carefully verified, collision-free world placements for all 7 contemporary cabin
+    /// `.bbmodel` props across the 1st-floor living room & kitchen, 2nd-floor bedroom & gallery
+    /// landing, and vaulted A-frame attic.
+    ///
+    /// Rotation convention matches `studio_rigging::CustomModel::evaluate` (`Quat::from_rotation_y`):
+    /// models face local `+Z`, so `0°` = South (`+Z`), `90°` = East (`+X`), `180°` = North (`-Z`),
+    /// `-90°` = West (`-X`).
+    pub fn interior_prop_placements(&self) -> Vec<HorrorPropPlacement> {
+        let base = self.base_pos();
+        let is_midnight = matches!(
+            self.phase,
+            HorrorPhase::SleepCinematic
+                | HorrorPhase::Act3MidnightAttic
+                | HorrorPhase::JumpscareCinematic
+                | HorrorPhase::Ending
+        );
+        let floor_lamp_light = if is_midnight {
+            Some((0xFFA85C, 5.0, 0.35))
+        } else {
+            Some((0xFFD28A, 8.5, 1.15))
+        };
+        let candle_light = if is_midnight {
+            Some((0xFF9642, 3.2, 0.22))
+        } else {
+            Some((0xFFAA55, 4.5, 0.55))
+        };
+        let radio_light = if is_midnight {
+            Some((0xFF8C32, 3.8, 0.60))
+        } else {
+            Some((0xFF9C40, 3.8, 0.55))
+        };
+
+        vec![
+            // 1F Living Room — 3-seater charcoal sectional sofa on woven carpet facing West toward hearth & coffee table.
+            HorrorPropPlacement {
+                kind: HorrorPropKind::CabinSofa,
+                position: base + Vec3::new(-0.95, 0.065, -2.70),
+                yaw_deg: -90.0,
+                scale: 1.0,
+                emit_light: None,
+            },
+            // 1F Living Room — live-edge warm-oak coffee table with glowing jar candle on woven rug in front of hearth.
+            HorrorPropPlacement {
+                kind: HorrorPropKind::CoffeeTable,
+                position: base + Vec3::new(-2.80, 0.065, -2.60),
+                yaw_deg: 90.0,
+                scale: 1.0,
+                emit_light: candle_light,
+            },
+            // 1F Living Room NW corner — mid-century tripod floor lamp between hearth pier and tall west forest window.
+            HorrorPropPlacement {
+                kind: HorrorPropKind::FloorLamp,
+                position: base + Vec3::new(-5.35, 0.0, -4.55),
+                yaw_deg: 25.0,
+                scale: 1.0,
+                emit_light: floor_lamp_light,
+            },
+            // 1F Contemporary Kitchen NW slot — matte-slate double-door refrigerator tucked cleanly in (-6, 1..=3, -8).
+            HorrorPropPlacement {
+                kind: HorrorPropKind::KitchenFridge,
+                position: base + Vec3::new(-5.50, 0.0, -7.48),
+                yaw_deg: 0.0,
+                scale: 0.92,
+                emit_light: None,
+            },
+            // 2F Master Bedroom — retro-modern walnut clock-radio resting flush atop the North bedside nightstand (-5, 6, -7).
+            HorrorPropPlacement {
+                kind: HorrorPropKind::VintageRadio,
+                position: base + Vec3::new(-4.50, 6.0, -6.50),
+                yaw_deg: 75.0,
+                scale: 1.0,
+                emit_light: radio_light,
+            },
+            // 2F North Landing Gallery — eerie scratched-out walnut-framed family portrait (aligned with `clues[1]`).
+            HorrorPropPlacement {
+                kind: HorrorPropKind::WallPortrait,
+                position: base + Vec3::new(3.0, 6.0, -7.91),
+                yaw_deg: 0.0,
+                scale: 1.0,
+                emit_light: None,
+            },
+            // 3F Vaulted A-Frame Attic — antique standing cracked cheval mirror angled beside the gable corridor.
+            HorrorPropPlacement {
+                kind: HorrorPropKind::AtticMirror,
+                position: base + Vec3::new(-2.35, 10.0, -0.35),
+                yaw_deg: 145.0,
+                scale: 1.0,
+                emit_light: None,
+            },
+        ]
     }
 
     pub fn boxes_placed_count(&self) -> usize {
@@ -424,12 +558,47 @@ impl HorrorEngine {
                 self.dusk_progress_01 = 0.85;
                 self.ready_to_sleep = true;
                 self.flashlight_on = true;
+                self.flashlight_equip_01 = 1.0;
                 self.say(
                     "It's getting pitch black outside... I'm exhausted. Time to sleep upstairs.",
                     6.0,
                 );
                 ev.set_time_of_day = Some(15_800);
                 ev.teleport_player = Some((base + Vec3::new(-2.2, 5.0, -4.0), 135.0, 10.0));
+            }
+            "portrait" | "gallery" => {
+                self.phase = HorrorPhase::Act2ExploreDusk;
+                for i in 0..self.boxes.len() {
+                    self.boxes[i].location = MovingBoxLocation::PlacedInside(i);
+                    self.boxes[i].position = self.drop_slot_world_pos(i);
+                }
+                self.dusk_progress_01 = 0.92;
+                self.ready_to_sleep = true;
+                self.flashlight_on = true;
+                self.flashlight_equip_01 = 1.0;
+                self.say("Someone scratched every single face out of this portrait...", 6.0);
+                ev.set_time_of_day = Some(17_200);
+                ev.teleport_player = Some((base + Vec3::new(3.0, 5.0, -5.2), 180.0, 2.0));
+            }
+            "attic_off" => {
+                self.phase = HorrorPhase::Act3MidnightAttic;
+                for i in 0..self.boxes.len() {
+                    self.boxes[i].location = MovingBoxLocation::PlacedInside(i);
+                    self.boxes[i].position = self.drop_slot_world_pos(i);
+                }
+                self.dusk_progress_01 = 1.0;
+                self.ready_to_sleep = true;
+                self.attic_door_open = true;
+                self.flashlight_on = false;
+                self.flashlight_equip_01 = 0.0;
+                self.entity_visible = true;
+                self.entity_glitch_level = 0.45;
+                self.heart_bpm = 120.0;
+                self.say("Pitch black up here... press [T] for flashlight.", 6.0);
+                ev.block_edits
+                    .extend(Self::door_block_edits(self.attic_door_cell(), "north", true));
+                ev.set_time_of_day = Some(18_000);
+                ev.teleport_player = Some((base + Vec3::new(-0.2, 10.0, -5.0), 0.0, 4.0));
             }
             "attic" | "entity" => {
                 self.phase = HorrorPhase::Act3MidnightAttic;
@@ -441,6 +610,7 @@ impl HorrorEngine {
                 self.ready_to_sleep = true;
                 self.attic_door_open = true;
                 self.flashlight_on = true;
+                self.flashlight_equip_01 = 1.0;
                 self.entity_visible = true;
                 self.entity_glitch_level = 0.65;
                 self.heart_bpm = 128.0;
@@ -455,6 +625,7 @@ impl HorrorEngine {
                 self.phase_time_s = 0.58;
                 self.attic_door_open = true;
                 self.flashlight_on = true;
+                self.flashlight_equip_01 = 1.0;
                 self.entity_visible = true;
                 self.entity_glitch_level = 1.0;
                 self.heart_bpm = 172.0;
@@ -862,6 +1033,60 @@ impl HorrorEngine {
         ev
     }
 
+    fn advance_locomotion_filter(&mut self, dt: f32, pos: Vec3, prev_pos: Vec3) {
+        let dt = dt.clamp(0.0, 0.1);
+        if dt <= 1e-6 {
+            return;
+        }
+        let horiz_delta = Vec3::new(pos.x - prev_pos.x, 0.0, pos.z - prev_pos.z).length();
+        self.locomotion_tick_accum_s = (self.locomotion_tick_accum_s + dt).min(0.20);
+
+        if horiz_delta > 2.5 {
+            // Teleport / stage jump — discard spike cleanly.
+            self.locomotion_target_speed = 0.0;
+            self.locomotion_tick_accum_s = 0.0;
+            self.locomotion_idle_s = 0.0;
+        } else if horiz_delta > 1e-4 {
+            // Compute velocity over the actual accumulated interval since the previous position
+            // change so 20 Hz Minecraft entity ticks NEVER spike `horiz_delta / frame_dt`.
+            let eff_dt = self.locomotion_tick_accum_s.max(dt).max(1.0 / 240.0);
+            let inst_speed = ((horiz_delta / eff_dt).clamp(0.0, 6.2) / 4.3).clamp(0.0, 1.35);
+            let sample_alpha = 1.0 - (-eff_dt * 14.0).exp();
+            self.locomotion_target_speed +=
+                (inst_speed - self.locomotion_target_speed) * sample_alpha;
+            self.locomotion_tick_accum_s = 0.0;
+            self.locomotion_idle_s = 0.0;
+        } else {
+            self.locomotion_idle_s += dt;
+            // Hold steady across one full 20 Hz tick period (50 ms + margin) before decaying so
+            // steady walking at 60–144 FPS never drops to 0 between simulation ticks.
+            if self.locomotion_idle_s >= 0.075 {
+                let decay_alpha = 1.0 - (-dt * 9.0).exp();
+                self.locomotion_target_speed *= 1.0 - decay_alpha;
+                if self.locomotion_target_speed < 0.002 {
+                    self.locomotion_target_speed = 0.0;
+                }
+            }
+        }
+
+        let smooth_alpha = 1.0 - (-dt * 8.0).exp();
+        self.walk_speed_smooth +=
+            (self.locomotion_target_speed - self.walk_speed_smooth) * smooth_alpha;
+        if self.walk_speed_smooth < 0.001 && self.locomotion_target_speed == 0.0 {
+            self.walk_speed_smooth = 0.0;
+        }
+        self.walk_bob_phase += dt * (4.6 + self.walk_speed_smooth * 4.4);
+    }
+
+    /// Feeds the exact sub-tick interpolated render camera position so first-person walk bob and
+    /// viewmodel sway remain butter-smooth at 60–240 FPS with zero 20 Hz tick spikes.
+    pub fn step_smooth_locomotion(&mut self, dt: f32, camera_pos: Vec3) {
+        let prev = self.locomotion_last_cam_pos.unwrap_or(camera_pos);
+        self.advance_locomotion_filter(dt, camera_pos, prev);
+        self.locomotion_last_cam_pos = Some(camera_pos);
+        self.locomotion_external_frames = 2;
+    }
+
     /// Advances the horror simulation by `dt` seconds.
     pub fn step(
         &mut self,
@@ -881,25 +1106,48 @@ impl HorrorEngine {
             }
         }
 
-        // Smooth walking speed & viewmodel bob
-        let horiz_delta = Vec3::new(
-            player_pos.x - self.last_player_pos.x,
-            0.0,
-            player_pos.z - self.last_player_pos.z,
-        )
-        .length();
-        let inst_speed = (horiz_delta / dt.max(1e-4)).clamp(0.0, 7.0) / 4.3;
-        self.walk_speed_smooth += (inst_speed - self.walk_speed_smooth) * (dt * 9.0).min(1.0);
-        self.walk_bob_phase += dt * (4.8 + self.walk_speed_smooth * 4.2);
-        self.last_player_pos = player_pos;
+        // Smooth walking speed & viewmodel bob (20 Hz tick-spike filtered; yields cleanly when
+        // `step_smooth_locomotion` is fed the interpolated render camera position!).
+        if self.locomotion_external_frames > 0 {
+            self.locomotion_external_frames -= 1;
+            self.last_player_pos = player_pos;
+        } else {
+            let prev = self.last_player_pos;
+            self.advance_locomotion_filter(dt, player_pos, prev);
+            self.last_player_pos = player_pos;
+        }
 
-        // First-person box pickup lift animation
+        // First-person box pickup lift animation (frame-rate-independent smooth ease-out)
         let carry_target = if self.carried_box_idx.is_some() {
             1.0
         } else {
             0.0
         };
-        self.carry_anim_01 += (carry_target - self.carry_anim_01) * (dt * 6.5).min(1.0);
+        let carry_alpha = 1.0 - (-dt.clamp(0.0, 0.1) * 7.5).exp();
+        self.carry_anim_01 += (carry_target - self.carry_anim_01) * carry_alpha;
+        if (self.carry_anim_01 - carry_target).abs() < 0.001 {
+            self.carry_anim_01 = carry_target;
+        }
+
+        // Smooth first-person tactical flashlight equip raise (`0.0 -> 1.0`)
+        let fl_target = if self.flashlight_on
+            && self.carried_box_idx.is_none()
+            && self.phase.is_playable_first_person()
+        {
+            1.0
+        } else {
+            0.0
+        };
+        let fl_rate = if fl_target > self.flashlight_equip_01 {
+            8.5
+        } else {
+            10.0
+        };
+        let fl_alpha = 1.0 - (-dt.clamp(0.0, 0.1) * fl_rate).exp();
+        self.flashlight_equip_01 += (fl_target - self.flashlight_equip_01) * fl_alpha;
+        if (self.flashlight_equip_01 - fl_target).abs() < 0.001 {
+            self.flashlight_equip_01 = fl_target;
+        }
 
         // Eerie attic lantern flicker
         let f_wave = (self.elapsed_s * 17.3).sin()
@@ -1256,18 +1504,18 @@ impl HorrorEngine {
             HorrorPhase::Act2ExploreDusk => {
                 let d = self.dusk_progress_01;
                 let drowsy = if self.ready_to_sleep {
-                    ((self.elapsed_s * 1.1).sin() * 0.5 + 0.5) * 0.22
+                    ((self.elapsed_s * 1.1).sin() * 0.5 + 0.5) * 0.16
                 } else {
                     0.0
                 };
                 HorrorPostFxFrame {
-                    exposure: -0.04 - d * 0.14,
-                    contrast: 1.08 + d * 0.10,
-                    saturation: 0.86 - d * 0.20,
-                    temperature: -0.06 - d * 0.18,
-                    vignette: 0.34 + d * 0.26 + drowsy,
+                    exposure: -0.02 - d * 0.08,
+                    contrast: 1.08 + d * 0.08,
+                    saturation: 0.86 - d * 0.18,
+                    temperature: -0.06 - d * 0.16,
+                    vignette: 0.34 + d * 0.20 + drowsy,
                     chromatic_aberration: 0.06 + d * 0.08,
-                    film_grain: 0.10 + d * 0.10,
+                    film_grain: 0.10 + d * 0.08,
                     ..base
                 }
             }
@@ -1296,16 +1544,16 @@ impl HorrorEngine {
             HorrorPhase::Act3MidnightAttic => {
                 let g = self.entity_glitch_level;
                 HorrorPostFxFrame {
-                    exposure: -0.18,
-                    contrast: 1.20 + g * 0.16,
-                    saturation: 0.62 - g * 0.24,
-                    temperature: -0.26,
-                    vignette: 0.52 + g * 0.30,
-                    chromatic_aberration: 0.12 + g * 0.42,
-                    film_grain: 0.16 + g * 0.22,
-                    glitch_intensity: g * 0.52,
-                    vhs_intensity: g * 0.28,
-                    static_noise: g * 0.18,
+                    exposure: -0.02,
+                    contrast: 1.15 + g * 0.14,
+                    saturation: 0.68 - g * 0.22,
+                    temperature: -0.22,
+                    vignette: 0.30 + g * 0.20,
+                    chromatic_aberration: 0.10 + g * 0.36,
+                    film_grain: 0.14 + g * 0.20,
+                    glitch_intensity: g * 0.46,
+                    vhs_intensity: g * 0.24,
+                    static_noise: g * 0.16,
                     ..base
                 }
             }
@@ -1636,19 +1884,38 @@ pub fn build_pine_hollow_world_blocks(origin: IVec3) -> Vec<(IVec3, String)> {
         }
     }
 
-    // 4b. Stone foundation & wooden floors
-    for dx in -7..=7 {
-        for dz in -9..=3 {
+    // 4b. Stone foundation & contemporary hardwood parquet floors
+    for dx in -7i32..=7 {
+        for dz in -9i32..=3 {
             let is_border = dx == -7 || dx == 7 || dz == -9 || dz == 3;
             let floor_mat = if is_border {
                 "minecraft:stone_bricks"
-            } else if (-5..=-1).contains(&dx) && (-5..=0).contains(&dz) {
-                // Foyer / Living room muted crimson-gray carpet + clear box drop zone
-                if (-3..=-2).contains(&dx) && (-1..=1).contains(&dz) {
-                    "minecraft:stripped_oak_wood" // Subtle lighter wood pad marking Box Drop Zone!
+            } else if dx == -6 && (-4..=-2).contains(&dz) {
+                // Modern deepslate-brick fireplace hearth floor
+                "minecraft:deepslate_bricks"
+            } else if dx == -5 && (-4..=-2).contains(&dz) {
+                // Flush polished-deepslate hearth apron
+                "minecraft:polished_deepslate"
+            } else if (-4..=-2).contains(&dx) && (-1..=1).contains(&dz) {
+                // Warm lighter inlaid oak landing pad clearly marking the Box Drop Zone (-2.4, 0.0, 0.2)
+                "minecraft:stripped_oak_wood"
+            } else if (-6..=1).contains(&dx) && (-8..=-6).contains(&dz) {
+                // Contemporary cabin kitchen checkerboard wood parquet
+                if (dx + dz).rem_euclid(2) == 0 {
+                    "minecraft:stripped_spruce_wood"
                 } else {
-                    "minecraft:red_wool"
+                    "minecraft:oak_planks"
                 }
+            } else if (-1..=3).contains(&dx) && (1..=2).contains(&dz) {
+                // Entryway foyer warm oak threshold
+                if dx == 0 || dz == 2 {
+                    "minecraft:stripped_spruce_wood"
+                } else {
+                    "minecraft:oak_planks"
+                }
+            } else if dx == -6 || dx == 6 || dz == -8 || dz == 2 {
+                // Perimeter stripped-spruce hardwood border trim
+                "minecraft:stripped_spruce_wood"
             } else {
                 "minecraft:spruce_planks"
             };
@@ -1676,16 +1943,12 @@ pub fn build_pine_hollow_world_blocks(origin: IVec3) -> Vec<(IVec3, String)> {
     put(0, 4, 5, "minecraft:lantern[hanging=true]"); // Center porch lantern
     put(-3, 4, 5, "minecraft:lantern[hanging=true]"); // Left porch lantern
     put(3, 4, 5, "minecraft:lantern[hanging=true]"); // Right porch lantern
-    // Subtle warm interior lights near front windows so the isolated house glows eerily from afar!
-    put(-4, 2, 2, "minecraft:lantern");
-    put(4, 2, 2, "minecraft:lantern");
-    put(-4, 7, 2, "minecraft:lantern");
-    put(4, 7, 2, "minecraft:lantern");
-    put(0, 12, 2, "minecraft:soul_lantern"); // Eerie pale-cyan lantern inside attic gable window!
 
-    // 4c. Exterior Walls — 1st Floor (dy = 1..=4) & 2nd Floor (dy = 6..=9), Floor Slabs (dy = 5, dy = 10)
-    for dy in 1..=9 {
+    // 4c. Exterior Walls — Contemporary Timber Framing + Tall Panoramic Forest Windows
+    for dy in 1i32..=9 {
         let is_floor_band = dy == 5;
+        let is_f1 = (1..=4).contains(&dy);
+        let is_f2 = (6..=9).contains(&dy);
         for dx in -7i32..=7 {
             for dz in [-9, 3] {
                 // Front doorway opening at (0, 1..=2, 3)
@@ -1693,16 +1956,30 @@ pub fn build_pine_hollow_world_blocks(origin: IVec3) -> Vec<(IVec3, String)> {
                     continue;
                 }
                 let is_corner = dx.abs() == 7;
+                // Tall floor-to-ceiling panoramic windows framed by dark-oak mullions!
                 let is_window = !is_floor_band
-                    && ((dy == 2 || dy == 3) || (dy == 7 || dy == 8))
-                    && ((dz == 3 && (dx == -4 || dx == -3 || dx == 3 || dx == 4))
-                        || (dz == -9 && (dx == -4 || dx == -3 || dx == 3)));
+                    && ((dz == 3
+                        && ((is_f1 && (1..=3).contains(&dy) && ((-4..=-2).contains(&dx) || (3..=4).contains(&dx)))
+                            || (is_f2 && (6..=8).contains(&dy) && ((-4..=-3).contains(&dx) || (4..=5).contains(&dx)))))
+                        || (dz == -9
+                            && ((is_f1
+                                && (((2..=3).contains(&dy) && (-1..=0).contains(&dx))
+                                    || (dy == 3 && dx == -2)
+                                    || ((1..=3).contains(&dy) && (4..=5).contains(&dx))))
+                                || (is_f2
+                                    && (6..=8).contains(&dy)
+                                    && ((-4..=-3).contains(&dx) || dx == 5)))));
+                let is_mullion = !is_floor_band
+                    && ((dz == 3 && matches!(dx, -5 | -1 | 1 | 2 | 5))
+                        || (dz == -9 && matches!(dx, -5 | -2 | 1 | 4)));
                 let mat = if is_corner {
                     "minecraft:dark_oak_log"
                 } else if is_floor_band {
                     "minecraft:dark_oak_planks"
                 } else if is_window {
                     "minecraft:glass_pane[east=true,west=true]"
+                } else if is_mullion && !(dz == -9 && is_f2 && matches!(dx, 1 | 4)) && !(dz == -9 && is_f1 && dx == -2) {
+                    "minecraft:dark_oak_log"
                 } else {
                     "minecraft:spruce_planks"
                 };
@@ -1712,21 +1989,42 @@ pub fn build_pine_hollow_world_blocks(origin: IVec3) -> Vec<(IVec3, String)> {
         for dz in -8..=2 {
             for dx in [-7, 7] {
                 let is_window = !is_floor_band
-                    && ((dy == 2 || dy == 3) || (dy == 7 || dy == 8))
-                    && (dz == -6 || dz == -5 || dz == 0 || dz == 1);
+                    && ((dx == -7
+                        && ((is_f1 && (1..=3).contains(&dy) && ((-6..=-5).contains(&dz) || (0..=1).contains(&dz)))
+                            || (is_f2 && (6..=8).contains(&dy) && ((-4..=-3).contains(&dz) || (0..=1).contains(&dz)))))
+                        || (dx == 7
+                            && ((is_f1 && (1..=3).contains(&dy) && ((-6..=-5).contains(&dz) || dz == 1))
+                                || (is_f2 && (6..=8).contains(&dy) && ((-7..=-6).contains(&dz) || (0..=1).contains(&dz))))));
+                let is_mullion = !is_floor_band && matches!(dz, -7 | -5 | -1 | 2);
                 let mat = if is_floor_band {
                     "minecraft:dark_oak_planks"
                 } else if dx == -7 && (-4..=-2).contains(&dz) {
-                    // Exterior stone brick chimney on West wall!
-                    "minecraft:stone_bricks"
+                    // Exterior stone-brick & deepslate-brick modern chimney stack on West wall!
+                    if (dy + dz).rem_euclid(2) == 0 {
+                        "minecraft:deepslate_bricks"
+                    } else {
+                        "minecraft:stone_bricks"
+                    }
                 } else if is_window {
                     "minecraft:glass_pane[north=true,south=true]"
+                } else if is_mullion && !(dx == -7 && (-4..=-2).contains(&dz)) {
+                    "minecraft:dark_oak_log"
                 } else {
                     "minecraft:spruce_planks"
                 };
                 put(dx, dy, dz, mat);
             }
         }
+    }
+    // Exterior dark-oak architectural window sills on 2nd-floor front & rear panoramic windows
+    for dx in [-4, -3, 4, 5] {
+        put(dx, 5, 4, "minecraft:dark_oak_slab[type=bottom]");
+    }
+    for dx in [-4, -3, 5] {
+        put(dx, 5, -10, "minecraft:dark_oak_slab[type=top]");
+    }
+    for dz in [-6, -5, 0, 1] {
+        put(-8, 1, dz, "minecraft:spruce_trapdoor[facing=west,half=bottom,open=false]");
     }
 
     // 2nd Floor Slab (dy = 5) — leave wide clear stairwell cutout over x = 5..=6, z = -4..=0!
@@ -1735,12 +2033,16 @@ pub fn build_pine_hollow_world_blocks(origin: IVec3) -> Vec<(IVec3, String)> {
             if (5..=6).contains(&dx) && (-4..=0).contains(&dz) {
                 continue;
             }
-            put(dx, 5, dz, "minecraft:spruce_planks");
+            let mat = if dx == 1 && (-5..=1).contains(&dz) {
+                // Sleek inlaid oak gallery hallway runner!
+                "minecraft:stripped_oak_wood"
+            } else if dx == -6 || dx == 6 || dz == -8 || dz == 2 {
+                "minecraft:stripped_spruce_wood"
+            } else {
+                "minecraft:spruce_planks"
+            };
+            put(dx, 5, dz, mat);
         }
-    }
-    // Safety railing along open 2nd-floor stairwell edge (x = 4, z = -4..=0)
-    for dz in -4..=0 {
-        put(4, 6, dz, "minecraft:spruce_fence");
     }
 
     // Attic Floor Slab (dy = 10) — leave clear attic stairwell cutout over x = 2..=3, z = -4..=0!
@@ -1749,7 +2051,12 @@ pub fn build_pine_hollow_world_blocks(origin: IVec3) -> Vec<(IVec3, String)> {
             if (2..=3).contains(&dx) && (-4..=0).contains(&dz) {
                 continue;
             }
-            put(dx, 10, dz, "minecraft:dark_oak_planks");
+            let mat = if (-1..=1).contains(&dx) && (-7..=1).contains(&dz) {
+                "minecraft:stripped_spruce_wood"
+            } else {
+                "minecraft:dark_oak_planks"
+            };
+            put(dx, 10, dz, mat);
         }
     }
 
@@ -1795,10 +2102,28 @@ pub fn build_pine_hollow_world_blocks(origin: IVec3) -> Vec<(IVec3, String)> {
             }
         }
     }
-    // Stone chimney rising out past roof on West side (x = -7, z = -3, dy = 10..=16)
+    // Stone & deepslate chimney rising out past roof on West side (x = -7, z = -3..-2, dy = 10..=16)
     for dy in 10..=16 {
-        put(-7, dy, -3, "minecraft:stone_bricks");
-        put(-7, dy, -2, "minecraft:stone_bricks");
+        put(
+            -7,
+            dy,
+            -3,
+            if dy % 2 == 0 {
+                "minecraft:deepslate_bricks"
+            } else {
+                "minecraft:stone_bricks"
+            },
+        );
+        put(
+            -7,
+            dy,
+            -2,
+            if dy % 2 == 1 {
+                "minecraft:deepslate_bricks"
+            } else {
+                "minecraft:stone_bricks"
+            },
+        );
     }
 
     // 4e. 1st-Floor -> 2nd-Floor Walkable Staircase (x = 5..=6, climbing North z = 0..-4, y = 1..=5!)
@@ -1807,114 +2132,318 @@ pub fn build_pine_hollow_world_blocks(origin: IVec3) -> Vec<(IVec3, String)> {
         let dy = 1 + step;
         for dx in 5..=6 {
             put(dx, dy, dz, "minecraft:spruce_stairs[facing=north]");
-            // Solid support underneath stair
-            if dy > 1 {
-                put(dx, dy - 1, dz, "minecraft:dark_oak_planks");
+            // Solid dark-oak support underneath stair treads
+            for fill_y in 1..dy {
+                put(dx, fill_y, dz, "minecraft:dark_oak_planks");
             }
         }
     }
+    // Modern dark-oak stair banister post at bottom + 2nd-floor safety rail overlooking stairwell
+    put(4, 1, 0, "minecraft:dark_oak_fence");
+    put(5, 6, 1, "minecraft:dark_oak_fence[east=true,west=true]");
+    put(6, 6, 1, "minecraft:dark_oak_fence[east=true,west=true]");
 
-    // 4f. 1st-Floor Interior Furnishings
-    // Front Door (closed initially)
+    // 4f. 1st-Floor Contemporary Cabin Living Room, Kitchen & Entryway
+    // Front Door (closed initially — exact `front_door_cell` at (0, 1..=2, 3))
     put(0, 1, 3, "minecraft:dark_oak_door[facing=north,half=lower,hinge=left,open=false,powered=false]");
     put(0, 2, 3, "minecraft:dark_oak_door[facing=north,half=upper,hinge=left,open=false,powered=false]");
-    // Stone fireplace + dying campfire on West wall
-    put(-6, 1, -4, "minecraft:stone_bricks");
-    put(-6, 2, -4, "minecraft:stone_bricks");
-    put(-6, 3, -4, "minecraft:stone_bricks");
-    put(-6, 1, -2, "minecraft:stone_bricks");
-    put(-6, 2, -2, "minecraft:stone_bricks");
-    put(-6, 3, -2, "minecraft:stone_bricks");
-    put(-6, 3, -3, "minecraft:stone_brick_slab[type=bottom]");
-    put(-6, 1, -3, "minecraft:campfire[lit=true]");
-    // Foyer side table (Clue #0 Note sits here!)
-    put(2, 1, 1, "minecraft:dark_oak_fence");
-    put(3, 1, 1, "minecraft:dark_oak_slab[type=top]");
-    put(2, 1, 2, "minecraft:bookshelf");
-    // Kitchen counters & sink along North wall (z = -8)
-    for dx in -5..=-1 {
-        put(dx, 1, -8, "minecraft:oak_planks");
-    }
-    put(-3, 1, -8, "minecraft:cauldron");
-    put(-5, 1, -8, "minecraft:furnace[facing=south]");
-    // Living room warm hanging lantern
-    put(-1, 4, -2, "minecraft:lantern[hanging=true]");
-    put(3, 4, -6, "minecraft:lantern[hanging=true]");
 
-    // 4g. 2nd-Floor Interior Partition, Bedroom, Clues & Attic Staircase Enclosure
-    // Partition wall between Master Bedroom (x = -6..=0) and Hallway (x = 2..=6) at x = 1
+    // Exposed Dark-Oak Coffered Timber Ceiling Beams (`dy = 4`, keeping stairwell `x=5..6, z=-4..0` clear!)
+    for dx in -6..=6 {
+        put(dx, 4, -6, "minecraft:dark_oak_log[axis=x]");
+    }
+    for dz in [-3, 0] {
+        for dx in -6..=4 {
+            put(dx, 4, dz, "minecraft:dark_oak_log[axis=x]");
+        }
+    }
     for dz in -8..=2 {
+        if !matches!(dz, -6 | -3 | 0) {
+            put(-4, 4, dz, "minecraft:stripped_dark_oak_log[axis=z]");
+            put(1, 4, dz, "minecraft:stripped_dark_oak_log[axis=z]");
+        }
+    }
+    // Recessed warm hanging lanterns inside the coffered timber ceiling bays
+    put(-2, 4, -2, "minecraft:lantern[hanging=true]"); // Living room center bay
+    put(0, 4, 1, "minecraft:lantern[hanging=true]"); // Foyer entry bay
+    put(3, 4, -7, "minecraft:lantern[hanging=true]"); // NE reading nook bay
+
+    // Modern Stone-Brick & Deepslate-Brick Hearth Fireplace (x = -6..-5, z = -4..-2)
+    put(-6, 1, -4, "minecraft:deepslate_bricks");
+    put(-6, 2, -4, "minecraft:stone_bricks");
+    put(-6, 3, -4, "minecraft:deepslate_bricks");
+    put(-6, 4, -4, "minecraft:stone_bricks");
+    put(-6, 1, -2, "minecraft:deepslate_bricks");
+    put(-6, 2, -2, "minecraft:stone_bricks");
+    put(-6, 3, -2, "minecraft:deepslate_bricks");
+    put(-6, 4, -2, "minecraft:stone_bricks");
+    put(-6, 3, -3, "minecraft:deepslate_brick_stairs[facing=west,half=top]");
+    put(-6, 4, -3, "minecraft:deepslate_bricks");
+    put(-6, 1, -3, "minecraft:campfire[lit=true]"); // Exact cell extinguished during SleepCinematic!
+    // Sleek dark-oak timber mantlepiece + warm candle & potted fern decor
+    put(-5, 2, -4, "minecraft:dark_oak_slab[type=top]");
+    put(-5, 2, -3, "minecraft:dark_oak_slab[type=top]");
+    put(-5, 2, -2, "minecraft:dark_oak_slab[type=top]");
+    put(-5, 3, -4, "minecraft:white_candle[candles=2,lit=true]");
+    put(-5, 3, -2, "minecraft:potted_fern");
+    // Firewood log rack tucked beside hearth
+    put(-6, 1, -1, "minecraft:spruce_log[axis=z]");
+    put(-6, 2, -1, "minecraft:dark_oak_slab[type=bottom]");
+
+    // Woven Carpet Area Rug (`dx = -5..=-1, dz = -5..=-2`) under CabinSofa & CoffeeTable
+    // (Leaves Box Drop Zone `dx = -4..=-2, dz = -1..=1` clean inlaid wood so golden drop marker shines!)
+    for dx in -5i32..=-1 {
+        for dz in -5i32..=-2 {
+            let is_edge = dx == -5 || dx == -1 || dz == -5 || dz == -2;
+            let carpet = if is_edge {
+                if (dx + dz).rem_euclid(2) == 0 {
+                    "minecraft:brown_carpet"
+                } else {
+                    "minecraft:light_gray_carpet"
+                }
+            } else {
+                "minecraft:red_carpet"
+            };
+            put(dx, 1, dz, carpet);
+        }
+    }
+
+    // Contemporary Cabin Kitchen Corner (x = -6..=1, z = -8..-6)
+    // NOTE: `(-6, 1..=3, -8)` is left 100% open air for `.bbmodel` `kitchen_fridge`!
+    put(-5, 1, -8, "minecraft:polished_deepslate"); // Countertop next to fridge
+    put(-5, 3, -8, "minecraft:barrel[facing=south]"); // Upper dark timber cabinet
+    put(-4, 1, -8, "minecraft:smoker[facing=south,lit=false]"); // Modern oven/range left
+    put(-4, 3, -8, "minecraft:deepslate_brick_stairs[facing=north,half=bottom]"); // Range hood
+    put(-4, 4, -8, "minecraft:polished_deepslate"); // Range flue
+    put(-3, 1, -8, "minecraft:blast_furnace[facing=south,lit=false]"); // Modern oven/range right
+    put(-3, 3, -8, "minecraft:deepslate_brick_stairs[facing=north,half=bottom]"); // Range hood
+    put(-3, 4, -8, "minecraft:polished_deepslate"); // Range flue
+    put(-2, 1, -8, "minecraft:cauldron"); // Kitchen sink
+    put(-2, 2, -8, "minecraft:tripwire_hook[attached=false,facing=south,powered=false]"); // Sink faucet
+    put(-1, 1, -8, "minecraft:polished_deepslate"); // Prep countertop
+    put(-1, 2, -8, "minecraft:flower_pot");
+    put(-1, 3, -8, "minecraft:spruce_trapdoor[facing=south,half=bottom,open=true]"); // Upper cabinet door panel
+    put(0, 1, -8, "minecraft:polished_deepslate"); // Corner countertop
+    put(0, 3, -8, "minecraft:barrel[facing=south]"); // Upper wood cabinet
+    put(1, 1, -8, "minecraft:dark_oak_planks");
+    put(1, 2, -8, "minecraft:potted_spruce_sapling");
+    // Sleek kitchen breakfast island (`dx = -3..=-1, dz = -6`) with cantilevered stone bar & hanging pendant!
+    put(-3, 1, -6, "minecraft:dark_oak_planks");
+    put(-3, 2, -6, "minecraft:white_candle[candles=2,lit=true]");
+    put(-2, 1, -6, "minecraft:barrel[facing=south]");
+    put(-1, 1, -6, "minecraft:smooth_stone_slab[type=top]");
+    put(-2, 3, -6, "minecraft:lantern[hanging=true]"); // Pendant hanging cleanly below `(-2, 4, -6)` timber beam!
+    put(-2, 4, -7, "minecraft:lantern[hanging=true]"); // Warm kitchen galley task light
+
+    // Sleek Entryway Foyer Console (`clues[0]` Foyer Note at `(2.5, 0.9, 1.0)`) & Mudroom Bench
+    put(2, 1, 1, "minecraft:dark_oak_slab[type=top]");
+    put(2, 1, 2, "minecraft:bookshelf");
+    put(2, 2, 2, "minecraft:potted_spruce_sapling");
+    put(3, 1, 2, "minecraft:spruce_stairs[facing=north,half=bottom]"); // Mudroom coat/shoe bench
+    put(4, 1, 2, "minecraft:dark_oak_planks");
+    put(4, 2, 2, "minecraft:lantern"); // Warm front-right window glow (visible from Title Screen!)
+    put(-5, 1, 2, "minecraft:dark_oak_planks");
+    put(-5, 2, 2, "minecraft:lantern"); // Warm front-left window glow (visible from Title Screen!)
+    put(-6, 1, 2, "minecraft:barrel[facing=up]");
+    put(-6, 2, 2, "minecraft:potted_fern");
+
+    // North-East Reading & Storage Nook (x = 3..=6, z = -8)
+    put(3, 1, -8, "minecraft:bookshelf");
+    put(3, 2, -8, "minecraft:chiseled_bookshelf");
+    put(4, 1, -8, "minecraft:spruce_slab[type=bottom]");
+    put(5, 1, -8, "minecraft:spruce_slab[type=bottom]");
+    put(6, 1, -8, "minecraft:barrel[facing=up]");
+    put(6, 2, -8, "minecraft:lantern");
+
+    // 4g. 2nd-Floor Cozy Contemporary Master Bedroom (`x = -6..-1, z = -8..-2`) + Gallery Hallway + Attic Stairs
+    // Master Bedroom East Partition Wall at `x = 0` (`z = -8..=-1`) with wide timber-framed doorway (`z = -6..=-5`)
+    for dz in -8..=-1 {
         for dy in 6..=9 {
-            // Wide doorway into Bedroom at z = -6..=-5, dy = 6..=8
             if (-6..=-5).contains(&dz) && (6..=8).contains(&dy) {
                 continue;
             }
-            put(1, dy, dz, "minecraft:spruce_planks");
+            let mat = if matches!(dz, -7 | -4 | -1) {
+                "minecraft:dark_oak_log"
+            } else if (-3..=-2).contains(&dz) && dy == 8 {
+                // Sleek contemporary clerestory transom letting warm bedroom glow into the gallery hallway!
+                "minecraft:glass_pane[north=true,south=true]"
+            } else {
+                "minecraft:spruce_planks"
+            };
+            put(0, dy, dz, mat);
         }
     }
-    // Master Bedroom furnishings (Bed at x = -5..-4, y = 6, z = -6!)
+    // Master Bedroom South Partition Wall at `z = -1` (`x = -6..=-1`)
+    for dx in -6..=-1 {
+        for dy in 6..=9 {
+            let mat = if dx == -6 || dx == -3 {
+                "minecraft:dark_oak_log"
+            } else {
+                "minecraft:spruce_planks"
+            };
+            put(dx, dy, -1, mat);
+        }
+    }
+    // Exposed 2nd-Floor Dark-Oak Timber Ceiling Beams (`dy = 9`, keeping attic stairwell cutout clear!)
+    for dx in -6..=-1 {
+        put(dx, 9, -7, "minecraft:dark_oak_log[axis=x]");
+        put(dx, 9, -3, "minecraft:dark_oak_log[axis=x]");
+    }
+    for dx in -6..=6 {
+        put(dx, 9, 1, "minecraft:dark_oak_log[axis=x]");
+    }
+
+    // Master Bedroom Furnishings: Bed (`bed_pos` at `(-4.5, 5.4, -6.0)`), Dark-Oak Headboard & Twin Nightstands
     put(-5, 6, -6, "minecraft:red_bed[facing=west,part=head]");
     put(-4, 6, -6, "minecraft:red_bed[facing=west,part=foot]");
+    put(-6, 6, -7, "minecraft:dark_oak_planks");
+    put(-6, 6, -6, "minecraft:dark_oak_planks");
+    put(-6, 7, -6, "minecraft:dark_oak_slab[type=bottom]"); // Contemporary timber headboard ledge
+    put(-6, 6, -5, "minecraft:dark_oak_planks");
+    // South Nightstand + Warm Bedside Lantern
     put(-5, 6, -5, "minecraft:dark_oak_planks");
-    put(-5, 7, -5, "minecraft:lantern"); // Warm bedside lantern
-    put(-5, 6, -8, "minecraft:bookshelf");
-    put(-4, 6, -8, "minecraft:bookshelf");
-    put(-2, 9, -4, "minecraft:lantern[hanging=true]");
-    // Bedroom rug
+    put(-5, 7, -5, "minecraft:lantern");
+    // North Nightstand — TOP (`(-5, 7, -7)`) kept 100% clear for `.bbmodel` `vintage_radio`!
+    put(-5, 6, -7, "minecraft:dark_oak_planks");
+    // Recessed North Window Reading Nook & Bookshelves
+    put(-6, 6, -8, "minecraft:bookshelf");
+    put(-6, 7, -8, "minecraft:bookshelf");
+    put(-4, 6, -8, "minecraft:spruce_slab[type=bottom]");
+    put(-3, 6, -8, "minecraft:spruce_slab[type=bottom]");
+    put(-2, 6, -8, "minecraft:bookshelf");
+    put(-2, 7, -8, "minecraft:chiseled_bookshelf");
+    put(-1, 6, -8, "minecraft:dark_oak_planks");
+    put(-1, 7, -8, "minecraft:potted_spruce_sapling");
+    // Contemporary Study Desk under West Forest Window (`dx = -6, dz = -4..-2`)
+    put(-6, 6, -4, "minecraft:spruce_stairs[facing=north,half=top]");
+    put(-6, 7, -4, "minecraft:white_candle[candles=1,lit=true]");
+    put(-6, 6, -3, "minecraft:dark_oak_slab[type=top]");
+    put(-6, 6, -2, "minecraft:spruce_stairs[facing=south,half=top]");
+    put(-6, 7, -2, "minecraft:potted_fern");
+    put(-5, 6, -3, "minecraft:spruce_stairs[facing=east,half=bottom]"); // Study chair
+    // Woven Bedroom Carpet Area Rug (`dx = -4..=-1, dz = -5..=-3`)
     for dx in -4..=-1 {
-        for dz in -4..=-1 {
-            put(dx, 5, dz, "minecraft:gray_wool");
+        for dz in -5..=-3 {
+            let is_border = dx == -4 || dx == -1 || dz == -5 || dz == -3;
+            put(
+                dx,
+                6,
+                dz,
+                if is_border {
+                    "minecraft:brown_carpet"
+                } else {
+                    "minecraft:gray_carpet"
+                },
+            );
         }
     }
+    put(-3, 9, -5, "minecraft:lantern[hanging=true]"); // Warm Master Bedroom hanging lantern
 
-    // Attic Stairwell Enclosure (x = 2..=3, z = -4..=1) with Attic Door at (2, 6..=7, 1)!
+    // 2nd-Floor North Gallery Landing (Wall Portrait at `(3.0, 6.0, -7.91)` on solid `dx = 2..=3, dz = -9` wall!)
+    put(3, 9, -7, "minecraft:lantern[hanging=true]"); // Gallery overhead spotlight for Scratched Portrait!
+    put(1, 9, -2, "minecraft:lantern[hanging=true]"); // Gallery corridor ceiling lantern
+    for dx in 2..=4 {
+        put(dx, 6, -7, "minecraft:light_gray_carpet");
+        put(dx, 6, -6, "minecraft:brown_carpet");
+    }
+
+    // 2nd-Floor South Gallery Lounge (`x = -6..=1, z = 0..=2`) overlooking front yard & Attic Door!
+    put(-6, 6, 2, "minecraft:dark_oak_planks");
+    put(-6, 7, 2, "minecraft:lantern"); // Warm 2nd-floor front-left window glow!
+    put(-5, 6, 2, "minecraft:bookshelf");
+    put(-4, 6, 2, "minecraft:spruce_slab[type=bottom]"); // Panoramic window reading bench
+    put(-3, 6, 2, "minecraft:spruce_slab[type=bottom]");
+    put(-2, 6, 2, "minecraft:dark_oak_planks");
+    put(-2, 7, 2, "minecraft:potted_spruce_sapling");
+    for dx in -4..=-2 {
+        put(dx, 6, 1, "minecraft:gray_carpet");
+    }
+    put(5, 6, 2, "minecraft:dark_oak_planks");
+    put(5, 7, 2, "minecraft:lantern"); // Warm 2nd-floor front-right window glow!
+
+    // Attic Stairwell Enclosure (`x = 2..=3, z = -4..=1`) with framed Attic Door at `(2, 6..=7, 1)`!
     for dz in -4..=0 {
         for dy in 6..=9 {
-            put(4, dy, dz, "minecraft:spruce_planks"); // Separates attic stairs from 1st->2nd stairwell
+            // Solid wall separating attic stairwell from 1st->2nd stairwell
+            let mat = if dz == -4 || dz == 0 {
+                "minecraft:dark_oak_log"
+            } else {
+                "minecraft:spruce_planks"
+            };
+            put(4, dy, dz, mat);
         }
     }
-    put(3, 6, 1, "minecraft:spruce_planks");
-    put(3, 7, 1, "minecraft:spruce_planks");
-    put(2, 8, 1, "minecraft:spruce_planks");
-    put(3, 8, 1, "minecraft:spruce_planks");
+    // Framed Attic Door portal at `z = 1` (exact `attic_door_cell` at `(2, 6, 1)`)
+    put(3, 6, 1, "minecraft:dark_oak_log");
+    put(3, 7, 1, "minecraft:dark_oak_log");
+    put(3, 8, 1, "minecraft:dark_oak_log");
+    put(3, 9, 1, "minecraft:dark_oak_log");
+    put(2, 8, 1, "minecraft:dark_oak_log[axis=x]");
     put(2, 9, 1, "minecraft:spruce_planks");
-    put(3, 9, 1, "minecraft:spruce_planks");
     put(2, 6, 1, "minecraft:dark_oak_door[facing=north,half=lower,hinge=left,open=false,powered=false]");
     put(2, 7, 1, "minecraft:dark_oak_door[facing=north,half=upper,hinge=left,open=false,powered=false]");
-    put(2, 8, 2, "minecraft:lantern[hanging=true]"); // Eerie hallway landing lantern
+    put(2, 9, 2, "minecraft:lantern[hanging=true]"); // Eerie hallway landing lantern framing Attic Door
 
-    // 2nd-Floor -> Attic Walkable Staircase (x = 2..=3, climbing North z = 0..-4, dy = 6..=10!)
+    // 2nd-Floor -> Attic Walkable Staircase (`x = 2..=3`, climbing North `z = 0..-4`, `dy = 6..=10`!)
     for step in 0..5 {
         let dz = -step;
         let dy = 6 + step;
         for dx in 2..=3 {
             put(dx, dy, dz, "minecraft:spruce_stairs[facing=north]");
+            // Solid enclosure beneath attic stair treads so the locked Attic Door truly seals the attic!
+            for fill_y in 6..dy {
+                put(dx, fill_y, dz, "minecraft:spruce_planks");
+            }
+        }
+        // Slim vertical timber paneling along East edge of Gallery Corridor (`dx = 1`) sealing the
+        // side of the attic stairs while keeping `0.81` blocks of clear corridor width!
+        for panel_y in dy..=9 {
+            put(1, panel_y, dz, "minecraft:spruce_trapdoor[facing=west,half=bottom,open=true]");
         }
     }
 
-    // 4h. The Creepy Attic Interior (dy = 11..=16)
-    // Safety railing beside attic stairwell opening
+    // 4h. The Vaulted A-Frame Timber Attic (`dy = 11..=16`)
+    // Safety railings cleanly framing the attic stairwell opening
     for dz in -4..=0 {
-        put(1, 11, dz, "minecraft:dark_oak_fence");
+        put(1, 11, dz, "minecraft:dark_oak_fence[north=true,south=true]");
+        put(4, 11, dz, "minecraft:dark_oak_fence[north=true,south=true]");
     }
-    // Dusty old storage crates, barrels, cobwebs & flickering hanging attic lantern right behind front gable window!
+    put(2, 11, 1, "minecraft:dark_oak_fence[east=true,west=true]");
+    put(3, 11, 1, "minecraft:dark_oak_fence[east=true,west=true]");
+    // Vaulted A-frame dark-oak timber rafters, ridge beam & knee-wall posts
+    for dz in -8..=2 {
+        put(0, 16, dz, "minecraft:dark_oak_log[axis=z]");
+    }
+    for dz in [-6, -3, 0] {
+        for dx in -2..=2 {
+            put(dx, 15, dz, "minecraft:dark_oak_log[axis=x]");
+        }
+        put(-5, 11, dz, "minecraft:stripped_dark_oak_log");
+        put(5, 11, dz, "minecraft:stripped_dark_oak_log");
+    }
+    // Dusty storage barrels, antique attic trunks & cobwebs (leaving center corridor `x = -1..=1`
+    // and `.bbmodel` `attic_trunk_mirror` spot around `(-2.35, 10.0, -0.35)` completely clear!)
     put(-4, 11, -7, "minecraft:barrel[facing=up]");
     put(-3, 11, -7, "minecraft:barrel[facing=up]");
     put(-4, 12, -7, "minecraft:cobweb");
+    put(-4, 11, -4, "minecraft:chest[facing=east]"); // Antique storage trunk beside cracked mirror
     put(-4, 11, 1, "minecraft:barrel[facing=up]");
     put(-3, 11, 2, "minecraft:chest[facing=north]");
+    put(3, 11, -7, "minecraft:barrel[facing=up]");
+    put(4, 11, -7, "minecraft:barrel[facing=up]");
+    put(4, 11, -6, "minecraft:chest[facing=west]");
     put(4, 11, 1, "minecraft:barrel[facing=up]");
+    put(4, 11, 2, "minecraft:barrel[facing=up]");
+    put(4, 12, 2, "minecraft:barrel[facing=up]");
     put(-3, 13, 2, "minecraft:cobweb");
     put(3, 13, 2, "minecraft:cobweb");
     put(-2, 14, -4, "minecraft:cobweb");
     put(2, 14, -6, "minecraft:cobweb");
-    // Dark oak overhead crossbeams
-    for dz in [-6, -2, 1] {
-        for dx in -2..=2 {
-            put(dx, 15, dz, "minecraft:dark_oak_log[axis=x]");
-        }
-    }
-    // Eerie hanging attic lantern near the front gable window (visible from Title Screen!)
+    put(4, 12, 1, "minecraft:cobweb");
+    // Flickering front gable window sill + eerie cyan soul lantern & chained hanging lantern (Title Screen beacon!)
+    put(0, 11, 2, "minecraft:dark_oak_slab[type=top]");
+    put(0, 12, 2, "minecraft:soul_lantern");
+    put(0, 15, 2, "minecraft:iron_chain[axis=y]");
     put(0, 14, 2, "minecraft:lantern[hanging=true]");
 
     blocks
@@ -2553,5 +3082,206 @@ mod tests {
         }
         assert!(scare_fired, "jumpscare audio cue should trigger");
         assert_eq!(eng.phase, HorrorPhase::Ending);
+    }
+
+    #[test]
+    fn interior_prop_placements_cover_all_seven_props_cleanly_inside_house() {
+        use std::collections::{HashMap, HashSet};
+
+        let origin = IVec3::new(0, 64, 0);
+        let eng = HorrorEngine::new(origin);
+        let base = eng.base_pos();
+        let blocks = build_pine_hollow_world_blocks(origin);
+        let mut world: HashMap<IVec3, &str> = HashMap::with_capacity(blocks.len());
+        for (pos, state) in &blocks {
+            world.insert(*pos, state.as_str());
+        }
+
+        // Verify contemporary cabin architectural upgrades & 26.3-valid block IDs
+        for required in [
+            "deepslate_bricks",
+            "polished_deepslate",
+            "smoker",
+            "blast_furnace",
+            "tripwire_hook",
+            "white_candle",
+            "red_carpet",
+            "brown_carpet",
+            "light_gray_carpet",
+            "gray_carpet",
+            "stripped_spruce_wood",
+            "stripped_dark_oak_log",
+            "potted_spruce_sapling",
+            "potted_fern",
+            "iron_chain",
+        ] {
+            assert!(
+                world.values().any(|b| b.contains(required)),
+                "contemporary cabin interior must include `{required}`"
+            );
+        }
+        assert!(
+            !world.values().any(|b| *b == "minecraft:chain" || b.starts_with("minecraft:chain[")),
+            "Minecraft 26.3 uses `minecraft:iron_chain`, never legacy `minecraft:chain`"
+        );
+
+        // Verify all 7 `.bbmodel` props are placed cleanly inside the cabin without clipping!
+        let props = eng.interior_prop_placements();
+        assert_eq!(props.len(), 7, "all 7 contemporary cabin props must be placed");
+        let unique_kinds: HashSet<HorrorPropKind> = props.iter().map(|p| p.kind).collect();
+        assert_eq!(unique_kinds.len(), 7, "every HorrorPropKind must appear exactly once");
+
+        for p in &props {
+            let rel = p.position - base;
+            assert!(
+                rel.x >= -6.0 && rel.x <= 6.8 && rel.z >= -8.0 && rel.z <= 2.8,
+                "{:?} at rel {:?} must stay strictly inside cabin interior bounds",
+                p.kind,
+                rel
+            );
+            assert!(
+                rel.y >= 0.0 && rel.y <= 13.0 && p.scale > 0.5 && p.scale <= 1.5,
+                "{:?} height/scale invalid: rel={:?}, scale={}",
+                p.kind,
+                rel,
+                p.scale
+            );
+
+            // Center voxel at prop base (+0.15m) must be air or thin carpet (zero wall/counter clipping!)
+            let sample_cell = IVec3::new(
+                p.position.x.floor() as i32,
+                (p.position.y + 0.15).floor() as i32,
+                p.position.z.floor() as i32,
+            );
+            let occ = world.get(&sample_cell).copied().unwrap_or("minecraft:air");
+            assert!(
+                occ == "minecraft:air" || occ.contains("carpet"),
+                "{:?} clips into non-open block `{occ}` at cell {:?}",
+                p.kind,
+                sample_cell
+            );
+
+            // Must not overlap Box Drop Zone or Attic Anomaly!
+            assert!(
+                p.position.distance(eng.drop_zone_center) >= 1.5,
+                "{:?} overlaps Box Drop Zone",
+                p.kind
+            );
+            assert!(
+                p.position.distance(eng.entity_position) >= 1.8,
+                "{:?} overlaps Attic Anomaly",
+                p.kind
+            );
+        }
+
+        // Verify pairs on the same floor never overlap each other
+        for i in 0..props.len() {
+            for j in (i + 1)..props.len() {
+                let dy = (props[i].position.y - props[j].position.y).abs();
+                if dy < 2.0 {
+                    let horiz = Vec3::new(
+                        props[i].position.x - props[j].position.x,
+                        0.0,
+                        props[i].position.z - props[j].position.z,
+                    )
+                    .length();
+                    assert!(
+                        horiz >= 1.4,
+                        "{:?} and {:?} are too close on the same floor ({horiz:.2}m)",
+                        props[i].kind,
+                        props[j].kind
+                    );
+                }
+            }
+        }
+
+        // Verify VintageRadio rests directly atop the solid North nightstand block (-5, 6, -7)
+        let radio = props.iter().find(|p| p.kind == HorrorPropKind::VintageRadio).unwrap();
+        let under_radio = IVec3::new(
+            radio.position.x.floor() as i32,
+            (radio.position.y - 0.5).floor() as i32,
+            radio.position.z.floor() as i32,
+        );
+        assert_eq!(
+            world.get(&under_radio).copied(),
+            Some("minecraft:dark_oak_planks"),
+            "VintageRadio must sit directly atop the dark-oak nightstand"
+        );
+        assert!(radio.emit_light.is_some(), "VintageRadio dial should emit warm light");
+
+        // Verify FloorLamp & CoffeeTable emit warm interior point lights
+        let lamp = props.iter().find(|p| p.kind == HorrorPropKind::FloorLamp).unwrap();
+        let table = props.iter().find(|p| p.kind == HorrorPropKind::CoffeeTable).unwrap();
+        assert!(lamp.emit_light.is_some(), "FloorLamp must emit warm light");
+        assert!(table.emit_light.is_some(), "CoffeeTable candle must emit warm light");
+
+        // Verify WallPortrait aligns cleanly with Clue #1 (Scratched Portrait)
+        let portrait = props.iter().find(|p| p.kind == HorrorPropKind::WallPortrait).unwrap();
+        assert!(
+            portrait.position.distance(eng.clues[1].position) < 0.85,
+            "clues[1] (Scratched Portrait) must match WallPortrait placement"
+        );
+    }
+
+    #[test]
+    fn smooth_locomotion_filters_20hz_ticks_and_animates_flashlight_equip() {
+        let mut eng = HorrorEngine::new(IVec3::new(0, 64, 0));
+        eng.phase = HorrorPhase::Act2ExploreDusk;
+        eng.dusk_progress_01 = 0.5;
+
+        // Verify balanced Act 2 & Act 3 PostFX values
+        let fx2 = eng.postfx_frame();
+        assert!((fx2.vignette - (0.34 + 0.5 * 0.20)).abs() < 1e-4);
+
+        eng.phase = HorrorPhase::Act3MidnightAttic;
+        eng.entity_glitch_level = 0.5;
+        let fx3 = eng.postfx_frame();
+        assert!((fx3.exposure - (-0.02)).abs() < 1e-4);
+        assert!((fx3.vignette - (0.30 + 0.5 * 0.20)).abs() < 1e-4);
+
+        // Toggle flashlight ON and verify smooth 0.0 -> 1.0 equip raise
+        assert_eq!(eng.flashlight_equip_01, 0.0);
+        let _ = eng.toggle_flashlight();
+        assert!(eng.flashlight_on);
+
+        // Simulate 60 FPS rendering with 20 Hz entity position ticks (advances every 3rd frame)
+        let mut pos = eng.base_pos() + Vec3::new(0.0, 0.0, 2.0);
+        eng.last_player_pos = pos;
+        let dt = 1.0 / 60.0;
+        let mut steady_samples = Vec::new();
+        for frame in 0..90 {
+            if frame % 3 == 0 {
+                pos.z -= 4.3 * (3.0 * dt); // 4.3 blocks/s walking speed quantized to 20 Hz!
+            }
+            let _ = eng.step(dt, pos, 180.0, 0.0);
+            if frame >= 45 {
+                steady_samples.push(eng.walk_speed_smooth);
+            }
+        }
+        let min_s = steady_samples.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_s = steady_samples.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            min_s > 0.85 && max_s < 1.15 && (max_s - min_s) < 0.08,
+            "20 Hz tick walking should stay butter-smooth around 1.0 without spikes: min={min_s:.3}, max={max_s:.3}"
+        );
+        assert!(
+            eng.flashlight_equip_01 > 0.98,
+            "flashlight_equip_01 should smoothly raise toward 1.0 (got {})",
+            eng.flashlight_equip_01
+        );
+
+        // Also verify `step_smooth_locomotion` with exact sub-tick render camera + teleport guard
+        let mut cam = pos + Vec3::new(0.0, 1.62, 0.0);
+        eng.step_smooth_locomotion(dt, cam);
+        for _ in 0..30 {
+            cam.z -= 4.3 * dt;
+            eng.step_smooth_locomotion(dt, cam);
+        }
+        assert!(eng.walk_speed_smooth > 0.85 && eng.walk_speed_smooth < 1.15);
+
+        // Sudden teleport should NOT spike walk_speed_smooth above 1.2!
+        cam += Vec3::new(20.0, 0.0, 0.0);
+        eng.step_smooth_locomotion(dt, cam);
+        assert!(eng.walk_speed_smooth <= 1.15);
     }
 }

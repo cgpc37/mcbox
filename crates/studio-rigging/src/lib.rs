@@ -1,5 +1,7 @@
 //! Blockbench (`.bbmodel`) importer, Minecraft 64x64 skin UV atlas, and 2-Bone IK solver.
 
+#![forbid(unsafe_code)]
+
 pub mod skin;
 
 use glam::{Mat4, Quat, Vec3};
@@ -7,6 +9,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
+
+/// Canonical 6-face index order matching `push_entity_box_uv` and [`skin::BoxFaceUvs`]:
+/// - `0`: `+Z` (Blockbench `"south"`, front)
+/// - `1`: `-Z` (Blockbench `"north"`, back)
+/// - `2`: `+X` (Blockbench `"east"`, left)
+/// - `3`: `-X` (Blockbench `"west"`, right)
+/// - `4`: `+Y` (Blockbench `"up"`, top)
+/// - `5`: `-Y` (Blockbench `"down"`, bottom)
+pub const FACE_SOUTH_POS_Z: usize = 0;
+pub const FACE_NORTH_NEG_Z: usize = 1;
+pub const FACE_EAST_POS_X: usize = 2;
+pub const FACE_WEST_NEG_X: usize = 3;
+pub const FACE_UP_POS_Y: usize = 4;
+pub const FACE_DOWN_NEG_Y: usize = 5;
 
 /// A single cuboid element inside a Blockbench model (already converted to block units: 16 px = 1.0).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -23,10 +39,12 @@ pub struct ModelCube {
     pub rotation_deg: Vec3,
     /// Preview tint color `[r, g, b]` in `0.0..=1.0`.
     pub color: [f32; 3],
-    /// Optional per-face sampled RGB colors `[+X, -X, +Y, -Y, +Z, -Z]` from `embedded_texture`.
+    /// Optional per-face sampled RGB colors in canonical `push_entity_box_uv` order:
+    /// `[+Z (south), -Z (north), +X (east), -X (west), +Y (up), -Y (down)]`.
     #[serde(default)]
     pub face_colors: Option<[[f32; 3]; 6]>,
-    /// Normalized per-face UV rects `[+X, -X, +Y, -Y, +Z, -Z]` in `0.0..=1.0` when `.bbmodel` has UVs.
+    /// Normalized per-face UV rects `[u0, v0, u1, v1]` in `0.0..=1.0` in canonical
+    /// `push_entity_box_uv` order: `[+Z (south), -Z (north), +X (east), -X (west), +Y (up), -Y (down)]`.
     #[serde(default)]
     pub face_uvs: Option<[[f32; 4]; 6]>,
 }
@@ -70,9 +88,13 @@ pub struct PosedCube {
     pub world_matrix: Mat4,
     pub size: Vec3,
     pub color: [f32; 3],
+    /// Per-face RGB colors `[0..1]` sampled from `embedded_texture` in canonical
+    /// `push_entity_box_uv` order: `[+Z (south), -Z (north), +X (east), -X (west), +Y (up), -Y (down)]`.
     pub face_colors: Option<[[f32; 3]; 6]>,
     pub cube_name: String,
     pub bone_name: String,
+    /// Normalized per-face UV rects `[u0, v0, u1, v1]` in canonical `push_entity_box_uv` order:
+    /// `[+Z (south), -Z (north), +X (east), -X (west), +Y (up), -Y (down)]`.
     pub face_uvs: Option<[[f32; 4]; 6]>,
 }
 
@@ -195,20 +217,13 @@ impl CustomModel {
             let center = (from + to) * 0.5;
             let origin = Vec3::from_array(el.origin) / 16.0;
             let face_uvs = parse_bb_face_uvs(&el.faces, res_w, res_h);
-            let face_colors = embedded_texture
+            let sampled = embedded_texture
                 .as_ref()
                 .zip(face_uvs)
-                .map(|(tex, uvs)| sample_face_colors_from_texture(tex, uvs));
-            let color = face_colors
-                .map(|fc| {
-                    let mut sum = [0.0f32; 3];
-                    for c in fc {
-                        sum[0] += c[0];
-                        sum[1] += c[1];
-                        sum[2] += c[2];
-                    }
-                    [sum[0] / 6.0, sum[1] / 6.0, sum[2] / 6.0]
-                })
+                .and_then(|(tex, uvs)| sample_face_colors_from_texture(tex, uvs));
+            let face_colors = sampled.map(|(fc, _)| fc);
+            let color = sampled
+                .map(|(_, avg)| avg)
                 .unwrap_or(BLOCKBENCH_PALETTE[el.color % BLOCKBENCH_PALETTE.len()]);
 
             if !el.uuid.is_empty() {
@@ -449,10 +464,11 @@ pub fn solve_two_bone_ik(
     }
 }
 
-/// Extracts normalized `[u0, v0, u1, v1]` face UVs for `[+X, -X, +Y, -Y, +Z, -Z]` from a Blockbench `faces` object.
+/// Extracts normalized `[u0, v0, u1, v1]` face UVs in canonical `push_entity_box_uv` order:
+/// `[+Z (south), -Z (north), +X (east), -X (west), +Y (up), -Y (down)]`.
 fn parse_bb_face_uvs(faces: &Value, res_w: f32, res_h: f32) -> Option<[[f32; 4]; 6]> {
     let obj = faces.as_object()?;
-    let keys = ["east", "west", "up", "down", "south", "north"];
+    let keys = ["south", "north", "east", "west", "up", "down"];
     let mut out = [[0.0f32, 0.0, 1.0, 1.0]; 6];
     let mut found_any = false;
     for (idx, k) in keys.iter().enumerate() {
@@ -470,26 +486,36 @@ fn parse_bb_face_uvs(faces: &Value, res_w: f32, res_h: f32) -> Option<[[f32; 4];
     found_any.then_some(out)
 }
 
-/// Samples average RGB `[0..1]` colors for each of the 6 faces from an embedded `.bbmodel` texture.
+/// Samples alpha-weighted average RGB `[0..1]` colors for each of the 6 faces from an embedded
+/// `.bbmodel` PNG texture in canonical `push_entity_box_uv` order:
+/// `[+Z (south), -Z (north), +X (east), -X (west), +Y (up), -Y (down)]`.
+///
+/// Pixels with alpha `< 16` are ignored so transparent margins never bleed into face colors.
+/// Faces with zero visible pixels inherit the average of the cube's visible faces; if all 6 faces
+/// are fully transparent, returns `None` so the caller can fall back to the element palette tint.
 fn sample_face_colors_from_texture(
     tex: &EmbeddedTexture,
     face_uvs: [[f32; 4]; 6],
-) -> [[f32; 3]; 6] {
-    let mut out = [[0.75f32; 3]; 6];
+) -> Option<([[f32; 3]; 6], [f32; 3])> {
     if tex.width == 0 || tex.height == 0 || tex.rgba.len() < (tex.width * tex.height * 4) as usize {
-        return out;
+        return None;
     }
     let w = tex.width as i32;
     let h = tex.height as i32;
+    let mut sampled: [Option<[f32; 3]>; 6] = [None; 6];
+
     for (idx, uv) in face_uvs.iter().enumerate() {
         let u0 = uv[0].min(uv[2]).clamp(0.0, 1.0);
         let u1 = uv[0].max(uv[2]).clamp(0.0, 1.0);
         let v0 = uv[1].min(uv[3]).clamp(0.0, 1.0);
         let v1 = uv[1].max(uv[3]).clamp(0.0, 1.0);
-        let x0 = ((u0 * w as f32).floor() as i32).clamp(0, w - 1);
-        let x1 = ((u1 * w as f32).ceil() as i32).clamp(x0 + 1, w);
-        let y0 = ((v0 * h as f32).floor() as i32).clamp(0, h - 1);
-        let y1 = ((v1 * h as f32).ceil() as i32).clamp(y0 + 1, h);
+        if (u1 - u0) < 1e-6 || (v1 - v0) < 1e-6 {
+            continue;
+        }
+        let x0 = ((u0 * w as f32 + 1e-4).floor() as i32).clamp(0, w - 1);
+        let x1 = ((u1 * w as f32 - 1e-4).ceil() as i32).clamp(x0 + 1, w);
+        let y0 = ((v0 * h as f32 + 1e-4).floor() as i32).clamp(0, h - 1);
+        let y1 = ((v1 * h as f32 - 1e-4).ceil() as i32).clamp(y0 + 1, h);
 
         let mut r_sum = 0.0f64;
         let mut g_sum = 0.0f64;
@@ -498,10 +524,11 @@ fn sample_face_colors_from_texture(
         for y in y0..y1 {
             for x in x0..x1 {
                 let off = ((y * w + x) * 4) as usize;
-                let a = f64::from(tex.rgba[off + 3]) / 255.0;
-                if a <= 0.01 {
+                let alpha_u8 = tex.rgba[off + 3];
+                if alpha_u8 < 16 {
                     continue;
                 }
+                let a = f64::from(alpha_u8) / 255.0;
                 r_sum += f64::from(tex.rgba[off]) / 255.0 * a;
                 g_sum += f64::from(tex.rgba[off + 1]) / 255.0 * a;
                 b_sum += f64::from(tex.rgba[off + 2]) / 255.0 * a;
@@ -509,14 +536,37 @@ fn sample_face_colors_from_texture(
             }
         }
         if weight > 0.0 {
-            out[idx] = [
+            sampled[idx] = Some([
                 (r_sum / weight) as f32,
                 (g_sum / weight) as f32,
                 (b_sum / weight) as f32,
-            ];
+            ]);
         }
     }
-    out
+
+    let mut avg_sum = [0.0f32; 3];
+    let mut visible_faces = 0usize;
+    for rgb in sampled.into_iter().flatten() {
+        avg_sum[0] += rgb[0];
+        avg_sum[1] += rgb[1];
+        avg_sum[2] += rgb[2];
+        visible_faces += 1;
+    }
+    if visible_faces == 0 {
+        return None;
+    }
+    let avg = [
+        avg_sum[0] / visible_faces as f32,
+        avg_sum[1] / visible_faces as f32,
+        avg_sum[2] / visible_faces as f32,
+    ];
+    let mut out = [avg; 6];
+    for (idx, maybe_rgb) in sampled.into_iter().enumerate() {
+        if let Some(rgb) = maybe_rgb {
+            out[idx] = rgb;
+        }
+    }
+    Some((out, avg))
 }
 
 /// Compact standard RFC 4648 base64 decoder (zero external crate dependency).
@@ -604,8 +654,8 @@ mod tests {
         assert!(tex.rgba[3] > 0); // non-zero alpha decoded cleanly
 
         let uvs = model.cubes[0].face_uvs.expect("face UVs parsed");
-        assert_eq!(uvs[2], [0.5, 0.5, 1.0, 1.0]); // up face
-        assert_eq!(uvs[5], [0.0, 0.0, 0.5, 0.5]); // north face
+        assert_eq!(uvs[FACE_UP_POS_Y], [0.5, 0.5, 1.0, 1.0]); // up face (+Y)
+        assert_eq!(uvs[FACE_NORTH_NEG_Z], [0.0, 0.0, 0.5, 0.5]); // north face (-Z)
     }
 
     #[test]
@@ -622,6 +672,133 @@ mod tests {
         assert!((res.end_effector.distance(target)).abs() < 1e-4);
     }
 
+    fn encode_test_png_b64(width: u32, height: u32, rgba: &[u8]) -> String {
+        let mut png_bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png_bytes, width, height);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut writer = enc.write_header().expect("png header");
+            writer.write_image_data(rgba).expect("png data");
+        }
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut b64 = String::with_capacity(png_bytes.len().div_ceil(3) * 4);
+        for chunk in png_bytes.chunks(3) {
+            let b0 = u32::from(chunk[0]);
+            let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
+            let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            b64.push(TABLE[((n >> 18) & 63) as usize] as char);
+            b64.push(TABLE[((n >> 12) & 63) as usize] as char);
+            b64.push(if chunk.len() > 1 {
+                TABLE[((n >> 6) & 63) as usize] as char
+            } else {
+                '='
+            });
+            b64.push(if chunk.len() > 2 {
+                TABLE[(n & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+        b64
+    }
+
+    #[test]
+    fn samples_per_face_colors_in_canonical_order_and_ignores_transparent_alpha() {
+        // 8x4 PNG:
+        // Row 0..2: 6 opaque 1x2 strips (x=0..5) + 1 transparent strip (x=6..7, alpha=0 and alpha=10).
+        // Row 1 on x=0..5 has alpha=10 black bleed pixels that MUST be ignored (< 16 threshold).
+        let w = 8u32;
+        let h = 4u32;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        let expected: [[u8; 3]; 6] = [
+            [255, 0, 0],   // 0: south (+Z)
+            [0, 255, 0],   // 1: north (-Z)
+            [0, 0, 255],   // 2: east (+X)
+            [255, 255, 0], // 3: west (-X)
+            [0, 255, 255], // 4: up (+Y)
+            [255, 0, 255], // 5: down (-Y)
+        ];
+        for (x, rgb) in expected.iter().enumerate() {
+            // y = 0: fully opaque expected RGB
+            let off0 = x * 4;
+            rgba[off0..off0 + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+            // y = 1: low-alpha (< 16) black pixel that must be ignored
+            let off1 = (w as usize + x) * 4;
+            rgba[off1..off1 + 4].copy_from_slice(&[0, 0, 0, 10]);
+        }
+        // x = 6..8, y = 0..2: all transparent (< 16)
+        let b64 = encode_test_png_b64(w, h, &rgba);
+        let json = format!(
+            r#"{{
+                "name": "FaceOrderTest",
+                "resolution": {{ "width": 8, "height": 4 }},
+                "elements": [
+                    {{
+                        "uuid": "c1",
+                        "name": "six_face_cube",
+                        "from": [0, 0, 0],
+                        "to": [16, 16, 16],
+                        "faces": {{
+                            "south": {{ "uv": [0, 0, 1, 2] }},
+                            "north": {{ "uv": [1, 0, 2, 2] }},
+                            "east":  {{ "uv": [2, 0, 3, 2] }},
+                            "west":  {{ "uv": [3, 0, 4, 2] }},
+                            "up":    {{ "uv": [4, 0, 5, 2] }},
+                            "down":  {{ "uv": [5, 0, 6, 2] }}
+                        }}
+                    }},
+                    {{
+                        "uuid": "c2",
+                        "name": "transparent_cube",
+                        "from": [0, 0, 0],
+                        "to": [4, 4, 4],
+                        "color": 3,
+                        "faces": {{
+                            "south": {{ "uv": [6, 0, 8, 2] }},
+                            "north": {{ "uv": [6, 0, 8, 2] }},
+                            "east":  {{ "uv": [6, 0, 8, 2] }},
+                            "west":  {{ "uv": [6, 0, 8, 2] }},
+                            "up":    {{ "uv": [6, 0, 8, 2] }},
+                            "down":  {{ "uv": [6, 0, 8, 2] }}
+                        }}
+                    }}
+                ],
+                "textures": [{{ "name": "t.png", "source": "data:image/png;base64,{b64}" }}]
+            }}"#
+        );
+        let model = CustomModel::parse_bbmodel_str(&json).expect("valid bbmodel");
+        let posed = model.evaluate(Vec3::ZERO, Vec3::ZERO, &BTreeMap::new());
+        assert_eq!(posed.len(), 2);
+
+        let fc = posed[0].face_colors.expect("opaque faces sampled");
+        let indices = [
+            FACE_SOUTH_POS_Z,
+            FACE_NORTH_NEG_Z,
+            FACE_EAST_POS_X,
+            FACE_WEST_NEG_X,
+            FACE_UP_POS_Y,
+            FACE_DOWN_NEG_Y,
+        ];
+        for (idx, exp) in indices.into_iter().zip(expected) {
+            let got = fc[idx];
+            for ch in 0..3 {
+                assert!(
+                    (got[ch] - f32::from(exp[ch]) / 255.0).abs() < 1e-4,
+                    "face {idx} channel {ch}: expected {}, got {}",
+                    f32::from(exp[ch]) / 255.0,
+                    got[ch]
+                );
+            }
+        }
+
+        // Fully transparent cube gracefully yields `None` face_colors and keeps palette color
+        assert!(posed[1].face_colors.is_none());
+        assert_eq!(posed[1].color, BLOCKBENCH_PALETTE[3]);
+    }
+
     #[test]
     fn loads_pine_hollow_horror_bbmodel_assets_with_sampled_texture_colors() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -630,26 +807,68 @@ mod tests {
             .join("assets")
             .join("models")
             .join("horror");
-        for (file, min_cubes) in [
-            ("arrival_car.bbmodel", 20usize),
-            ("moving_box.bbmodel", 8usize),
-            ("attic_anomaly.bbmodel", 20usize),
-        ] {
-            let model = CustomModel::load_bbmodel(&root.join(file))
+        let expected_assets: [(&str, usize, Option<&str>); 11] = [
+            ("arrival_car.bbmodel", 20, None),
+            ("moving_box.bbmodel", 16, None),
+            ("attic_anomaly.bbmodel", 20, None),
+            ("tactical_flashlight.bbmodel", 30, Some("emissive_lens")),
+            ("cabin_sofa.bbmodel", 16, None),
+            ("coffee_table.bbmodel", 20, Some("emissive_flame")),
+            ("floor_lamp.bbmodel", 18, Some("emissive_shade")),
+            ("wall_painting_portrait.bbmodel", 12, None),
+            ("vintage_radio.bbmodel", 16, Some("emissive_dial")),
+            ("kitchen_fridge.bbmodel", 16, None),
+            ("attic_trunk_mirror.bbmodel", 20, None),
+        ];
+        for (file, min_cubes, required_emissive) in expected_assets {
+            let path = root.join(file);
+            let raw_bytes =
+                std::fs::read(&path).unwrap_or_else(|e| panic!("failed to read {file}: {e}"));
+            assert!(
+                !raw_bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
+                "{file} must be pure UTF-8 without BOM"
+            );
+            let model = CustomModel::load_bbmodel(&path)
                 .unwrap_or_else(|e| panic!("failed to load {file}: {e}"));
             assert!(
                 model.cubes.len() >= min_cubes,
                 "{file} expected >= {min_cubes} cubes, got {}",
                 model.cubes.len()
             );
+            let tex = model
+                .embedded_texture
+                .as_ref()
+                .unwrap_or_else(|| panic!("{file} must embed its Blockbench PNG texture"));
             assert!(
-                model.embedded_texture.is_some(),
-                "{file} must embed its Blockbench PNG texture"
+                tex.width >= 32 && tex.height >= 32,
+                "{file} embedded texture too small: {}x{}",
+                tex.width,
+                tex.height
+            );
+            assert!(
+                model.cubes.iter().all(|c| c.face_uvs.is_some()),
+                "{file} cubes should define per-face UVs"
             );
             assert!(
                 model.cubes.iter().all(|c| c.face_colors.is_some()),
                 "{file} cubes should sample RGB colors from embedded texture"
             );
+            let posed = model.evaluate(Vec3::ZERO, Vec3::ZERO, &BTreeMap::new());
+            assert_eq!(
+                posed.len(),
+                model.cubes.len(),
+                "{file} evaluate() must pose every cube in outliner hierarchy"
+            );
+            assert!(
+                posed.iter().all(|p| p.face_colors.is_some()),
+                "{file} PosedCube must expose sampled face_colors"
+            );
+            if let Some(em_name) = required_emissive {
+                assert!(
+                    posed.iter().any(|p| p.cube_name == em_name),
+                    "{file} missing required emissive cube `{em_name}`"
+                );
+            }
         }
     }
 }

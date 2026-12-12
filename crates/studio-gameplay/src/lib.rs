@@ -85,9 +85,9 @@ pub use fishing::{
 };
 pub use horror::{
     HorrorCameraPose, HorrorClue, HorrorEngine, HorrorInteractable, HorrorPhase, HorrorPostFxFrame,
-    HorrorStepEvents, HorrorUiAction, MovingBoxLocation, MovingBoxState,
-    build_pine_hollow_world_blocks, draw_horror_ending_overlay, draw_horror_hud_overlay,
-    draw_horror_title_overlay,
+    HorrorPropKind, HorrorPropPlacement, HorrorStepEvents, HorrorUiAction, MovingBoxLocation,
+    MovingBoxState, build_pine_hollow_world_blocks, draw_horror_ending_overlay,
+    draw_horror_hud_overlay, draw_horror_title_overlay,
 };
 pub use menu_hud::{
     EXTENSION_KEY as UI_CONFIG_EXTENSION_KEY, ExperienceUiConfig, HudLayoutConfig, MainMenuConfig,

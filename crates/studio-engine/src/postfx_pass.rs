@@ -180,6 +180,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let crt_bezel = clamp(u.crt_optics.w, 0.0, 1.0);
     let crt_flicker = clamp(u.crt_fx.x, 0.0, 1.0);
     let lcd_green_mix = clamp(u.crt_fx.y, 0.0, 1.0);
+    let flashlight_beam = clamp(u.crt_fx.z, 0.0, 1.5);
 
     let aspect = res.x / res.y;
     let aspect_inv = vec2<f32>(1.0 / aspect, 1.0);
@@ -498,6 +499,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     rgb = col;
 
+    // 17b. First-Person Tactical LED Flashlight Optical Cone (sub-tick crisp circular beam
+    // working seamlessly on top of BOTH Iris shader packs and vanilla Horizon terrain!)
+    if (flashlight_beam > 0.001 && !crt_outside) {
+        let f_delta = (uv - vec2<f32>(0.50, 0.49)) * vec2<f32>(aspect, 1.0);
+        let f_dist = length(f_delta);
+        let f_core = smoothstep(0.42, 0.05, f_dist);
+        let f_flood = smoothstep(0.76, 0.16, f_dist);
+        let f_cone = (f_core * 0.72 + f_flood * 0.34) * flashlight_beam;
+        let lifted = rgb * (1.0 + f_cone * 1.25)
+            + vec3<f32>(0.048, 0.045, 0.038) * f_core * flashlight_beam;
+        rgb = mix(rgb, lifted, clamp(f_core * 0.86 + f_flood * 0.42, 0.0, 1.0));
+    }
+
     // 18. Vignette & Rounded CRT TV Glass Bezel + Glass Reflection
     if (vignette > 0.001 && !crt_outside) {
         let v_pos = (uv - vec2<f32>(0.5, 0.5)) * vec2<f32>(1.15, 1.0);
@@ -576,6 +590,7 @@ pub struct PostFxGpuParams {
     pub crt_bezel: f32,
     pub crt_flicker: f32,
     pub lcd_green_mix: f32,
+    pub flashlight_beam: f32,
     pub custom_strength: f32,
 }
 
@@ -617,6 +632,7 @@ impl Default for PostFxGpuParams {
             crt_bezel: 0.0,
             crt_flicker: 0.0,
             lcd_green_mix: 0.0,
+            flashlight_beam: 0.0,
             custom_strength: 0.0,
         }
     }
@@ -671,6 +687,7 @@ impl PostFxGpuParams {
             crt_bezel: stack.crt_bezel,
             crt_flicker: stack.crt_flicker,
             lcd_green_mix: stack.lcd_green_mix,
+            flashlight_beam: 0.0,
             custom_strength: if stack.custom_wgsl_enabled {
                 stack.custom_strength
             } else {
@@ -754,7 +771,7 @@ impl PostFxUniforms {
                 p.crt_phosphor_mask,
                 p.crt_bezel,
             ],
-            crt_fx: [p.crt_flicker, p.lcd_green_mix, 0.0, 0.0],
+            crt_fx: [p.crt_flicker, p.lcd_green_mix, p.flashlight_beam, 0.0],
         }
     }
 

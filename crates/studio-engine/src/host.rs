@@ -26,12 +26,12 @@ use crate::mc_sound_prepare::McSoundImporter;
 use crate::mod_native_assets::{NativeModAssetsCache, push_animated_tv_screen_quads};
 use crate::overlay_geometry::{
     build_skinned_actor_vertices, pack_rgba8, push_agent_health_bar, push_bbmodel_shaded_cubes,
-    push_camera_frustum, push_camera_path, push_cave_fall_set_and_vfx, push_dashed_line,
-    push_doom_pickup, push_doom_projectile, push_dungeons_articulated_hero, push_dungeons_chest,
-    push_dungeons_click_marker, push_dungeons_enchanted_aura, push_dungeons_ground_ring,
-    push_dungeons_impact_spark, push_dungeons_lightning_bolt, push_dungeons_loot_drop,
-    push_dungeons_projectile, push_dungeons_slash_arc, push_dynamic_light_bulb,
-    push_entity_box_uv, push_first_person_carry_arms, push_first_person_flashlight,
+    push_bbmodel_viewspace_hand_cubes, push_camera_frustum, push_camera_path,
+    push_cave_fall_set_and_vfx, push_dashed_line, push_doom_pickup, push_doom_projectile,
+    push_dungeons_articulated_hero, push_dungeons_chest, push_dungeons_click_marker,
+    push_dungeons_enchanted_aura, push_dungeons_ground_ring, push_dungeons_impact_spark,
+    push_dungeons_lightning_bolt, push_dungeons_loot_drop, push_dungeons_projectile,
+    push_dungeons_slash_arc, push_dynamic_light_bulb, push_entity_box_uv,
     push_fishing_rod_and_line, push_glitched_anomaly_bbmodel, push_horror_drop_zone_marker,
     push_line, push_named_camera_gizmos,
     push_onion_skin_ghost, push_particle_emitter_quads, push_physics_block, push_portal_gizmo,
@@ -46,7 +46,8 @@ use crate::standalone_export::{export_standalone_bundle, export_world_standalone
 use crate::world_project::{load_world_studio_project, save_world_studio_project};
 use glam::{DVec3, IVec3, Mat4, Vec2, Vec3};
 use horizon_client::studio_host::{
-    StudioCameraOverride, StudioFrameInject, StudioGameBridge, StudioHost, StudioWorldProjectInfo,
+    StudioCameraOverride, StudioFirstPersonArmPose, StudioFirstPersonMode, StudioFrameInject,
+    StudioGameBridge, StudioHost, StudioSpotlight, StudioWorldProjectInfo,
     StudioWorldProjectRequest, StudioWorldTemplate,
 };
 use horizon_client_render::dynamic_light;
@@ -90,7 +91,8 @@ use studio_gameplay::{
     DungeonsClickMarkerKind, DungeonsEngine, DungeonsInput, DungeonsLootKind, DungeonsPhase,
     DungeonsTelegraphKind, DungeonsUiAction, FishSpecies,
     FishingEngine, FishingInput, FishingPhase,
-    GameDataSubTab, HorrorEngine, HorrorPhase, HorrorStepEvents, HudOverrideMode, InteractKey,
+    GameDataSubTab, HorrorEngine, HorrorPhase, HorrorPropKind, HorrorStepEvents, HudOverrideMode,
+    InteractKey,
     InteractionKind, ItemRarity, LaneRunnerConfig, ModeCameraOverride, MovingBoxLocation,
     PlayGamemode, PlayerControllerMode, RpgCommand, SideScrollerEngine, SideScrollerInput,
     SideScrollerPhase, SurferEngine, SurferInput, SurferObstacleKind, SurferPhase,
@@ -569,6 +571,15 @@ pub struct McRustStudioHost {
     horror_car_model: studio_rigging::CustomModel,
     horror_box_model: studio_rigging::CustomModel,
     horror_entity_model: studio_rigging::CustomModel,
+    horror_flashlight_model: studio_rigging::CustomModel,
+    horror_sofa_model: studio_rigging::CustomModel,
+    horror_table_model: studio_rigging::CustomModel,
+    horror_lamp_model: studio_rigging::CustomModel,
+    horror_portrait_model: studio_rigging::CustomModel,
+    horror_radio_model: studio_rigging::CustomModel,
+    horror_fridge_model: studio_rigging::CustomModel,
+    horror_mirror_model: studio_rigging::CustomModel,
+    horror_flashlight_light_cells: Vec<IVec3>,
     horror_stage_applied: bool,
     dungeons_chest_demo_staged: bool,
 
@@ -712,6 +723,39 @@ impl McRustStudioHost {
                 "../../../assets/models/horror/attic_anomaly.bbmodel"
             ))
             .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::WoodenCrate)),
+            horror_flashlight_model: studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+                "../../../assets/models/horror/tactical_flashlight.bbmodel"
+            ))
+            .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::WoodenCrate)),
+            horror_sofa_model: studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+                "../../../assets/models/horror/cabin_sofa.bbmodel"
+            ))
+            .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::WoodenCrate)),
+            horror_table_model: studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+                "../../../assets/models/horror/coffee_table.bbmodel"
+            ))
+            .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::WoodenCrate)),
+            horror_lamp_model: studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+                "../../../assets/models/horror/floor_lamp.bbmodel"
+            ))
+            .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::WoodenCrate)),
+            horror_portrait_model: studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+                "../../../assets/models/horror/wall_painting_portrait.bbmodel"
+            ))
+            .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::WoodenCrate)),
+            horror_radio_model: studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+                "../../../assets/models/horror/vintage_radio.bbmodel"
+            ))
+            .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::WoodenCrate)),
+            horror_fridge_model: studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+                "../../../assets/models/horror/kitchen_fridge.bbmodel"
+            ))
+            .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::WoodenCrate)),
+            horror_mirror_model: studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+                "../../../assets/models/horror/attic_trunk_mirror.bbmodel"
+            ))
+            .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::WoodenCrate)),
+            horror_flashlight_light_cells: Vec::new(),
             horror_stage_applied: false,
             dungeons_autoplay_elapsed: 0,
             dungeons_last_elapsed_s: 0.0,
@@ -3878,8 +3922,121 @@ impl McRustStudioHost {
         }
     }
 
+    fn clear_horror_flashlight_world_lights(&mut self, bridge: &mut StudioGameBridge<'_, '_>) {
+        if self.horror_flashlight_light_cells.is_empty() {
+            return;
+        }
+        let edits: Vec<(IVec3, String)> = self
+            .horror_flashlight_light_cells
+            .drain(..)
+            .filter(|cell| bridge.get_block_state(*cell).starts_with("minecraft:light"))
+            .map(|cell| (cell, "minecraft:air".to_owned()))
+            .collect();
+        if !edits.is_empty() {
+            let _ = bridge.bulk_edit_blocks_fast(&edits);
+        }
+    }
+
+    /// Places up to 3 invisible, zero-collision `minecraft:light[level=15]` blocks along the
+    /// live raycasted flashlight sightline (strictly inside verified air cells, restored cleanly
+    /// whenever the player moves, turns off `[T]`, or exits Pine Hollow) so the flashlight
+    /// illuminates dark stairs, walls, trees & the attic brilliantly in BOTH Iris shader packs
+    /// (Complementary/BSL with real shadows!) AND the vanilla Horizon renderer!
+    fn sync_horror_flashlight_world_lights(&mut self, bridge: &mut StudioGameBridge<'_, '_>) {
+        let active = self.state.horror_active
+            && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+            && self.state.horror_engine.flashlight_on
+            && self.state.horror_engine.phase.is_playable_first_person();
+        if !active {
+            self.clear_horror_flashlight_world_lights(bridge);
+            return;
+        }
+        let Some((eye, yaw, pitch)) = bridge.player_render_camera().or_else(|| {
+            bridge
+                .player_pose()
+                .map(|(p, y, pt)| (p + DVec3::new(0.0, 1.62, 0.0), y, pt))
+        }) else {
+            return;
+        };
+        let dir = Self::mc_look_direction(yaw, pitch);
+        let hit = bridge.raycast_world(eye, dir, 22.0);
+        let max_d = hit.as_ref().map_or(14.0, |h| h.distance);
+
+        let mut candidates: Vec<(IVec3, u8)> = Vec::with_capacity(3);
+        // 1. Immediate near fill in front of player (lights stairs, doorways & feet!)
+        let near_d = (max_d - 0.6).clamp(0.8, 2.2);
+        let near_p = eye + dir * near_d;
+        candidates.push((
+            IVec3::new(
+                near_p.x.floor() as i32,
+                near_p.y.floor() as i32,
+                near_p.z.floor() as i32,
+            ),
+            14,
+        ));
+        // 2. Mid-beam cone fill
+        if max_d > 4.2 {
+            let mid_p = eye + dir * (max_d * 0.52).min(7.5);
+            candidates.push((
+                IVec3::new(
+                    mid_p.x.floor() as i32,
+                    mid_p.y.floor() as i32,
+                    mid_p.z.floor() as i32,
+                ),
+                15,
+            ));
+        }
+        // 3. Exact aimed surface bounce (right in front of the hit wall/floor/portrait/attic!)
+        let tip_cell = if let Some(h) = &hit {
+            h.cell + h.normal
+        } else {
+            let far_p = eye + dir * 10.5;
+            IVec3::new(
+                far_p.x.floor() as i32,
+                far_p.y.floor() as i32,
+                far_p.z.floor() as i32,
+            )
+        };
+        candidates.push((tip_cell, 15));
+
+        let mut desired: Vec<(IVec3, u8)> = Vec::with_capacity(3);
+        for (cell, lvl) in candidates {
+            if desired.iter().any(|(c, _)| *c == cell) {
+                continue;
+            }
+            let cur = bridge.get_block_state(cell);
+            if cur == "minecraft:air"
+                || cur == "minecraft:cave_air"
+                || cur == "minecraft:void_air"
+                || cur.starts_with("minecraft:light")
+            {
+                desired.push((cell, lvl));
+            }
+        }
+        let desired_cells: Vec<IVec3> = desired.iter().map(|(c, _)| *c).collect();
+        if desired_cells == self.horror_flashlight_light_cells {
+            return;
+        }
+        let mut edits: Vec<(IVec3, String)> = Vec::new();
+        for old in &self.horror_flashlight_light_cells {
+            if !desired_cells.contains(old)
+                && bridge.get_block_state(*old).starts_with("minecraft:light")
+            {
+                edits.push((*old, "minecraft:air".to_owned()));
+            }
+        }
+        for (cell, lvl) in desired {
+            edits.push((cell, format!("minecraft:light[level={lvl}]")));
+        }
+        if !edits.is_empty() {
+            let _ = bridge.bulk_edit_blocks_fast(&edits);
+        }
+        self.horror_flashlight_light_cells = desired_cells;
+    }
+
     fn step_horror_runtime(&mut self, bridge: &mut StudioGameBridge<'_, '_>, dt: f32) {
         if !self.state.horror_active || self.state.runtime_mode != StudioRuntimeMode::PlayInHorizon {
+            self.clear_horror_flashlight_world_lights(bridge);
             return;
         }
         if !self.horror_stage_applied
@@ -3890,12 +4047,18 @@ impl McRustStudioHost {
             let ev = self.state.horror_engine.jump_to_stage(&stage);
             self.apply_horror_events(bridge, ev);
         }
+        if let Some((cam_eye, _, _)) = bridge.player_render_camera() {
+            self.state
+                .horror_engine
+                .step_smooth_locomotion(dt, cam_eye.as_vec3());
+        }
         let (pos, yaw, pitch) = bridge
             .player_pose()
             .map(|(p, y, pt)| (p.as_vec3(), y, pt))
             .unwrap_or((Vec3::new(0.2, 65.0, 12.8), 180.0, 0.0));
         let ev = self.state.horror_engine.step(dt, pos, yaw, pitch);
         self.apply_horror_events(bridge, ev);
+        self.sync_horror_flashlight_world_lights(bridge);
 
         // Drive live WGSL PostFX continuously from Pine Hollow's horror state!
         let fx = self.state.horror_engine.postfx_frame();
@@ -11623,43 +11786,47 @@ impl McRustStudioHost {
                     0.52,
                 ));
             }
-            // Live player flashlight beam (`[T]`)
-            if is_play
-                && h.flashlight_on
-                && h.phase.is_playable_first_person()
-                && let Some((p, yaw, pitch)) = bridge.player_pose()
-            {
-                let eye = p.as_vec3() + Vec3::new(0.0, 1.56, 0.0);
-                let dir = Self::mc_look_direction(yaw, pitch).as_vec3();
+            // Contemporary interior prop accent lights (Floor Lamp, Coffee Table candle, Vintage Radio dial)
+            for prop in h.interior_prop_placements() {
+                if let Some((rgb_hex, radius, intensity)) = prop.emit_light {
+                    let y_lift = match prop.kind {
+                        HorrorPropKind::FloorLamp => 1.85,
+                        HorrorPropKind::CoffeeTable => 0.62,
+                        HorrorPropKind::VintageRadio => 0.28,
+                        _ => 0.8,
+                    };
+                    let lp = prop.position + Vec3::new(0.0, y_lift, 0.0);
+                    raw_light_sources.push((
+                        [f64::from(lp.x), f64::from(lp.y), f64::from(lp.z)],
+                        rgb_hex,
+                        radius,
+                        intensity,
+                    ));
+                }
+            }
+            // Live real-time GPU directional Flashlight Spotlight Cone (`[T]`)!
+            // Attached directly to Horizon's exact sub-tick rendered camera (`follow_camera = true`)
+            // so the beam tracks at 60/120+ FPS with zero lag and illuminates dark rooms, stairs,
+            // forest paths & entities crisply out to 26 blocks!
+            if is_play && h.flashlight_on && h.phase.is_playable_first_person() {
                 let fl_flicker = if h.entity_glitch_level > 0.35
-                    && (self.elapsed_time * 34.0).sin() > 0.72
+                    && (self.elapsed_time * 34.0).sin() > 0.78
                 {
-                    0.22
+                    0.35
                 } else {
                     1.0
                 };
-                let far_pt = eye + dir * 4.2;
-                let near_pt = eye + dir * 1.4;
-                raw_light_sources.push((
-                    [
-                        f64::from(far_pt.x),
-                        f64::from(far_pt.y),
-                        f64::from(far_pt.z),
-                    ],
-                    0x00EB_F2FF,
-                    12.5,
-                    1.15 * fl_flicker,
-                ));
-                raw_light_sources.push((
-                    [
-                        f64::from(near_pt.x),
-                        f64::from(near_pt.y),
-                        f64::from(near_pt.z),
-                    ],
-                    0x00F2_F7FF,
-                    6.0,
-                    0.65 * fl_flicker,
-                ));
+                inject.spotlight = Some(StudioSpotlight {
+                    position: main_cam_pos,
+                    direction: Vec3::NEG_Z,
+                    follow_camera: true,
+                    camera_offset: [0.22, -0.14, 0.12],
+                    range: 30.0,
+                    inner_cos: 18.0_f32.to_radians().cos(),
+                    outer_cos: 42.0_f32.to_radians().cos(),
+                    color: [1.0, 0.97, 0.90],
+                    intensity: 2.15 * fl_flicker,
+                });
             }
             // Eerie cold cyan/crimson paranormal backlight (+ point-blank jumpscare face flash!)
             if h.entity_visible {
@@ -11813,7 +11980,56 @@ impl McRustStudioHost {
                 outdoor_shade,
             );
 
-            // 5-h2. Cardboard Moving Boxes (`.bbmodel`) — Outside Car, Stacked Inside, AND Animated 1st-Person Carry!
+            // 5-h1b. Contemporary Forest Cabin Furniture & Decor (`.bbmodel` assets)
+            let indoor_shade = match h.phase {
+                HorrorPhase::Act3MidnightAttic | HorrorPhase::JumpscareCinematic => 0.56,
+                HorrorPhase::Act2ExploreDusk => 0.88 - h.dusk_progress_01 * 0.22,
+                _ => 0.90,
+            };
+            for prop in h.interior_prop_placements() {
+                let model = match prop.kind {
+                    HorrorPropKind::CabinSofa => &self.horror_sofa_model,
+                    HorrorPropKind::CoffeeTable => &self.horror_table_model,
+                    HorrorPropKind::FloorLamp => &self.horror_lamp_model,
+                    HorrorPropKind::WallPortrait => &self.horror_portrait_model,
+                    HorrorPropKind::VintageRadio => &self.horror_radio_model,
+                    HorrorPropKind::KitchenFridge => &self.horror_fridge_model,
+                    HorrorPropKind::AtticMirror => &self.horror_mirror_model,
+                };
+                let mut cubes = model.evaluate(
+                    prop.position,
+                    Vec3::new(0.0, prop.yaw_deg, 0.0),
+                    &empty_overrides,
+                );
+                if (prop.scale - 1.0).abs() > 1e-4 {
+                    for c in &mut cubes {
+                        let rel = c.world_matrix.w_axis.truncate() - prop.position;
+                        c.world_matrix.w_axis = (prop.position + rel * prop.scale).extend(1.0);
+                        c.size *= prop.scale;
+                    }
+                }
+                // Pack Horizon entity light bytes `(sky_0..240) | ((block_0..240) << 8)` cleanly so
+                // props stay warmly readable indoors and react dramatically to the GPU flashlight spotlight!
+                let prop_light = if matches!(
+                    h.phase,
+                    HorrorPhase::Act3MidnightAttic | HorrorPhase::JumpscareCinematic
+                ) {
+                    Some(0x0000_5040)
+                } else {
+                    Some(0x0000_B0D0)
+                };
+                push_bbmodel_shaded_cubes(
+                    &mut inject.extra_entity_verts,
+                    &mut inject.additive_verts,
+                    &cubes,
+                    white_uv,
+                    cam_pos_f32,
+                    prop_light,
+                    indoor_shade,
+                );
+            }
+
+            // 5-h2. Cardboard Moving Boxes (`.bbmodel`) — Outside Car & Stacked Inside (1st-person carry runs in native `hand` pass!)
             for b in &h.boxes {
                 match b.location {
                     MovingBoxLocation::OutsideCar => {
@@ -11845,39 +12061,11 @@ impl McRustStudioHost {
                             white_uv,
                             cam_pos_f32,
                             None,
-                            0.84,
+                            0.88,
                         );
                     }
                     MovingBoxLocation::CarriedFirstPerson => {
-                        if is_play && let Some((_, yaw, pitch)) = bridge.player_pose() {
-                            let (bpos, brot) = h.carried_box_world_pose(cam_pos_f32, yaw, pitch);
-                            let box_scale = 0.56;
-                            let mut cubes =
-                                self.horror_box_model.evaluate(bpos, brot, &empty_overrides);
-                            for c in &mut cubes {
-                                let rel = c.world_matrix.w_axis.truncate() - bpos;
-                                c.world_matrix.w_axis = (bpos + rel * box_scale).extend(1.0);
-                                c.size *= box_scale;
-                            }
-                            push_bbmodel_shaded_cubes(
-                                &mut inject.extra_entity_verts,
-                                &mut inject.additive_verts,
-                                &cubes,
-                                white_uv,
-                                cam_pos_f32,
-                                None,
-                                0.88,
-                            );
-                            push_first_person_carry_arms(
-                                &mut inject.extra_entity_verts,
-                                bpos,
-                                brot,
-                                box_scale,
-                                white_uv,
-                                cam_pos_f32,
-                                0.88,
-                            );
-                        }
+                        // Rendered cleanly in Horizon's sub-tick native first-person `hand` pass below!
                     }
                 }
             }
@@ -11890,24 +12078,121 @@ impl McRustStudioHost {
                     cam_pos_f32,
                 );
             }
-            // 5-h3. Handheld 3D Flashlight in lower-right corner when active & hands are free
-            if is_play
-                && h.flashlight_on
-                && h.carried_box_idx.is_none()
-                && h.phase.is_playable_first_person()
-                && let Some((_, yaw, pitch)) = bridge.player_pose()
-            {
-                push_first_person_flashlight(
-                    &mut inject.extra_entity_verts,
-                    &mut inject.additive_verts,
-                    cam_pos_f32,
-                    yaw,
-                    pitch,
-                    h.walk_bob_phase,
-                    h.walk_speed_smooth,
-                    self.elapsed_time,
-                    white_uv,
-                );
+
+            // 5-h3. Native Minecraft First-Person Hand Adaptation (`StudioFirstPersonMode::AdaptMinecraftHands`)!
+            // Uses the player's ACTUAL Minecraft skin left/right arms in Horizon's exact sub-tick `hand` pass
+            // (zero duplicate arms, zero 20 Hz walk-lag, zero wall-clipping!) for:
+            //   - Two-handed animated cardboard box lifting & carrying (`moving_box.bbmodel`)
+            //   - Right-handed heavy-duty tactical flashlight (`tactical_flashlight.bbmodel`)
+            if is_play && h.phase.is_playable_first_person() {
+                if h.carried_box_idx.is_some() {
+                    let ease = 1.0 - (1.0 - h.carry_anim_01.clamp(0.0, 1.0)).powi(3);
+                    let lift_y = -(1.0 - ease) * 0.44;
+                    let lift_z = -(1.0 - ease) * 0.14;
+                    let breathe_y = (self.elapsed_time * 1.9).sin() * 0.005;
+                    let walk_bob_y =
+                        (h.walk_bob_phase * 2.0).sin() * 0.014 * h.walk_speed_smooth;
+                    let walk_sway_x = h.walk_bob_phase.sin() * 0.013 * h.walk_speed_smooth;
+
+                    let box_scale = 0.66;
+                    let box_pos = Vec3::new(
+                        walk_sway_x,
+                        -0.47 + lift_y + walk_bob_y + breathe_y,
+                        -0.86 + lift_z,
+                    );
+                    let box_rot = Vec3::new(
+                        -5.0 + (1.0 - ease) * 20.0,
+                        walk_sway_x * 24.0,
+                        -walk_sway_x * 32.0,
+                    );
+                    let mut box_cubes =
+                        self.horror_box_model
+                            .evaluate(box_pos, box_rot, &empty_overrides);
+                    for c in &mut box_cubes {
+                        let rel = c.world_matrix.w_axis.truncate() - box_pos;
+                        c.world_matrix.w_axis = (box_pos + rel * box_scale).extend(1.0);
+                        c.size *= box_scale;
+                    }
+                    let mut hand_verts = Vec::new();
+                    let mut hand_emissive = Vec::new();
+                    push_bbmodel_viewspace_hand_cubes(
+                        &mut hand_verts,
+                        &mut hand_emissive,
+                        &box_cubes,
+                        white_uv,
+                        false,
+                    );
+
+                    let arm_pitch = -78.0 + (1.0 - ease) * 18.0;
+                    let arm_y = -0.45 + lift_y + walk_bob_y + breathe_y;
+                    let arm_z = -0.58 + lift_z;
+                    inject.first_person_mode = StudioFirstPersonMode::AdaptMinecraftHands {
+                        left_arm: Some(StudioFirstPersonArmPose {
+                            visible: true,
+                            translation: [-0.345 + walk_sway_x, arm_y, arm_z],
+                            rotation_deg: [arm_pitch, -12.5 + walk_sway_x * 18.0, 6.0],
+                            scale: [0.86, 1.0, 0.86],
+                            z_rot_rad: -0.04,
+                        }),
+                        right_arm: Some(StudioFirstPersonArmPose {
+                            visible: true,
+                            translation: [0.345 + walk_sway_x, arm_y, arm_z],
+                            rotation_deg: [arm_pitch, 12.5 + walk_sway_x * 18.0, -6.0],
+                            scale: [0.86, 1.0, 0.86],
+                            z_rot_rad: 0.04,
+                        }),
+                        extra_hand_verts: hand_verts,
+                        extra_hand_additive_verts: hand_emissive,
+                        bob_scale: 0.72,
+                    };
+                } else if h.flashlight_on || h.flashlight_equip_01 > 0.02 {
+                    let eq = 1.0 - (1.0 - h.flashlight_equip_01.clamp(0.0, 1.0)).powi(3);
+                    let raise_y = -(1.0 - eq) * 0.36;
+                    let raise_pitch = -(1.0 - eq) * 24.0;
+                    let breathe_y = (self.elapsed_time * 1.7).sin() * 0.004;
+                    let fl_bob_y =
+                        (h.walk_bob_phase * 2.0).sin() * 0.010 * h.walk_speed_smooth + breathe_y;
+                    let fl_sway_x = h.walk_bob_phase.sin() * 0.011 * h.walk_speed_smooth;
+
+                    let fl_scale = 0.96;
+                    // Position the tactical flashlight cleanly perched inside/atop the right Minecraft fist
+                    // with zero barrel-vs-hand clipping so the red switch, fins & bezel read crisply!
+                    let fl_pos = Vec3::new(0.285 + fl_sway_x, -0.215 + raise_y + fl_bob_y, -0.74);
+                    let fl_rot = Vec3::new(-5.0 + raise_pitch, 13.0, -4.0);
+                    let mut fl_cubes =
+                        self.horror_flashlight_model
+                            .evaluate(fl_pos, fl_rot, &empty_overrides);
+                    for c in &mut fl_cubes {
+                        let rel = c.world_matrix.w_axis.truncate() - fl_pos;
+                        c.world_matrix.w_axis = (fl_pos + rel * fl_scale).extend(1.0);
+                        c.size *= fl_scale;
+                    }
+                    let mut hand_verts = Vec::new();
+                    let mut hand_emissive = Vec::new();
+                    push_bbmodel_viewspace_hand_cubes(
+                        &mut hand_verts,
+                        &mut hand_emissive,
+                        &fl_cubes,
+                        white_uv,
+                        h.flashlight_on,
+                    );
+
+                    inject.first_person_mode = StudioFirstPersonMode::AdaptMinecraftHands {
+                        left_arm: None,
+                        right_arm: Some(StudioFirstPersonArmPose {
+                            visible: true,
+                            translation: [0.43 + fl_sway_x, -0.52 + raise_y + fl_bob_y, -0.45],
+                            rotation_deg: [-70.0 + raise_pitch, 17.0, -6.0],
+                            scale: [0.86, 1.0, 0.86],
+                            z_rot_rad: 0.06,
+                        }),
+                        extra_hand_verts: hand_verts,
+                        extra_hand_additive_verts: hand_emissive,
+                        bob_scale: 0.90,
+                    };
+                } else {
+                    inject.first_person_mode = StudioFirstPersonMode::Vanilla;
+                }
             }
 
             // 5-h4. Eerie Distant Attic Silhouette watching from the attic gable window on the Title Screen!
@@ -14388,6 +14673,20 @@ impl StudioHost for McRustStudioHost {
         if self.state.surfer_active && self.state.surfer_engine.hit_flash > 0.01 {
             base_postfx.vignette = (base_postfx.vignette + self.state.surfer_engine.hit_flash * 0.55).min(0.95);
             base_postfx.flash_white = (self.state.surfer_engine.hit_flash * 0.18).min(0.25);
+        }
+        if self.state.horror_active
+            && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+            && self.state.horror_engine.flashlight_on
+            && self.state.horror_engine.phase.is_playable_first_person()
+        {
+            let fl_flicker = if self.state.horror_engine.entity_glitch_level > 0.35
+                && (self.elapsed_time * 34.0).sin() > 0.78
+            {
+                0.35
+            } else {
+                1.0
+            };
+            base_postfx.flashlight_beam = 0.85 * fl_flicker;
         } else if self.state.dungeons_active && self.state.dungeons_engine.hurt_flash > 0.01 {
             base_postfx.vignette =
                 (base_postfx.vignette + self.state.dungeons_engine.hurt_flash * 0.48).min(0.92);

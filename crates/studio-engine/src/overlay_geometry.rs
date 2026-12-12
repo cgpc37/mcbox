@@ -213,30 +213,47 @@ pub fn push_bbmodel_shaded_cubes(
             || lower.contains("taillight")
             || lower.contains("emissive")
             || lower.contains("eye")
-            || lower.contains("shard");
-        let base_c = cube.color;
+            || lower.contains("shard")
+            || lower.contains("flame")
+            || lower.contains("dial")
+            || lower.contains("lens")
+            || lower.contains("shade");
         let k = if is_emissive { 1.0 } else { mul };
-        let rgba = pack_rgba8(
-            (base_c[0] * k).min(1.0),
-            (base_c[1] * k).min(1.0),
-            (base_c[2] * k).min(1.0),
-            1.0,
-        );
-        push_entity_box_uv(
+        let face_rgbas = if let Some(fc) = cube.face_colors {
+            fc.map(|c| {
+                pack_rgba8(
+                    (c[0] * k).min(1.0),
+                    (c[1] * k).min(1.0),
+                    (c[2] * k).min(1.0),
+                    1.0,
+                )
+            })
+        } else {
+            let base_c = cube.color;
+            let rgba = pack_rgba8(
+                (base_c[0] * k).min(1.0),
+                (base_c[1] * k).min(1.0),
+                (base_c[2] * k).min(1.0),
+                1.0,
+            );
+            [rgba; 6]
+        };
+        push_entity_box_face_colors(
             out,
             cube.world_matrix,
             cube.size,
             cam_pos,
             [white_uv; 6],
-            rgba,
+            face_rgbas,
             if is_emissive { FULL_BRIGHT_LIGHT } else { light },
         );
         if is_emissive {
-            let glow_col = pack_rgba8(base_c[0], base_c[1], base_c[2], 0.62);
+            let base_c = cube.color;
+            let glow_col = pack_rgba8(base_c[0], base_c[1], base_c[2], 0.58);
             push_entity_box_uv(
                 additive_out,
                 cube.world_matrix,
-                cube.size * 1.24,
+                cube.size * 1.18,
                 cam_pos,
                 [white_uv; 6],
                 glow_col,
@@ -246,149 +263,52 @@ pub fn push_bbmodel_shaded_cubes(
     }
 }
 
-/// Renders two sleeved first-person forearms + hands gripping the left & right sides of the
-/// carried Pine Hollow moving box so the lift/carry animation feels tactile and physical.
-pub fn push_first_person_carry_arms(
+/// Builds camera-view-space vertices (`+X` right, `+Y` up, `-Z` forward, centered at origin) for
+/// posed Blockbench `.bbmodel` props rendered inside Horizon's native sub-tick `hand` viewmodel pass
+/// (`StudioFirstPersonMode::AdaptMinecraftHands`).
+///
+/// Non-emissive cubes emit `light = 0` so Horizon automatically lights them using the live eye-level
+/// world lightmap (plus gentle lift when the flashlight spotlight is active), while emissive cubes
+/// (e.g. `emissive_lens`) go into `emissive_out` so Horizon renders them full-bright unlit in the
+/// exact same `hand_fov_degrees` projection with zero wall-clipping and zero walk-lag!
+pub fn push_bbmodel_viewspace_hand_cubes(
     out: &mut Vec<Vertex>,
-    box_pos: Vec3,
-    box_rot_deg: Vec3,
-    box_scale: f32,
+    emissive_out: &mut Vec<Vertex>,
+    cubes: &[PosedCube],
     white_uv: [f32; 4],
-    cam_pos: Vec3,
-    shade_mul: f32,
+    emissive_active: bool,
 ) {
-    let rot = glam::Quat::from_euler(
-        glam::EulerRot::YXZ,
-        box_rot_deg.y.to_radians(),
-        box_rot_deg.x.to_radians(),
-        box_rot_deg.z.to_radians(),
-    );
-    let base_mat = glam::Mat4::from_rotation_translation(rot, box_pos);
-    let mul = shade_mul.clamp(0.28, 1.05);
-    let jacket_col = pack_rgba8(0.18 * mul, 0.21 * mul, 0.27 * mul, 1.0);
-    let cuff_col = pack_rgba8(0.12 * mul, 0.14 * mul, 0.18 * mul, 1.0);
-    let skin_col = pack_rgba8(0.82 * mul, 0.65 * mul, 0.52 * mul, 1.0);
-
-    let half_w = 0.44 * box_scale;
-    for side in [-1.0f32, 1.0f32] {
-        // Hand gripping side panel of the cardboard box
-        let hand_local = glam::Mat4::from_translation(Vec3::new(
-            side * (half_w + 0.045),
-            0.22 * box_scale,
-            0.04 * box_scale,
-        ));
-        push_entity_box_uv(
-            out,
-            base_mat * hand_local,
-            Vec3::new(0.085, 0.13, 0.15),
-            cam_pos,
-            [white_uv; 6],
-            skin_col,
-            FULL_BRIGHT_LIGHT,
-        );
-        // Dark jacket cuff
-        let cuff_local = glam::Mat4::from_translation(Vec3::new(
-            side * (half_w + 0.065),
-            0.16 * box_scale,
-            -0.08 * box_scale,
-        )) * glam::Mat4::from_rotation_x(-0.22)
-            * glam::Mat4::from_rotation_y(-side * 0.14);
-        push_entity_box_uv(
-            out,
-            base_mat * cuff_local,
-            Vec3::new(0.105, 0.115, 0.08),
-            cam_pos,
-            [white_uv; 6],
-            cuff_col,
-            FULL_BRIGHT_LIGHT,
-        );
-        // Forearm extending cleanly back toward the player's shoulders
-        let arm_local = glam::Mat4::from_translation(Vec3::new(
-            side * (half_w + 0.115),
-            0.08 * box_scale,
-            -0.28 * box_scale,
-        )) * glam::Mat4::from_rotation_x(-0.26)
-            * glam::Mat4::from_rotation_y(-side * 0.18);
-        push_entity_box_uv(
-            out,
-            base_mat * arm_local,
-            Vec3::new(0.115, 0.12, 0.42),
-            cam_pos,
-            [white_uv; 6],
-            jacket_col,
-            FULL_BRIGHT_LIGHT,
-        );
+    for cube in cubes {
+        let lower = cube.cube_name.to_ascii_lowercase();
+        let is_emissive = lower.contains("emissive") || lower.contains("lens");
+        let face_rgbas = if let Some(fc) = cube.face_colors {
+            fc.map(|c| pack_rgba8(c[0], c[1], c[2], 1.0))
+        } else {
+            [pack_rgba8(cube.color[0], cube.color[1], cube.color[2], 1.0); 6]
+        };
+        if is_emissive && emissive_active {
+            push_entity_box_face_colors(
+                emissive_out,
+                cube.world_matrix,
+                cube.size,
+                Vec3::ZERO,
+                [white_uv; 6],
+                face_rgbas,
+                FULL_BRIGHT_LIGHT,
+            );
+        } else {
+            // `light = 0` tells Horizon's `AdaptMinecraftHands` pass to apply live eye-level light!
+            push_entity_box_face_colors(
+                out,
+                cube.world_matrix,
+                cube.size,
+                Vec3::ZERO,
+                [white_uv; 6],
+                face_rgbas,
+                0,
+            );
+        }
     }
-}
-
-/// Renders a sleek first-person handheld metallic flashlight in the lower-right corner when active!
-#[allow(clippy::too_many_arguments)]
-pub fn push_first_person_flashlight(
-    out: &mut Vec<Vertex>,
-    additive_out: &mut Vec<Vertex>,
-    cam_eye: Vec3,
-    cam_yaw_deg: f32,
-    cam_pitch_deg: f32,
-    walk_bob_phase: f32,
-    walk_speed: f32,
-    time_s: f32,
-    white_uv: [f32; 4],
-) {
-    let yaw_rad = cam_yaw_deg.to_radians();
-    let pitch_rad = cam_pitch_deg.to_radians();
-    let forward = Vec3::new(
-        -yaw_rad.sin() * pitch_rad.cos(),
-        -pitch_rad.sin(),
-        yaw_rad.cos() * pitch_rad.cos(),
-    )
-    .normalize_or_zero();
-    let flat_fwd = Vec3::new(-yaw_rad.sin(), 0.0, yaw_rad.cos()).normalize_or_zero();
-    let right = flat_fwd.cross(Vec3::Y).normalize_or_zero();
-    let up = right.cross(forward).normalize_or_zero();
-
-    let bob_y = (walk_bob_phase * 2.0).sin() * 0.014 * walk_speed + (time_s * 1.8).sin() * 0.004;
-    let sway_x = walk_bob_phase.sin() * 0.016 * walk_speed;
-
-    let origin = cam_eye + forward * 0.46 + right * (0.28 + sway_x) + up * (-0.23 + bob_y);
-    let basis = glam::Mat4::from_cols(
-        right.extend(0.0),
-        up.extend(0.0),
-        forward.extend(0.0),
-        origin.extend(1.0),
-    );
-    let tilt = glam::Mat4::from_rotation_x(0.06) * glam::Mat4::from_rotation_y(0.14);
-    let mat = basis * tilt;
-
-    // Dark anodized aluminum barrel
-    push_entity_box_uv(
-        out,
-        mat,
-        Vec3::new(0.055, 0.055, 0.24),
-        cam_eye,
-        [white_uv; 6],
-        pack_rgba8(0.16, 0.18, 0.21, 1.0),
-        FULL_BRIGHT_LIGHT,
-    );
-    // Flared bezel head
-    push_entity_box_uv(
-        out,
-        mat * glam::Mat4::from_translation(Vec3::new(0.0, 0.0, 0.135)),
-        Vec3::new(0.078, 0.078, 0.06),
-        cam_eye,
-        [white_uv; 6],
-        pack_rgba8(0.24, 0.26, 0.30, 1.0),
-        FULL_BRIGHT_LIGHT,
-    );
-    // Glowing LED lens
-    push_entity_box_uv(
-        additive_out,
-        mat * glam::Mat4::from_translation(Vec3::new(0.0, 0.0, 0.172)),
-        Vec3::new(0.062, 0.062, 0.015),
-        cam_eye,
-        [white_uv; 6],
-        pack_rgba8(0.95, 0.98, 1.0, 0.85),
-        FULL_BRIGHT_LIGHT,
-    );
 }
 
 /// Renders the Pine Hollow **Attic Anomaly (`.bbmodel`)** with articulated skeletal horror posing,
@@ -923,6 +843,104 @@ pub fn push_entity_box_uv(
                 uv,
                 layer: 0,
                 color,
+                light,
+                normal: norm_snorm,
+                glint_uv: [0.0, 0.0],
+            });
+        }
+    }
+}
+
+/// Same as [`push_entity_box_uv`], but accepts per-face packed RGBA8 colors in canonical order:
+/// `[+Z (south), -Z (north), +X (east), -X (west), +Y (up), -Y (down)]`.
+#[allow(clippy::too_many_arguments)]
+pub fn push_entity_box_face_colors(
+    out: &mut Vec<Vertex>,
+    transform: Mat4,
+    size: Vec3,
+    cam_pos: Vec3,
+    face_uvs: [[f32; 4]; 6],
+    face_colors: [u32; 6],
+    light: u32,
+) {
+    let h = size * 0.5;
+    let faces: [([Vec3; 4], Vec3); 6] = [
+        (
+            [
+                Vec3::new(-h.x, -h.y, h.z),
+                Vec3::new(h.x, -h.y, h.z),
+                Vec3::new(h.x, h.y, h.z),
+                Vec3::new(-h.x, h.y, h.z),
+            ],
+            Vec3::Z,
+        ),
+        (
+            [
+                Vec3::new(h.x, -h.y, -h.z),
+                Vec3::new(-h.x, -h.y, -h.z),
+                Vec3::new(-h.x, h.y, -h.z),
+                Vec3::new(h.x, h.y, -h.z),
+            ],
+            Vec3::NEG_Z,
+        ),
+        (
+            [
+                Vec3::new(h.x, -h.y, h.z),
+                Vec3::new(h.x, -h.y, -h.z),
+                Vec3::new(h.x, h.y, -h.z),
+                Vec3::new(h.x, h.y, h.z),
+            ],
+            Vec3::X,
+        ),
+        (
+            [
+                Vec3::new(-h.x, -h.y, -h.z),
+                Vec3::new(-h.x, -h.y, h.z),
+                Vec3::new(-h.x, h.y, h.z),
+                Vec3::new(-h.x, h.y, -h.z),
+            ],
+            Vec3::NEG_X,
+        ),
+        (
+            [
+                Vec3::new(-h.x, h.y, h.z),
+                Vec3::new(h.x, h.y, h.z),
+                Vec3::new(h.x, h.y, -h.z),
+                Vec3::new(-h.x, h.y, -h.z),
+            ],
+            Vec3::Y,
+        ),
+        (
+            [
+                Vec3::new(-h.x, -h.y, -h.z),
+                Vec3::new(h.x, -h.y, -h.z),
+                Vec3::new(h.x, -h.y, h.z),
+                Vec3::new(-h.x, -h.y, h.z),
+            ],
+            Vec3::NEG_Y,
+        ),
+    ];
+    let normal_mat = Mat3::from_mat4(transform);
+
+    for (idx, ((corners, local_n), [u0, v0, u1, v1])) in
+        faces.into_iter().zip(face_uvs).enumerate()
+    {
+        let wn = (normal_mat * local_n).normalize_or_zero();
+        let norm_snorm = [
+            (wn.x * 127.0).round() as i8,
+            (wn.y * 127.0).round() as i8,
+            (wn.z * 127.0).round() as i8,
+            -127,
+        ];
+        let uvs = [[u0, v1], [u1, v1], [u1, v0], [u0, v0]];
+        let col = face_colors[idx];
+        for (c, uv) in corners.into_iter().zip(uvs) {
+            let p = transform.transform_point3(c) - cam_pos;
+            out.push(Vertex {
+                pos: p.to_array(),
+                uv,
+                layer: 0,
+                color: col,
                 light,
                 normal: norm_snorm,
                 glint_uv: [0.0, 0.0],
