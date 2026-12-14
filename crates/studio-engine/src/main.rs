@@ -62,8 +62,6 @@ fn main() {
     let startup = horizon_client::entry::prepare_with_args(horizon_args);
     std::hint::black_box(&horizon_mod_package::holder::CAPABILITY);
 
-    horizon_engine_slots::install_seal(mod_points::__private::seal)
-        .expect("engine seal provider must be installed once before startup");
     if let Err(error) = mod_api::__private::initialize() {
         fatal_exit(&format!(
             "Refusing startup because Horizon mod instrumentation is unavailable: {error}"
@@ -78,6 +76,10 @@ fn main() {
         profiler_stop: mod_api::__private::profiler::stop,
         profiler_summary: mod_api::__private::profiler::summary,
         profiler_firefox_profile: mod_api::__private::profiler::firefox_profile,
+        profiler_rotate: mod_api::__private::profiler::rotate,
+        profiler_trace_set: mod_api::__private::profiler::trace_set,
+        profiler_trace_take: mod_api::__private::profiler::trace_take,
+        profiler_set_turn: mod_api::__private::profiler::set_turn,
     }) {
         fatal_exit(&format!("Failed to install Horizon engine platform: {error}"));
     }
@@ -98,10 +100,9 @@ fn main() {
     horizon_client::entry::start_with_studio_host(
         native,
         move |_native, launch| {
-            use mod_api::__private::game::Fields as _;
             // Load any installed sandboxed Horizon WebAssembly (`mod.wasm`) mods alongside
             // MC Rust Studio's in-process `StudioHooks` bridge.
-            let mut wasm =
+            let (mut wasm, packages) =
                 horizon_mod_wasm::load_installed(launch, &horizon_client::logging::player_dir());
             let mut mods: Vec<mod_api::ModEntry> = Vec::with_capacity(1 + wasm.mods.len());
             mods.push(mod_api::ModEntry::new(
@@ -110,9 +111,8 @@ fn main() {
             ));
             mods.extend(std::mem::take(&mut wasm.mods));
 
-            let ids: Vec<&'static str> = mods.iter().map(|entry| entry.fields().id).collect();
             mod_api::__private::install(mods.into());
-            (ids, wasm)
+            (packages, wasm)
         },
         horizon_client::entry::CodeRuntime {
             initialize: horizon_mod_wasm::initialize,

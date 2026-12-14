@@ -620,6 +620,7 @@ pub struct McRustStudioHost {
     // Automated screenshot / smoke / offline FFmpeg export state
     pending_ui_screenshot: Option<PathBuf>,
     screenshot_taken: bool,
+    pack_settled_frames: u32,
     auto_demo_triggered: bool,
     welcome_hub_triggered: bool,
     export_job: Option<ExportJob>,
@@ -794,6 +795,7 @@ impl McRustStudioHost {
             mod_bounce_cooldown_s: 0.0,
             pending_ui_screenshot,
             screenshot_taken: false,
+            pack_settled_frames: 0,
             auto_demo_triggered: false,
             welcome_hub_triggered: false,
             export_job: None,
@@ -13100,16 +13102,23 @@ impl StudioHost for McRustStudioHost {
             self.state.apply_viewport_layout(layout);
         }
         if let Some(pack) = self.config.shader_pack.clone() {
-            let label = pack
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Custom Shader".to_owned());
-            match bridge.load_shader_pack(Some(&pack)) {
-                Ok(()) => {
-                    self.state.active_shader_label = label;
-                }
-                Err(err) => {
-                    eprintln!("[studio-engine] Shader pack load error: {err}");
+            let raw = pack.to_string_lossy();
+            if raw.eq_ignore_ascii_case("none") || raw.eq_ignore_ascii_case("off") {
+                let _ = bridge.load_shader_pack(None);
+                self.active_shader_pack_path = None;
+                self.state.active_shader_label = "None (Vanilla PBR)".to_owned();
+            } else {
+                let label = pack
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Custom Shader".to_owned());
+                match bridge.load_shader_pack(Some(&pack)) {
+                    Ok(()) => {
+                        self.state.active_shader_label = label;
+                    }
+                    Err(err) => {
+                        eprintln!("[studio-engine] Shader pack load error: {err}");
+                    }
                 }
             }
         }
@@ -14296,7 +14305,12 @@ impl StudioHost for McRustStudioHost {
             &self.state.engine_overrides,
         );
         if bridge.is_in_world() {
-            self.in_world_frames = self.in_world_frames.saturating_add(1);
+            if bridge.is_loading_overlay_active() || bridge.is_shader_pack_loading() {
+                self.pack_settled_frames = 0;
+            } else {
+                self.pack_settled_frames = self.pack_settled_frames.saturating_add(1);
+                self.in_world_frames = self.in_world_frames.saturating_add(1);
+            }
             // Orthographic 2D `WorldView` draws Horizon's native PBR entity pipeline (`lists.entity_quads`).
             // When an Iris shader pack is active, Horizon moves all entities into the shader pack's
             // `gbuffers_entities` pass and leaves `entity_quads == 0`. Temporarily suspend the shader
@@ -14758,13 +14772,18 @@ impl StudioHost for McRustStudioHost {
                 if let Some((fmt, [w, h], src_view)) = source_info {
                     let mut params = base_postfx;
                     params.enabled = cinematics_on
+                        && !bridge.is_loading_overlay_active()
                         && vp.show_postfx
                         && (self.state.cinematics.postfx.enabled
                             || (self.state.surfer_active
                                 && self.state.surfer_engine.hit_flash > 0.01)
                             || (self.state.dungeons_active
                                 && self.state.dungeons_engine.hurt_flash > 0.01));
-                    params.fade_black = params.fade_black.max(self.state.screen_fade_black);
+                    params.fade_black = if bridge.is_loading_overlay_active() {
+                        0.0
+                    } else {
+                        params.fade_black.max(self.state.screen_fade_black)
+                    };
 
                     let (pass, recreated) = gpu.postfx_pool.run_for_viewport(
                         vp.id,
@@ -15097,6 +15116,9 @@ impl StudioHost for McRustStudioHost {
             && seek_ready;
         let take_screenshot_now = self.pending_ui_screenshot.is_some()
             && bridge.is_in_world()
+            && !bridge.is_loading_overlay_active()
+            && !bridge.is_shader_pack_loading()
+            && self.pack_settled_frames >= 24
             && self.world_camera_initialized
             && all_viewports_ready
             && autoplay_ready

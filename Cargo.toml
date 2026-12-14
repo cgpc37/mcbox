@@ -51,7 +51,7 @@ serde_json = "1"
 wgpu = "=30.0.1"
 winit = "0.30.13"
 
-# Match Horizon MIT's patched GPU/allocator crates for exact ABI & Windows Vulkan/DX12 fixes.
+# Match Horizon's patched GPU/allocator crates for exact ABI & Windows Vulkan/DX12 fixes.
 [patch.crates-io]
 wgpu-hal = { path = "vendor/horizon/third_party/wgpu-hal" }
 naga = { path = "vendor/horizon/third_party/naga" }
