@@ -4689,6 +4689,165 @@ pub fn draw_entity_library_panel(state: &mut StudioState, ui: &mut egui::Ui) {
     }
 }
 
+/// Renders the Characters & Mobs view embedded inside the unified Creation Workbench,
+/// reusing the real Entity Library catalog, 64×64 GPU thumbnails, and live 256×256 GPU
+/// turntable preview (`entity_preview_texture` / `entity_preview_request`), spawning directly
+/// at `spawn_pos`. Returns `true` when an entity/actor was spawned.
+pub(crate) fn draw_characters_in_workbench(
+    state: &mut StudioState,
+    ui: &mut egui::Ui,
+    spawn_pos: Vec3,
+) -> bool {
+    const CHARACTER_CATS: [EntityLibraryCategory; 6] = [
+        EntityLibraryCategory::All,
+        EntityLibraryCategory::AnimatedActors,
+        EntityLibraryCategory::HostileMobs,
+        EntityLibraryCategory::NpcsAndVillagers,
+        EntityLibraryCategory::PassiveAndAnimals,
+        EntityLibraryCategory::VehiclesAndObjects,
+    ];
+
+    let active_cat = if state.entity_library.category == EntityLibraryCategory::Models3D {
+        EntityLibraryCategory::All
+    } else {
+        state.entity_library.category
+    };
+
+    let matches: Vec<&'static EntityLibraryEntry> =
+        search_entity_library("", active_cat)
+            .into_iter()
+            .filter(|e| e.category != EntityLibraryCategory::Models3D)
+            .collect();
+    let empty_custom: Vec<DynamicBbModelEntry> = Vec::new();
+
+    let mut spawn_action: Option<(LibrarySpawnClick, Vec3)> = None;
+    let mut selected_preview_id: Option<String> = None;
+
+    ui.spacing_mut().item_spacing.y = 5.0;
+
+    // Compact character/mob sub-filter pills
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+        for cat in CHARACTER_CATS {
+            let active = active_cat == cat;
+            let btn = egui::Button::new(
+                RichText::new(cat.pill_label())
+                    .size(10.5)
+                    .color(if active {
+                        Color32::WHITE
+                    } else {
+                        theme::TEXT_SECONDARY
+                    }),
+            )
+            .fill(if active {
+                theme::ACCENT_BLUE
+            } else {
+                theme::BG_ELEVATED
+            })
+            .stroke(Stroke::new(
+                1.0,
+                if active {
+                    Color32::from_rgb(106, 148, 212)
+                } else {
+                    theme::BORDER_SUBTLE
+                },
+            ))
+            .corner_radius(CornerRadius::same(theme::CHIP_RADIUS_U8));
+
+            if ui
+                .add(btn)
+                .on_hover_text(cat.full_label())
+                .clicked()
+            {
+                state.entity_library.category = cat;
+            }
+        }
+    });
+
+    let avail_w = ui.available_width();
+    let active_preview_id = resolve_preview_target(
+        state.entity_library.preview_id.as_deref(),
+        &matches,
+        &empty_custom,
+    )
+    .map(|t| t.id().to_string());
+
+    // Live 256×256 GPU turntable preview stage + 1-click Spawn button
+    let resolved = resolve_preview_target(
+        state.entity_library.preview_id.as_deref(),
+        &matches,
+        &empty_custom,
+    );
+    if let Some(act) = draw_preview_stage(
+        state,
+        resolved.as_ref(),
+        spawn_pos,
+        "Spawn at Anchor",
+        "workbench_characters",
+        126.0,
+        ui,
+    ) {
+        spawn_action = Some(act);
+    }
+
+    theme::collapsible_section(
+        ui,
+        "workbench_chars_spawn_opts",
+        "Spawn Options",
+        None,
+        false,
+        |ui| {
+            draw_spawn_options_bar(state, ui, false);
+        },
+    );
+
+    let cols = if avail_w >= 330.0 { 2 } else { 1 };
+    egui::ScrollArea::vertical()
+        .id_salt("workbench_characters_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if let Some(ev) = draw_recent_strip(state, active_preview_id.as_deref(), ui) {
+                match ev {
+                    CardInteraction::Preview(id) => selected_preview_id = Some(id),
+                    CardInteraction::Spawn(click) => {
+                        spawn_action = Some((click, spawn_pos));
+                    }
+                }
+            }
+            if let Some(ev) = draw_entity_card_grid(
+                state,
+                &matches,
+                &empty_custom,
+                active_preview_id.as_deref(),
+                ui,
+                cols,
+            ) {
+                match ev {
+                    CardInteraction::Preview(id) => selected_preview_id = Some(id),
+                    CardInteraction::Spawn(click) => {
+                        spawn_action = Some((click, spawn_pos));
+                    }
+                }
+            }
+        });
+
+    if let Some(id) = selected_preview_id {
+        state.entity_library.select_preview(id.clone());
+        state.entity_preview_request = Some((
+            id,
+            state.entity_library.preview_yaw,
+            state.entity_library.preview_pitch,
+        ));
+    }
+
+    if let Some((click, target_pos)) = spawn_action {
+        dispatch_library_click(state, click, target_pos);
+        true
+    } else {
+        false
+    }
+}
+
 fn dispatch_library_click(state: &mut StudioState, click: LibrarySpawnClick, world_pos: Vec3) {
     match click {
         LibrarySpawnClick::Static(entry) => state.spawn_from_entity_library(entry, world_pos),
@@ -5403,15 +5562,12 @@ mod tests {
         let mut state = StudioState::default();
         let target = Vec3::new(4.0, 64.0, -6.0);
 
-        // Verify EntityLibrary tab is docked in Build, Animate, and Logic workspaces
-        for ws in [Workspace::Build, Workspace::Animate, Workspace::Logic] {
-            state.set_workspace(ws);
-            assert!(
-                state.dock_state.find_tab(&StudioTab::EntityLibrary).is_some(),
-                "expected EntityLibrary tab in {:?} workspace",
-                ws
-            );
-        }
+        // Verify Build workspace docks the unified Creation Workbench and EntityLibrary remains
+        // dockable on demand in every workspace via `toggle_or_focus_tab`.
+        state.set_workspace(Workspace::Build);
+        assert!(state.dock_state.find_tab(&StudioTab::Workbench).is_some());
+        state.toggle_or_focus_tab(StudioTab::EntityLibrary);
+        assert!(state.dock_state.find_tab(&StudioTab::EntityLibrary).is_some());
 
         // Seed recent IDs + custom .bbmodel to exercise all UI paths
         state.entity_library.record_recent("minecraft:warden");

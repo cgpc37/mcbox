@@ -460,6 +460,24 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
             "--open-world-hub" => {
                 cfg.open_world_hub_on_settle = true;
             }
+            "--workbench-category" => {
+                let val = next_val(&mut i, "--workbench-category")?;
+                let norm = val.trim().to_ascii_lowercase();
+                match norm.as_str() {
+                    "blocks" | "characters" | "schematics" | "props" | "lights"
+                    | "particles" | "cameras" | "audio" | "triggers" | "physics" => {
+                        cfg.workbench_category = Some(norm);
+                    }
+                    other => {
+                        return Err(format!(
+                            "Unknown --workbench-category `{other}` (expected blocks|characters|schematics|props|lights|particles|cameras|audio|triggers|physics)"
+                        ));
+                    }
+                }
+            }
+            "--open-workbench-drawer" => {
+                cfg.open_workbench_drawer_on_settle = true;
+            }
             "--demo-bw-transition" => {
                 cfg.demo_bw_transition = true;
             }
@@ -575,7 +593,15 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
                 cfg.smoke_mode = true;
             }
             "--ui-screenshot" => {
-                cfg.ui_screenshot = Some(PathBuf::from(next_val(&mut i, "--ui-screenshot")?));
+                let raw_path = PathBuf::from(next_val(&mut i, "--ui-screenshot")?);
+                let resolved = if raw_path.is_absolute() {
+                    raw_path
+                } else {
+                    std::env::current_dir()
+                        .unwrap_or_default()
+                        .join(raw_path)
+                };
+                cfg.ui_screenshot = Some(resolved);
             }
             "--screenshot-frames" => {
                 let val = next_val(&mut i, "--screenshot-frames")?;
@@ -669,6 +695,8 @@ fn print_help() {
            --cinematics-fx            Enable Cinema 4D dynamic lights & 35mm PostFX preset\n\
            --open-command-palette     Open the Ctrl+K Command Palette once the world settles\n\
            --open-world-hub           Open the 3-tab Project & Showcase Hub once the world settles\n\
+           --workbench-category <CAT> Select Creation Workbench category on settle (blocks|characters|schematics|props|lights|particles|cameras|audio|triggers|physics)\n\
+           --open-workbench-drawer    Open the floating Shift+A Creation Workbench drawer on settle\n\
            --smoke                    Automated GPU boot + multi-viewport smoke verification\n\
            --ui-screenshot <PNG>      Capture full Studio GPU window to PNG and exit cleanly\n\
            --screenshot-frames <N>    Frames to settle in-world before screenshot (default: 90)\n\

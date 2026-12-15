@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Modern Minecraft Java DataVersion written into `.schem` and `.nbt` exports.
 const DEFAULT_DATA_VERSION: i32 = 3955;
@@ -31,6 +32,332 @@ pub struct Schematic {
 }
 
 impl Schematic {
+    /// Creates an empty schematic with the given display name and bounding box dimensions.
+    pub fn empty(name: impl Into<String>, size: [u32; 3]) -> Self {
+        let name_str = name.into();
+        Self {
+            id: slugify_schematic_id(&name_str),
+            name: name_str,
+            author: "MC Rust Studio".to_string(),
+            size,
+            palette: vec!["minecraft:air".to_string()],
+            voxels: Vec::new(),
+        }
+    }
+
+    /// Returns the non-air BlockState stored at `(x, y, z)`, if any.
+    pub fn voxel_at(&self, x: u32, y: u32, z: u32) -> Option<&str> {
+        let xu = u16::try_from(x).ok()?;
+        let yu = u16::try_from(y).ok()?;
+        let zu = u16::try_from(z).ok()?;
+        let pid = self
+            .voxels
+            .iter()
+            .rev()
+            .find(|v| v[0] == xu && v[1] == yu && v[2] == zu)?[3];
+        let state = self.palette.get(usize::from(pid))?.as_str();
+        if is_air_state(state) {
+            None
+        } else {
+            Some(state)
+        }
+    }
+
+    /// Sets or erases the voxel at `(x, y, z)`.
+    /// Passing `None` or an air BlockState (such as `"minecraft:air"`) erases the voxel;
+    /// any non-air BlockState inserts/updates the voxel, interns into `self.palette`,
+    /// and expands `self.size` if needed.
+    pub fn set_voxel(&mut self, x: u32, y: u32, z: u32, block_state: Option<&str>) {
+        let (Ok(xu), Ok(yu), Ok(zu)) = (u16::try_from(x), u16::try_from(y), u16::try_from(z))
+        else {
+            return;
+        };
+
+        let Some(state) = block_state.map(str::trim).filter(|s| !is_air_state(s)) else {
+            self.voxels
+                .retain(|v| !(v[0] == xu && v[1] == yu && v[2] == zu));
+            return;
+        };
+
+        if self.palette.is_empty() {
+            self.palette.push("minecraft:air".to_string());
+        }
+        let pid = if let Some(idx) = self.palette.iter().position(|p| p == state) {
+            idx as u16
+        } else if self.palette.len() < u16::MAX as usize {
+            let next = self.palette.len() as u16;
+            self.palette.push(state.to_string());
+            next
+        } else {
+            return;
+        };
+
+        let mut updated = false;
+        self.voxels.retain_mut(|v| {
+            if v[0] == xu && v[1] == yu && v[2] == zu {
+                if !updated {
+                    v[3] = pid;
+                    updated = true;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                true
+            }
+        });
+        if !updated {
+            self.voxels.push([xu, yu, zu, pid]);
+        }
+
+        self.size[0] = self.size[0].max(x.saturating_add(1));
+        self.size[1] = self.size[1].max(y.saturating_add(1));
+        self.size[2] = self.size[2].max(z.saturating_add(1));
+    }
+
+    /// Shifts all non-empty voxels so the minimum occupied corner is `(0, 0, 0)`
+    /// and shrinks `self.size` to tight bounds.
+    pub fn trim_bounds(&mut self) {
+        self.voxels.retain(|v| {
+            self.palette
+                .get(usize::from(v[3]))
+                .is_some_and(|s| !is_air_state(s))
+        });
+        if self.voxels.is_empty() {
+            self.size = [0, 0, 0];
+            return;
+        }
+        let mut min_x = u16::MAX;
+        let mut min_y = u16::MAX;
+        let mut min_z = u16::MAX;
+        let mut max_x = 0u16;
+        let mut max_y = 0u16;
+        let mut max_z = 0u16;
+        for &[x, y, z, _] in &self.voxels {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            min_z = min_z.min(z);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+            max_z = max_z.max(z);
+        }
+        for v in &mut self.voxels {
+            v[0] -= min_x;
+            v[1] -= min_y;
+            v[2] -= min_z;
+        }
+        self.size = [
+            u32::from(max_x - min_x) + 1,
+            u32::from(max_y - min_y) + 1,
+            u32::from(max_z - min_z) + 1,
+        ];
+    }
+
+    /// Returns the number of non-air voxels per Y layer (length `self.size[1] as usize`).
+    pub fn layer_counts(&self) -> Vec<usize> {
+        let mut counts = vec![0usize; self.size[1] as usize];
+        for &[_, y, _, pid] in &self.voxels {
+            if self
+                .palette
+                .get(usize::from(pid))
+                .is_some_and(|s| !is_air_state(s))
+                && let Some(slot) = counts.get_mut(usize::from(y))
+            {
+                *slot += 1;
+            }
+        }
+        counts
+    }
+
+    /// Counts non-air materials, optionally restricted to a single `y` slice and/or an inclusive
+    /// bounding box `(min, max)`. Sorted descending by count, then alphabetically by block state.
+    pub fn material_counts(
+        &self,
+        y_filter: Option<u32>,
+        box_filter: Option<([u32; 3], [u32; 3])>,
+    ) -> Vec<(String, usize)> {
+        let bounds = box_filter.map(normalize_box_u32);
+        let mut map: HashMap<String, usize> = HashMap::new();
+        for &[x, y, z, pid] in &self.voxels {
+            let (xu, yu, zu) = (u32::from(x), u32::from(y), u32::from(z));
+            if let Some(target_y) = y_filter
+                && yu != target_y
+            {
+                continue;
+            }
+            if let Some((lo, hi)) = bounds
+                && !point_in_box_u32([xu, yu, zu], lo, hi)
+            {
+                continue;
+            }
+            if let Some(state) = self.palette.get(usize::from(pid))
+                && !is_air_state(state)
+            {
+                *map.entry(state.clone()).or_insert(0) += 1;
+            }
+        }
+        let mut out: Vec<(String, usize)> = map.into_iter().collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out
+    }
+
+    /// Returns all voxel positions matching `block_query` (canonical base block ID or exact
+    /// blockstate, case-insensitive).
+    pub fn matching_positions(&self, block_query: &str) -> Vec<[u32; 3]> {
+        if block_query.trim().is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for &[x, y, z, pid] in &self.voxels {
+            if let Some(state) = self.palette.get(usize::from(pid))
+                && !is_air_state(state)
+                && block_matches_query(state, block_query)
+            {
+                out.push([u32::from(x), u32::from(y), u32::from(z)]);
+            }
+        }
+        out
+    }
+
+    /// Replaces all voxels matching `from_block` (canonical base block ID or exact blockstate,
+    /// case-insensitive), optionally constrained to an inclusive `box_filter`, with `to_block`.
+    /// Passing an air state as `to_block` erases matching voxels. Returns the count of modified voxels.
+    pub fn replace_material(
+        &mut self,
+        from_block: &str,
+        to_block: &str,
+        box_filter: Option<([u32; 3], [u32; 3])>,
+    ) -> usize {
+        if from_block.trim().is_empty() {
+            return 0;
+        }
+        let bounds = box_filter.map(normalize_box_u32);
+        let to_trimmed = to_block.trim();
+
+        if is_air_state(to_trimmed) {
+            let mut removed = 0usize;
+            let palette = &self.palette;
+            self.voxels.retain(|v| {
+                let pos = [u32::from(v[0]), u32::from(v[1]), u32::from(v[2])];
+                let in_box = bounds.is_none_or(|(lo, hi)| point_in_box_u32(pos, lo, hi));
+                if in_box
+                    && palette
+                        .get(usize::from(v[3]))
+                        .is_some_and(|s| !is_air_state(s) && block_matches_query(s, from_block))
+                {
+                    removed += 1;
+                    false
+                } else {
+                    true
+                }
+            });
+            return removed;
+        }
+
+        let target_state = canonicalize_block_ref(to_trimmed);
+        let mut target_pid: Option<u16> = None;
+        let mut replaced = 0usize;
+
+        for idx in 0..self.voxels.len() {
+            let v = self.voxels[idx];
+            let pos = [u32::from(v[0]), u32::from(v[1]), u32::from(v[2])];
+            if let Some((lo, hi)) = bounds
+                && !point_in_box_u32(pos, lo, hi)
+            {
+                continue;
+            }
+            let matches = self
+                .palette
+                .get(usize::from(v[3]))
+                .is_some_and(|s| !is_air_state(s) && block_matches_query(s, from_block));
+            if !matches {
+                continue;
+            }
+            let pid = match target_pid {
+                Some(p) => p,
+                None => {
+                    if self.palette.is_empty() {
+                        self.palette.push("minecraft:air".to_string());
+                    }
+                    let next = if let Some(existing) =
+                        self.palette.iter().position(|p| p == &target_state)
+                    {
+                        existing as u16
+                    } else if self.palette.len() < u16::MAX as usize {
+                        let n = self.palette.len() as u16;
+                        self.palette.push(target_state.clone());
+                        n
+                    } else {
+                        break;
+                    };
+                    target_pid = Some(next);
+                    next
+                }
+            };
+            self.voxels[idx][3] = pid;
+            replaced += 1;
+        }
+        replaced
+    }
+
+    /// Extracts an inclusive subregion `[min..=max]` into a new standalone `Schematic`
+    /// shifted to origin `(0, 0, 0)`.
+    pub fn extract_subregion(
+        &self,
+        min: [u32; 3],
+        max: [u32; 3],
+        name: impl Into<String>,
+    ) -> Self {
+        let (lo, hi) = normalize_box_u32((min, max));
+        let sx = (hi[0] - lo[0]).saturating_add(1);
+        let sy = (hi[1] - lo[1]).saturating_add(1);
+        let sz = (hi[2] - lo[2]).saturating_add(1);
+
+        let mut palette = vec!["minecraft:air".to_string()];
+        let mut lookup: HashMap<String, u16> = HashMap::new();
+        lookup.insert("minecraft:air".to_string(), 0);
+        let mut voxels = Vec::new();
+
+        for &[x, y, z, pid] in &self.voxels {
+            let pos = [u32::from(x), u32::from(y), u32::from(z)];
+            if !point_in_box_u32(pos, lo, hi) {
+                continue;
+            }
+            let Some(state) = self.palette.get(usize::from(pid)) else {
+                continue;
+            };
+            if is_air_state(state) {
+                continue;
+            }
+            let new_pid = if let Some(&existing) = lookup.get(state) {
+                existing
+            } else if palette.len() < u16::MAX as usize {
+                let next = palette.len() as u16;
+                palette.push(state.clone());
+                lookup.insert(state.clone(), next);
+                next
+            } else {
+                continue;
+            };
+            voxels.push([
+                (pos[0] - lo[0]) as u16,
+                (pos[1] - lo[1]) as u16,
+                (pos[2] - lo[2]) as u16,
+                new_pid,
+            ]);
+        }
+
+        let name_str = name.into();
+        Self {
+            id: slugify_schematic_id(&name_str),
+            name: name_str,
+            author: self.author.clone(),
+            size: [sx, sy, sz],
+            palette,
+            voxels,
+        }
+    }
+
     /// Captures all non-air blocks in the inclusive box `[min..=max]` via `block_at`.
     /// Each axis is safely bounded to at most 256 blocks.
     pub fn from_world_blocks(
@@ -731,10 +1058,20 @@ impl Schematic {
     }
 }
 
+/// Storage / provenance tier for a schematic entry inside [`SchematicLibrary`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SchematicScope {
+    BuiltIn,
+    Global,
+    Project,
+    VanillaStructure,
+}
+
 /// Curated + user-captured collection of schematics available in the Build workspace and Triggers.
 #[derive(Clone, Debug)]
 pub struct SchematicLibrary {
     pub items: Vec<Schematic>,
+    pub scopes: Vec<SchematicScope>,
     pub selected: Option<usize>,
     pub default_dir: PathBuf,
 }
@@ -749,33 +1086,198 @@ impl SchematicLibrary {
     /// Creates a new library pre-populated with 4 high-craft built-in starter schematics:
     /// `Stone Archway`, `Wooden Watchtower`, `Village Market Stall`, and `Campfire Shrine`.
     pub fn with_starters() -> Self {
+        let items = vec![
+            build_stone_archway(),
+            build_wooden_watchtower(),
+            build_village_market_stall(),
+            build_campfire_shrine(),
+        ];
+        let scopes = vec![SchematicScope::BuiltIn; items.len()];
         Self {
-            items: vec![
-                build_stone_archway(),
-                build_wooden_watchtower(),
-                build_village_market_stall(),
-                build_campfire_shrine(),
-            ],
+            items,
+            scopes,
             selected: Some(0),
             default_dir: PathBuf::from(".local/schematics"),
         }
     }
 
-    /// Inserts `schematic`, replacing any existing entry with the same `id` or case-insensitive `name`.
-    /// Selects the added/updated schematic and returns its index.
-    pub fn add_or_replace(&mut self, schematic: Schematic) -> usize {
+    /// Returns the scope tier of the schematic at `idx` (defaulting to [`SchematicScope::Global`]).
+    pub fn scope_of(&self, idx: usize) -> SchematicScope {
+        self.scopes
+            .get(idx)
+            .copied()
+            .unwrap_or(SchematicScope::Global)
+    }
+
+    /// Sets the scope tier of the schematic at `idx`, keeping `self.scopes` aligned with `self.items`.
+    pub fn set_scope(&mut self, idx: usize, scope: SchematicScope) {
+        if idx >= self.items.len() {
+            return;
+        }
+        if self.scopes.len() < self.items.len() {
+            self.scopes.resize(self.items.len(), SchematicScope::Global);
+        }
+        self.scopes[idx] = scope;
+    }
+
+    /// Inserts `schematic` with an explicit [`SchematicScope`], replacing any existing entry
+    /// with the same `id` or case-insensitive `name`. Selects the entry and returns its index.
+    pub fn add_or_replace_with_scope(
+        &mut self,
+        schematic: Schematic,
+        scope: SchematicScope,
+    ) -> usize {
+        self.scopes.resize(self.items.len(), SchematicScope::Global);
         if let Some(idx) = self.items.iter().position(|existing| {
             existing.id == schematic.id || existing.name.eq_ignore_ascii_case(&schematic.name)
         }) {
             self.items[idx] = schematic;
+            self.scopes[idx] = scope;
             self.selected = Some(idx);
             idx
         } else {
             self.items.push(schematic);
+            self.scopes.push(scope);
             let idx = self.items.len() - 1;
             self.selected = Some(idx);
             idx
         }
+    }
+
+    /// Inserts `schematic` with [`SchematicScope::Global`], replacing any existing entry with
+    /// the same `id` or case-insensitive `name`. Selects the added/updated schematic and returns its index.
+    pub fn add_or_replace(&mut self, schematic: Schematic) -> usize {
+        self.add_or_replace_with_scope(schematic, SchematicScope::Global)
+    }
+
+    /// Loads all supported schematic files (`.mcschematic.json`, `.json`, `.schem`, `.nbt`)
+    /// from `dir` into the library under `scope`. Missing directories and unreadable files
+    /// are skipped cleanly. Returns the number of loaded schematics.
+    pub fn load_dir(&mut self, dir: &Path, scope: SchematicScope) -> usize {
+        let Ok(read_dir) = std::fs::read_dir(dir) else {
+            return 0;
+        };
+        let mut paths: Vec<PathBuf> = read_dir
+            .filter_map(|res| res.ok().map(|e| e.path()))
+            .filter(|p| p.is_file() && is_supported_schematic_path(p))
+            .collect();
+        paths.sort();
+
+        let prev_selected = self.selected;
+        let mut loaded = 0usize;
+        for path in paths {
+            if let Ok(schem) = Schematic::import_from_path(&path) {
+                self.add_or_replace_with_scope(schem, scope);
+                loaded += 1;
+            }
+        }
+        if let Some(sel) = prev_selected
+            && sel < self.items.len()
+        {
+            self.selected = Some(sel);
+        } else if self.items.is_empty() {
+            self.selected = None;
+        } else if self.selected.is_none() {
+            self.selected = Some(0);
+        }
+        loaded
+    }
+
+    /// Atomically saves `schematic` into `dir` as `<slug>.mcschematic.json`, creating `dir` if missing.
+    pub fn save_schematic_to_dir(schematic: &Schematic, dir: &Path) -> Result<PathBuf, String> {
+        std::fs::create_dir_all(dir).map_err(|e| {
+            format!(
+                "failed to create schematic directory {}: {e}",
+                dir.display()
+            )
+        })?;
+        let slug = if schematic.id.trim().is_empty() {
+            slugify_schematic_id(&schematic.name)
+        } else {
+            slugify_schematic_id(&schematic.id)
+        };
+        let dest = dir.join(format!("{slug}.mcschematic.json"));
+        let json = schematic.to_json_pretty()?;
+
+        static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+        let nonce = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = dir.join(format!(
+            ".{slug}.{}.{nonce}.tmp",
+            std::process::id()
+        ));
+        std::fs::write(&tmp_path, json.as_bytes()).map_err(|e| {
+            format!(
+                "failed to write temporary schematic {}: {e}",
+                tmp_path.display()
+            )
+        })?;
+        if let Err(rename_err) = std::fs::rename(&tmp_path, &dest) {
+            // Fallback on platforms where overwriting an existing target via rename may fail.
+            let _ = std::fs::remove_file(&dest);
+            if let Err(retry_err) = std::fs::rename(&tmp_path, &dest) {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(format!(
+                    "failed to finalize schematic {} ({rename_err}; retry: {retry_err})",
+                    dest.display()
+                ));
+            }
+        }
+        Ok(dest)
+    }
+
+    /// Removes `<slug>.mcschematic.json` from `dir` if it exists.
+    pub fn delete_schematic_file(schematic_id: &str, dir: &Path) {
+        let trimmed = schematic_id.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let slug = slugify_schematic_id(trimmed);
+        let path = dir.join(format!("{slug}.mcschematic.json"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Renames the currently selected schematic and updates its slug `id`.
+    pub fn rename_selected(&mut self, new_name: &str) -> bool {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let Some(idx) = self.selected else {
+            return false;
+        };
+        let Some(item) = self.items.get_mut(idx) else {
+            return false;
+        };
+        item.name = trimmed.to_string();
+        item.id = slugify_schematic_id(trimmed);
+        true
+    }
+
+    /// Duplicates the currently selected schematic under a unique copy name, selects the clone,
+    /// and returns its new index.
+    pub fn duplicate_selected(&mut self) -> Option<usize> {
+        let idx = self.selected?;
+        let orig = self.items.get(idx)?.clone();
+        let orig_scope = self.scope_of(idx);
+        let dup_scope = match orig_scope {
+            SchematicScope::Project => SchematicScope::Project,
+            _ => SchematicScope::Global,
+        };
+
+        let mut candidate_name = format!("{} Copy", orig.name);
+        let mut suffix = 2usize;
+        while self.items.iter().any(|s| {
+            s.name.eq_ignore_ascii_case(&candidate_name)
+                || s.id == slugify_schematic_id(&candidate_name)
+        }) {
+            candidate_name = format!("{} Copy {suffix}", orig.name);
+            suffix += 1;
+        }
+
+        let mut dup = orig;
+        dup.id = slugify_schematic_id(&candidate_name);
+        dup.name = candidate_name;
+        Some(self.add_or_replace_with_scope(dup, dup_scope))
     }
 
     /// Returns the currently selected schematic, if any.
@@ -795,14 +1297,16 @@ impl SchematicLibrary {
             .find(|s| s.name.eq_ignore_ascii_case(q) || s.id == slug || s.id.eq_ignore_ascii_case(q))
     }
 
-    /// Removes and returns the currently selected schematic, keeping `selected` in bounds.
+    /// Removes and returns the currently selected schematic, keeping `selected` and `scopes` in bounds.
     pub fn remove_selected(&mut self) -> Option<Schematic> {
         let idx = self.selected?;
         if idx >= self.items.len() {
             self.selected = None;
             return None;
         }
+        self.scopes.resize(self.items.len(), SchematicScope::Global);
         let removed = self.items.remove(idx);
+        self.scopes.remove(idx);
         if self.items.is_empty() {
             self.selected = None;
         } else {
@@ -1021,6 +1525,75 @@ fn build_campfire_shrine() -> Schematic {
 // BlockState Property Transform & Utility Helpers
 // ============================================================================
 
+fn normalize_box_u32((a, b): ([u32; 3], [u32; 3])) -> ([u32; 3], [u32; 3]) {
+    (
+        [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])],
+        [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])],
+    )
+}
+
+fn point_in_box_u32(p: [u32; 3], lo: [u32; 3], hi: [u32; 3]) -> bool {
+    p[0] >= lo[0]
+        && p[0] <= hi[0]
+        && p[1] >= lo[1]
+        && p[1] <= hi[1]
+        && p[2] >= lo[2]
+        && p[2] <= hi[2]
+}
+
+fn is_supported_schematic_path(path: &Path) -> bool {
+    let lower = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    lower.ends_with(".mcschematic.json")
+        || lower.ends_with(".json")
+        || lower.ends_with(".schem")
+        || lower.ends_with(".nbt")
+}
+
+fn canonicalize_block_ref(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let (name, props) = split_blockstate(trimmed);
+    let lower_name = name.to_ascii_lowercase();
+    let canonical_name = if lower_name.contains(':') {
+        lower_name
+    } else {
+        format!("minecraft:{lower_name}")
+    };
+    let lower_props: BTreeMap<String, String> = props
+        .into_iter()
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.to_ascii_lowercase()))
+        .collect();
+    join_blockstate(&canonical_name, &lower_props)
+}
+
+fn canonical_base_id(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let base = trimmed.split('[').next().unwrap_or(&trimmed).trim();
+    if base.is_empty() || base.contains(':') {
+        base.to_string()
+    } else {
+        format!("minecraft:{base}")
+    }
+}
+
+fn block_matches_query(state: &str, query: &str) -> bool {
+    let q = query.trim();
+    if q.is_empty() {
+        return false;
+    }
+    if q.contains('[') {
+        canonicalize_block_ref(state) == canonicalize_block_ref(q)
+    } else {
+        canonical_base_id(state) == canonical_base_id(q)
+    }
+}
+
 fn is_air_state(state: &str) -> bool {
     let trimmed = state.trim();
     if trimmed.is_empty() {
@@ -1105,18 +1678,115 @@ fn join_blockstate(name: &str, props: &BTreeMap<String, String>) -> String {
     out
 }
 
-fn rotate_blockstate_cw(state: &str, quarter_turns: u8) -> String {
+const CARDINAL_ORDER: [&str; 4] = ["north", "east", "south", "west"];
+
+fn rotate_cardinal_cw(dir: &str, turns: u8) -> Option<&'static str> {
+    let pos = CARDINAL_ORDER.iter().position(|&d| d == dir)?;
+    Some(CARDINAL_ORDER[(pos + usize::from(turns % 4)) % 4])
+}
+
+fn flip_cardinal(dir: &str, flip_x: bool, flip_z: bool) -> Option<&'static str> {
+    match dir {
+        "east" => Some(if flip_x { "west" } else { "east" }),
+        "west" => Some(if flip_x { "east" } else { "west" }),
+        "north" => Some(if flip_z { "south" } else { "north" }),
+        "south" => Some(if flip_z { "north" } else { "south" }),
+        _ => None,
+    }
+}
+
+fn rotate_rail_shape_cw_once(shape: &str) -> Option<&'static str> {
+    match shape {
+        "north_south" => Some("east_west"),
+        "east_west" => Some("north_south"),
+        "ascending_north" => Some("ascending_east"),
+        "ascending_east" => Some("ascending_south"),
+        "ascending_south" => Some("ascending_west"),
+        "ascending_west" => Some("ascending_north"),
+        "south_east" => Some("south_west"),
+        "south_west" => Some("north_west"),
+        "north_west" => Some("north_east"),
+        "north_east" => Some("south_east"),
+        _ => None,
+    }
+}
+
+fn flip_rail_shape_x(shape: &str) -> Option<&'static str> {
+    match shape {
+        "north_south" => Some("north_south"),
+        "east_west" => Some("east_west"),
+        "ascending_north" => Some("ascending_north"),
+        "ascending_south" => Some("ascending_south"),
+        "ascending_east" => Some("ascending_west"),
+        "ascending_west" => Some("ascending_east"),
+        "south_east" => Some("south_west"),
+        "south_west" => Some("south_east"),
+        "north_east" => Some("north_west"),
+        "north_west" => Some("north_east"),
+        _ => None,
+    }
+}
+
+fn flip_rail_shape_z(shape: &str) -> Option<&'static str> {
+    match shape {
+        "north_south" => Some("north_south"),
+        "east_west" => Some("east_west"),
+        "ascending_east" => Some("ascending_east"),
+        "ascending_west" => Some("ascending_west"),
+        "ascending_north" => Some("ascending_south"),
+        "ascending_south" => Some("ascending_north"),
+        "south_east" => Some("north_east"),
+        "north_east" => Some("south_east"),
+        "south_west" => Some("north_west"),
+        "north_west" => Some("south_west"),
+        _ => None,
+    }
+}
+
+fn rotate_orientation_cw(orientation: &str, turns: u8) -> Option<String> {
+    let (front, top) = orientation.split_once('_')?;
+    let rot_part = |part: &str| -> Option<&'static str> {
+        match part {
+            "up" => Some("up"),
+            "down" => Some("down"),
+            other => rotate_cardinal_cw(other, turns),
+        }
+    };
+    let nf = rot_part(front)?;
+    let nt = rot_part(top)?;
+    Some(format!("{nf}_{nt}"))
+}
+
+fn flip_orientation(orientation: &str, flip_x: bool, flip_z: bool) -> Option<String> {
+    let (front, top) = orientation.split_once('_')?;
+    let flip_part = |part: &str| -> Option<&'static str> {
+        match part {
+            "up" => Some("up"),
+            "down" => Some("down"),
+            other => flip_cardinal(other, flip_x, flip_z),
+        }
+    };
+    let nf = flip_part(front)?;
+    let nt = flip_part(top)?;
+    Some(format!("{nf}_{nt}"))
+}
+
+/// Rotates all directional Minecraft BlockState properties clockwise around `+Y` by `quarter_turns` (`0..4`).
+/// Supports `facing`, `axis`, `rotation` (`0..=15`), rail `shape`, cardinal connection keys
+/// (`north`/`east`/`south`/`west`), and jigsaw/crafter `orientation`.
+pub fn rotate_blockstate_cw(state: &str, quarter_turns: u8) -> String {
     let turns = quarter_turns % 4;
     if turns == 0 || !state.contains('[') {
         return state.to_string();
     }
     let (name, mut props) = split_blockstate(state);
-    if let Some(facing) = props.get_mut("facing") {
-        let order = ["north", "east", "south", "west"];
-        if let Some(pos) = order.iter().position(|&d| d == facing.as_str()) {
-            *facing = order[(pos + usize::from(turns)) % 4].to_string();
-        }
+
+    if let Some(facing) = props.get_mut("facing")
+        && let Some(next) = rotate_cardinal_cw(facing.as_str(), turns)
+    {
+        *facing = next.to_string();
     }
+
     if turns % 2 == 1
         && let Some(axis) = props.get_mut("axis")
     {
@@ -1126,30 +1796,144 @@ fn rotate_blockstate_cw(state: &str, quarter_turns: u8) -> String {
             *axis = "x".to_string();
         }
     }
+
+    if let Some(rot) = props.get_mut("rotation")
+        && let Ok(r) = rot.parse::<i32>()
+        && (0..=15).contains(&r)
+    {
+        let next = (r + i32::from(turns) * 4).rem_euclid(16);
+        *rot = next.to_string();
+    }
+
+    if let Some(shape) = props.get_mut("shape") {
+        let mut cur = shape.as_str();
+        let mut matched = false;
+        for _ in 0..turns {
+            if let Some(next) = rotate_rail_shape_cw_once(cur) {
+                cur = next;
+                matched = true;
+            } else {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            *shape = cur.to_string();
+        }
+    }
+
+    if let Some(orientation) = props.get_mut("orientation")
+        && let Some(next) = rotate_orientation_cw(orientation.as_str(), turns)
+    {
+        *orientation = next;
+    }
+
+    // Permute cardinal connection keys (`north`, `east`, `south`, `west`) used by fences, panes,
+    // walls, redstone dust, vines, etc.
+    let mut cardinal_vals: Vec<(usize, String)> = Vec::new();
+    for (idx, &key) in CARDINAL_ORDER.iter().enumerate() {
+        if let Some(val) = props.remove(key) {
+            cardinal_vals.push((idx, val));
+        }
+    }
+    for (idx, val) in cardinal_vals {
+        let new_key = CARDINAL_ORDER[(idx + usize::from(turns)) % 4];
+        props.insert(new_key.to_string(), val);
+    }
+
     join_blockstate(&name, &props)
 }
 
-fn flip_blockstate(state: &str, flip_x: bool, flip_z: bool) -> String {
+/// Mirrors all directional Minecraft BlockState properties across X (`east<->west`) and/or Z (`north<->south`).
+/// Supports `facing`, `rotation` (`0..=15`), `hinge` (`left<->right` on odd horizontal flips `flip_x ^ flip_z`),
+/// rail & stair `shape`, cardinal connection keys (`north`/`east`/`south`/`west`), and `orientation`.
+pub fn flip_blockstate(state: &str, flip_x: bool, flip_z: bool) -> String {
     if (!flip_x && !flip_z) || !state.contains('[') {
         return state.to_string();
     }
     let (name, mut props) = split_blockstate(state);
-    if let Some(facing) = props.get_mut("facing") {
+
+    if let Some(facing) = props.get_mut("facing")
+        && let Some(next) = flip_cardinal(facing.as_str(), flip_x, flip_z)
+    {
+        *facing = next.to_string();
+    }
+
+    if let Some(rot) = props.get_mut("rotation")
+        && let Ok(mut r) = rot.parse::<i32>()
+        && (0..=15).contains(&r)
+    {
         if flip_x {
-            if facing == "east" {
-                *facing = "west".to_string();
-            } else if facing == "west" {
-                *facing = "east".to_string();
-            }
+            r = (16 - r).rem_euclid(16);
         }
         if flip_z {
-            if facing == "north" {
-                *facing = "south".to_string();
-            } else if facing == "south" {
-                *facing = "north".to_string();
+            r = (8 - r).rem_euclid(16);
+        }
+        *rot = r.to_string();
+    }
+
+    // Any single mirror (flip_x ^ flip_z) reverses 2D handedness, flipping door hinges & stair corner shapes.
+    // Flipping both X and Z is a 180° rigid rotation and preserves handedness.
+    let odd_flip = flip_x ^ flip_z;
+    if odd_flip && let Some(hinge) = props.get_mut("hinge") {
+        if hinge == "left" {
+            *hinge = "right".to_string();
+        } else if hinge == "right" {
+            *hinge = "left".to_string();
+        }
+    }
+
+    if let Some(shape) = props.get_mut("shape") {
+        let mut cur = shape.as_str();
+        let mut is_rail = false;
+        if flip_x && let Some(next) = flip_rail_shape_x(cur) {
+            cur = next;
+            is_rail = true;
+        }
+        if flip_z && let Some(next) = flip_rail_shape_z(cur) {
+            cur = next;
+            is_rail = true;
+        }
+        if is_rail {
+            *shape = cur.to_string();
+        } else if odd_flip {
+            match shape.as_str() {
+                "inner_left" => *shape = "inner_right".to_string(),
+                "inner_right" => *shape = "inner_left".to_string(),
+                "outer_left" => *shape = "outer_right".to_string(),
+                "outer_right" => *shape = "outer_left".to_string(),
+                _ => {}
             }
         }
     }
+
+    if let Some(orientation) = props.get_mut("orientation")
+        && let Some(next) = flip_orientation(orientation.as_str(), flip_x, flip_z)
+    {
+        *orientation = next;
+    }
+
+    if flip_x {
+        let east = props.remove("east");
+        let west = props.remove("west");
+        if let Some(val) = east {
+            props.insert("west".to_string(), val);
+        }
+        if let Some(val) = west {
+            props.insert("east".to_string(), val);
+        }
+    }
+    if flip_z {
+        let north = props.remove("north");
+        let south = props.remove("south");
+        if let Some(val) = north {
+            props.insert("south".to_string(), val);
+        }
+        if let Some(val) = south {
+            props.insert("north".to_string(), val);
+        }
+    }
+
     join_blockstate(&name, &props)
 }
 
@@ -1669,5 +2453,335 @@ mod tests {
         let removed = lib.remove_selected().expect("removed");
         assert_eq!(removed.name, "Tiny Pillar");
         assert_eq!(lib.items.len(), 4);
+        assert_eq!(lib.scopes.len(), 4);
+    }
+
+    #[test]
+    fn full_blockstate_rotation_and_flip_cover_rails_signs_fences_walls_doors_and_orientation() {
+        // 1. Signs / banners / skulls: rotation 0..=15
+        assert_eq!(
+            rotate_blockstate_cw("minecraft:oak_sign[rotation=0,waterlogged=false]", 1),
+            "minecraft:oak_sign[rotation=4,waterlogged=false]"
+        );
+        assert_eq!(
+            rotate_blockstate_cw("minecraft:oak_sign[rotation=14]", 1),
+            "minecraft:oak_sign[rotation=2]"
+        );
+        assert_eq!(
+            flip_blockstate("minecraft:oak_sign[rotation=2]", true, false),
+            "minecraft:oak_sign[rotation=14]"
+        );
+        assert_eq!(
+            flip_blockstate("minecraft:oak_sign[rotation=2]", false, true),
+            "minecraft:oak_sign[rotation=6]"
+        );
+        for r in 0..=15 {
+            let s = format!("minecraft:oak_sign[rotation={r}]");
+            assert_eq!(rotate_blockstate_cw(&s, 4), s);
+            assert_eq!(flip_blockstate(&flip_blockstate(&s, true, false), true, false), s);
+            assert_eq!(flip_blockstate(&flip_blockstate(&s, false, true), false, true), s);
+            assert_eq!(
+                flip_blockstate(&s, true, true),
+                rotate_blockstate_cw(&s, 2),
+                "flip_x + flip_z must equal CW 180° for rotation={r}"
+            );
+        }
+
+        // 2. Doors: facing + hinge (odd flip reverses hinge; both flips or CW preserve hinge)
+        let door = "minecraft:oak_door[facing=north,half=lower,hinge=left,open=false]";
+        assert_eq!(
+            rotate_blockstate_cw(door, 1),
+            "minecraft:oak_door[facing=east,half=lower,hinge=left,open=false]"
+        );
+        assert_eq!(
+            flip_blockstate(door, true, false),
+            "minecraft:oak_door[facing=north,half=lower,hinge=right,open=false]"
+        );
+        assert_eq!(
+            flip_blockstate(door, false, true),
+            "minecraft:oak_door[facing=south,half=lower,hinge=right,open=false]"
+        );
+        assert_eq!(
+            flip_blockstate(door, true, true),
+            "minecraft:oak_door[facing=south,half=lower,hinge=left,open=false]"
+        );
+        assert_eq!(flip_blockstate(door, true, true), rotate_blockstate_cw(door, 2));
+
+        // 3. Rails: all 10 shapes
+        let all_rails = [
+            "north_south",
+            "east_west",
+            "ascending_north",
+            "ascending_east",
+            "ascending_south",
+            "ascending_west",
+            "south_east",
+            "south_west",
+            "north_west",
+            "north_east",
+        ];
+        assert_eq!(
+            rotate_blockstate_cw("minecraft:rail[shape=north_south]", 1),
+            "minecraft:rail[shape=east_west]"
+        );
+        assert_eq!(
+            rotate_blockstate_cw("minecraft:rail[shape=ascending_north]", 1),
+            "minecraft:rail[shape=ascending_east]"
+        );
+        assert_eq!(
+            rotate_blockstate_cw("minecraft:rail[shape=south_east]", 1),
+            "minecraft:rail[shape=south_west]"
+        );
+        assert_eq!(
+            flip_blockstate("minecraft:rail[shape=south_east]", true, false),
+            "minecraft:rail[shape=south_west]"
+        );
+        assert_eq!(
+            flip_blockstate("minecraft:rail[shape=south_east]", false, true),
+            "minecraft:rail[shape=north_east]"
+        );
+        assert_eq!(
+            flip_blockstate("minecraft:rail[shape=ascending_east]", true, false),
+            "minecraft:rail[shape=ascending_west]"
+        );
+        assert_eq!(
+            flip_blockstate("minecraft:rail[shape=ascending_north]", false, true),
+            "minecraft:rail[shape=ascending_south]"
+        );
+        for shape in all_rails {
+            let s = format!("minecraft:rail[shape={shape}]");
+            assert_eq!(rotate_blockstate_cw(&s, 4), s);
+            assert_eq!(flip_blockstate(&flip_blockstate(&s, true, false), true, false), s);
+            assert_eq!(flip_blockstate(&flip_blockstate(&s, false, true), false, true), s);
+            assert_eq!(
+                flip_blockstate(&s, true, true),
+                rotate_blockstate_cw(&s, 2),
+                "flip_x + flip_z must equal CW 180° for rail shape={shape}"
+            );
+        }
+
+        // 4. Cardinal connection properties: fences, walls, redstone dust
+        let fence = "minecraft:oak_fence[east=false,north=true,south=false,west=false]";
+        assert_eq!(
+            rotate_blockstate_cw(fence, 1),
+            "minecraft:oak_fence[east=true,north=false,south=false,west=false]"
+        );
+        let wall = "minecraft:cobblestone_wall[east=tall,north=low,south=none,up=true,west=none]";
+        assert_eq!(
+            rotate_blockstate_cw(wall, 1),
+            "minecraft:cobblestone_wall[east=low,north=none,south=tall,up=true,west=none]"
+        );
+        assert_eq!(
+            flip_blockstate(wall, true, false),
+            "minecraft:cobblestone_wall[east=none,north=low,south=none,up=true,west=tall]"
+        );
+        assert_eq!(
+            flip_blockstate(wall, false, true),
+            "minecraft:cobblestone_wall[east=tall,north=none,south=low,up=true,west=none]"
+        );
+        assert_eq!(flip_blockstate(wall, true, true), rotate_blockstate_cw(wall, 2));
+
+        let dust = "minecraft:redstone_wire[east=up,north=side,power=7,south=none,west=none]";
+        assert_eq!(
+            rotate_blockstate_cw(dust, 1),
+            "minecraft:redstone_wire[east=side,north=none,power=7,south=up,west=none]"
+        );
+
+        // 5. Jigsaw / crafter orientation (all 12 FrontAndTop states)
+        let all_orientations = [
+            "north_up",
+            "east_up",
+            "south_up",
+            "west_up",
+            "up_north",
+            "up_east",
+            "up_south",
+            "up_west",
+            "down_north",
+            "down_east",
+            "down_south",
+            "down_west",
+        ];
+        assert_eq!(
+            rotate_blockstate_cw("minecraft:jigsaw[orientation=north_up]", 1),
+            "minecraft:jigsaw[orientation=east_up]"
+        );
+        assert_eq!(
+            rotate_blockstate_cw("minecraft:crafter[orientation=up_north]", 1),
+            "minecraft:crafter[orientation=up_east]"
+        );
+        assert_eq!(
+            flip_blockstate("minecraft:crafter[orientation=down_east]", true, false),
+            "minecraft:crafter[orientation=down_west]"
+        );
+        for ori in all_orientations {
+            let s = format!("minecraft:jigsaw[orientation={ori}]");
+            assert_eq!(rotate_blockstate_cw(&s, 4), s);
+            assert_eq!(flip_blockstate(&flip_blockstate(&s, true, false), true, false), s);
+            assert_eq!(flip_blockstate(&flip_blockstate(&s, false, true), false, true), s);
+            assert_eq!(
+                flip_blockstate(&s, true, true),
+                rotate_blockstate_cw(&s, 2),
+                "flip_x + flip_z must equal CW 180° for orientation={ori}"
+            );
+        }
+    }
+
+    #[test]
+    fn schematic_mutation_queries_replace_trim_and_subregion_work() {
+        let mut s = Schematic::empty("Workshop", [2, 2, 2]);
+        assert_eq!(s.id, "workshop");
+        assert_eq!(s.block_count(), 0);
+        assert_eq!(s.voxel_at(0, 0, 0), None);
+
+        // Insert voxels beyond initial size -> expands size automatically
+        s.set_voxel(2, 1, 3, Some("minecraft:stone_bricks"));
+        s.set_voxel(3, 1, 3, Some("minecraft:stone_bricks"));
+        s.set_voxel(3, 2, 3, Some("minecraft:lantern[hanging=true]"));
+        s.set_voxel(4, 2, 4, Some("minecraft:oak_stairs[facing=east]"));
+        assert_eq!(s.size, [5, 3, 5]);
+        assert_eq!(s.block_count(), 4);
+        assert_eq!(s.voxel_at(2, 1, 3), Some("minecraft:stone_bricks"));
+
+        // Overwrite & erase via None and minecraft:air
+        s.set_voxel(2, 1, 3, Some("minecraft:cobblestone"));
+        assert_eq!(s.voxel_at(2, 1, 3), Some("minecraft:cobblestone"));
+        s.set_voxel(2, 1, 3, Some("minecraft:air"));
+        assert_eq!(s.voxel_at(2, 1, 3), None);
+        assert_eq!(s.block_count(), 3);
+        s.set_voxel(2, 1, 3, Some("minecraft:stone_bricks"));
+        s.set_voxel(2, 1, 3, None);
+        assert_eq!(s.voxel_at(2, 1, 3), None);
+
+        // Layer counts before trim
+        assert_eq!(s.layer_counts(), vec![0, 1, 2]);
+
+        // Trim bounds shifts min corner (3,1,3) -> (0,0,0) and tightens size to [2,2,2]
+        s.trim_bounds();
+        assert_eq!(s.size, [2, 2, 2]);
+        assert_eq!(s.voxel_at(0, 0, 0), Some("minecraft:stone_bricks"));
+        assert_eq!(s.voxel_at(0, 1, 0), Some("minecraft:lantern[hanging=true]"));
+        assert_eq!(s.voxel_at(1, 1, 1), Some("minecraft:oak_stairs[facing=east]"));
+        assert_eq!(s.layer_counts(), vec![1, 2]);
+
+        // Add one more stone_bricks so counts are distinct + deterministic tie-break
+        s.set_voxel(1, 0, 0, Some("minecraft:stone_bricks"));
+        let all_mats = s.material_counts(None, None);
+        assert_eq!(
+            all_mats,
+            vec![
+                ("minecraft:stone_bricks".to_string(), 2),
+                ("minecraft:lantern[hanging=true]".to_string(), 1),
+                ("minecraft:oak_stairs[facing=east]".to_string(), 1),
+            ]
+        );
+        let y1_mats = s.material_counts(Some(1), None);
+        assert_eq!(
+            y1_mats,
+            vec![
+                ("minecraft:lantern[hanging=true]".to_string(), 1),
+                ("minecraft:oak_stairs[facing=east]".to_string(), 1),
+            ]
+        );
+        let box_mats = s.material_counts(None, Some(([0, 0, 0], [0, 1, 0])));
+        assert_eq!(
+            box_mats,
+            vec![
+                ("minecraft:lantern[hanging=true]".to_string(), 1),
+                ("minecraft:stone_bricks".to_string(), 1),
+            ]
+        );
+
+        // matching_positions: base ID (with or without namespace), exact blockstate, case-insensitive
+        assert_eq!(s.matching_positions("OAK_STAIRS"), vec![[1, 1, 1]]);
+        assert_eq!(
+            s.matching_positions("minecraft:oak_stairs[facing=east]"),
+            vec![[1, 1, 1]]
+        );
+        assert!(s.matching_positions("minecraft:oak_stairs[facing=west]").is_empty());
+        assert_eq!(s.matching_positions("stone_bricks").len(), 2);
+
+        // replace_material with box filter, then full replace
+        let replaced_box = s.replace_material(
+            "stone_bricks",
+            "minecraft:deepslate_bricks",
+            Some(([0, 0, 0], [0, 0, 0])),
+        );
+        assert_eq!(replaced_box, 1);
+        assert_eq!(s.voxel_at(0, 0, 0), Some("minecraft:deepslate_bricks"));
+        assert_eq!(s.voxel_at(1, 0, 0), Some("minecraft:stone_bricks"));
+
+        // extract_subregion copies slice shifted to (0,0,0)
+        let sub = s.extract_subregion([1, 0, 0], [1, 1, 1], "Right Slice");
+        assert_eq!(sub.name, "Right Slice");
+        assert_eq!(sub.id, "right_slice");
+        assert_eq!(sub.size, [1, 2, 2]);
+        assert_eq!(sub.block_count(), 2);
+        assert_eq!(sub.voxel_at(0, 0, 0), Some("minecraft:stone_bricks"));
+        assert_eq!(sub.voxel_at(0, 1, 1), Some("minecraft:oak_stairs[facing=east]"));
+    }
+
+    #[test]
+    fn library_scopes_rename_duplicate_and_dir_persistence_roundtrip() {
+        let mut lib = SchematicLibrary::with_starters();
+        assert_eq!(lib.items.len(), 4);
+        assert_eq!(lib.scopes.len(), 4);
+        for i in 0..4 {
+            assert_eq!(lib.scope_of(i), SchematicScope::BuiltIn);
+        }
+
+        // Duplicate built-in -> gets Global scope & unique name
+        lib.selected = Some(0);
+        let dup_idx = lib.duplicate_selected().expect("duplicate");
+        assert_eq!(dup_idx, 4);
+        assert_eq!(lib.items[dup_idx].name, "Stone Archway Copy");
+        assert_eq!(lib.scope_of(dup_idx), SchematicScope::Global);
+        assert_eq!(lib.scopes.len(), lib.items.len());
+
+        // Rename & change scope to Project
+        assert!(lib.rename_selected("Courtyard Gate"));
+        assert_eq!(lib.items[dup_idx].name, "Courtyard Gate");
+        assert_eq!(lib.items[dup_idx].id, "courtyard_gate");
+        lib.set_scope(dup_idx, SchematicScope::Project);
+        assert_eq!(lib.scope_of(dup_idx), SchematicScope::Project);
+
+        // Persist to temp dir, add an unreadable garbage file, and reload into a fresh library
+        let tmp = std::env::temp_dir().join(format!(
+            "mc_rust_studio_schem_lib_persist_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Missing directory returns 0 cleanly
+        assert_eq!(lib.load_dir(&tmp, SchematicScope::Project), 0);
+
+        let saved_path = SchematicLibrary::save_schematic_to_dir(&lib.items[dup_idx], &tmp)
+            .expect("save schematic to dir");
+        assert!(saved_path.ends_with("courtyard_gate.mcschematic.json"));
+        assert!(saved_path.exists());
+
+        // Write a malformed JSON file to confirm load_dir skips unreadable files cleanly
+        std::fs::write(tmp.join("corrupted.mcschematic.json"), b"{ not valid json")
+            .expect("write corrupt file");
+
+        let mut reloaded = SchematicLibrary::with_starters();
+        let count = reloaded.load_dir(&tmp, SchematicScope::Project);
+        assert_eq!(count, 1);
+        let loaded_idx = reloaded
+            .items
+            .iter()
+            .position(|s| s.id == "courtyard_gate")
+            .expect("reloaded schematic present");
+        assert_eq!(reloaded.scope_of(loaded_idx), SchematicScope::Project);
+        assert_eq!(
+            edits_set(&reloaded.items[loaded_idx]),
+            edits_set(&lib.items[dup_idx])
+        );
+
+        // Delete schematic file cleans up disk copy
+        SchematicLibrary::delete_schematic_file("courtyard_gate", &tmp);
+        assert!(!saved_path.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

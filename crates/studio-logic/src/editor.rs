@@ -1166,6 +1166,7 @@ fn node_width(kind: &NodeKind) -> f32 {
         | NodeKind::MoveNpc { .. }
         | NodeKind::PlaceBlock { .. }
         | NodeKind::SetBlock { .. }
+        | NodeKind::PasteSchematic { .. }
         | NodeKind::SummonEntity { .. }
         | NodeKind::SpawnPrefab { .. }
         | NodeKind::AdvanceObjective { .. }
@@ -1249,7 +1250,9 @@ fn estimate_node_height(kind: &NodeKind) -> f32 {
         | NodeKind::SummonEntity { .. } => 82.0,
         NodeKind::ShowSubtitle { .. } => 72.0,
         NodeKind::ShowTitleCard { .. } => 86.0,
-        NodeKind::Dialogue { .. } | NodeKind::WorldSpeechBubble { .. } => 104.0,
+        NodeKind::Dialogue { .. }
+        | NodeKind::WorldSpeechBubble { .. }
+        | NodeKind::PasteSchematic { .. } => 104.0,
         NodeKind::RunRhaiScript { .. } => 96.0,
         NodeKind::Choice { options, .. } => 56.0 + options.len() as f32 * 26.0,
     };
@@ -1592,6 +1595,18 @@ fn compact_node_summary(kind: &NodeKind) -> String {
             pos[1],
             pos[2],
             truncate_label(block_state, 14)
+        ),
+        NodeKind::PasteSchematic {
+            schematic,
+            x,
+            y,
+            z,
+            rotation,
+            ..
+        } => format!(
+            "{} @ ({x},{y},{z}) {}°",
+            truncate_label(schematic, 14),
+            u16::from(*rotation % 4) * 90
         ),
         NodeKind::SummonEntity {
             kind,
@@ -2081,6 +2096,39 @@ fn draw_kind_fields(ui: &mut Ui, kind: &mut NodeKind, compact: bool) -> bool {
                     .changed();
             });
             changed |= labeled_text(ui, "State", block_state);
+        }
+        NodeKind::PasteSchematic {
+            schematic,
+            x,
+            y,
+            z,
+            rotation,
+            flip_x,
+            flip_z,
+            skip_air,
+        } => {
+            changed |= labeled_text(ui, "Schem", schematic);
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::DragValue::new(x).prefix("X ")).changed();
+                changed |= ui.add(egui::DragValue::new(y).prefix("Y ")).changed();
+                changed |= ui.add(egui::DragValue::new(z).prefix("Z ")).changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Rot");
+                let mut rot_turns = *rotation % 4;
+                if ui
+                    .add(egui::DragValue::new(&mut rot_turns).range(0..=3).speed(0.1))
+                    .changed()
+                {
+                    *rotation = rot_turns % 4;
+                    changed = true;
+                }
+                changed |= ui.checkbox(flip_x, "FX").changed();
+                changed |= ui.checkbox(flip_z, "FZ").changed();
+                if !compact {
+                    changed |= ui.checkbox(skip_air, "Skip Air").changed();
+                }
+            });
         }
         NodeKind::SummonEntity {
             kind,

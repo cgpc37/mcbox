@@ -720,6 +720,9 @@ pub fn mcp_tool_name_to_rpc_method(tool_name: &str) -> String {
         "studio_analyze_mod_subsystems" => "studio.analyze_mod_subsystems".to_string(),
         "studio_scaffold_wasm_mod" => "studio.scaffold_wasm_mod".to_string(),
         "studio_open_mod_appliance" => "studio.open_mod_appliance".to_string(),
+        "studio_list_schematics" => "studio.list_schematics".to_string(),
+        "studio_capture_schematic" => "studio.capture_schematic".to_string(),
+        "studio_paste_schematic" => "studio.paste_schematic".to_string(),
         other => {
             if let Some(rest) = other.strip_prefix("studio_") {
                 format!("studio.{rest}")
@@ -730,7 +733,7 @@ pub fn mcp_tool_name_to_rpc_method(tool_name: &str) -> String {
     }
 }
 
-/// Returns the complete MCP-compliant JSON array of all 27 MC Rust Studio tools
+/// Returns the complete MCP-compliant JSON array of all 30 MC Rust Studio tools
 /// (`name`, `description`, and JSON Schema `inputSchema`).
 pub fn studio_mcp_tool_definitions() -> Value {
     let vec3_number = || {
@@ -1361,6 +1364,90 @@ pub fn studio_mcp_tool_definitions() -> Value {
                     "count": { "type": "integer", "description": "Item stack count for action='stock_item' (default 4)." }
                 },
                 "required": ["x", "y", "z"]
+            }
+        }));
+        arr.push(json!({
+            "name": "studio_list_schematics",
+            "description": "List all available Minecraft schematics in the Studio library (Built-In, Global, Project, and Vanilla Structure scopes) with dimensions, block counts, palette counts, and active selection index (RPC: studio.list_schematics).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": {
+                        "type": "string",
+                        "enum": ["all", "built_in", "global", "project", "vanilla_structure"],
+                        "description": "Optional scope filter (omit or 'all' to return every schematic)."
+                    }
+                },
+                "required": []
+            }
+        }));
+        arr.push(json!({
+            "name": "studio_capture_schematic",
+            "description": "Capture a 3D box of live Minecraft blocks (up to 64 blocks per axis) into the Studio Schematic Library and immediately persist it to the Global or Project schematics directory (RPC: studio.capture_schematic).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Display name for the captured schematic."
+                    },
+                    "min": {
+                        "type": "array",
+                        "items": { "type": "integer" },
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "description": "Minimum world corner [x, y, z] (inclusive)."
+                    },
+                    "max": {
+                        "type": "array",
+                        "items": { "type": "integer" },
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "description": "Maximum world corner [x, y, z] (inclusive; max 64 blocks per axis)."
+                    },
+                    "to_project": {
+                        "type": "boolean",
+                        "description": "When true (and a world is open), saves into <world>/studio/schematics/ under Project scope instead of the Global .local/schematics/ library (default false)."
+                    }
+                },
+                "required": ["name", "min", "max"]
+            }
+        }));
+        arr.push(json!({
+            "name": "studio_paste_schematic",
+            "description": "Stamp a named schematic from the Studio library into the live Horizon Minecraft 26.3 world at origin with optional 90-degree rotation, X/Z flip, and skip_air (RPC: studio.paste_schematic).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Exact schematic ID or case-insensitive display name (e.g. 'Stone Archway' or 'stone_archway')."
+                    },
+                    "origin": {
+                        "type": "array",
+                        "items": { "type": "integer" },
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "description": "World anchor [x, y, z] for the schematic's minimum corner."
+                    },
+                    "rotation": {
+                        "type": "integer",
+                        "description": "Clockwise 90-degree Y rotation quarter-turns (0, 1, 2, or 3; multiples of 90 are also accepted; default 0)."
+                    },
+                    "flip_x": {
+                        "type": "boolean",
+                        "description": "Mirror schematic across the X axis (default false)."
+                    },
+                    "flip_z": {
+                        "type": "boolean",
+                        "description": "Mirror schematic across the Z axis (default false)."
+                    },
+                    "skip_air": {
+                        "type": "boolean",
+                        "description": "When true, leaves existing world blocks untouched where the schematic has air (default true)."
+                    }
+                },
+                "required": ["name", "origin"]
             }
         }));
     }
@@ -3317,8 +3404,8 @@ mod tests {
         assert_eq!(health_json["port"], port);
         assert_eq!(
             health_json["tools"].as_array().map(Vec::len),
-            Some(19),
-            "GET /health should list all 19 tools"
+            Some(30),
+            "GET /health should list all 30 tools"
         );
 
         // 2. HTTP GET /tools
@@ -3328,7 +3415,7 @@ mod tests {
         );
         let (tools_headers, tools_json) = split_http_response(&tools_raw);
         assert!(tools_headers.starts_with("HTTP/1.1 200 OK"));
-        assert_eq!(tools_json["tools"].as_array().map(Vec::len), Some(19));
+        assert_eq!(tools_json["tools"].as_array().map(Vec::len), Some(30));
 
         // 3. Raw newline-delimited JSON-RPC 2.0 TCP (`send_tcp_rpc`)
         let tcp_res = send_tcp_rpc(
@@ -3421,10 +3508,10 @@ mod tests {
     }
 
     #[test]
-    fn mcp_tool_catalog_has_all_27_tools_with_valid_schemas() {
+    fn mcp_tool_catalog_has_all_30_tools_with_valid_schemas() {
         let catalog = studio_mcp_tool_definitions();
         let tools = catalog.as_array().expect("tool catalog must be a JSON array");
-        assert_eq!(tools.len(), 27);
+        assert_eq!(tools.len(), 30);
 
         let expected = [
             ("studio_get_state", "studio.get_state"),
@@ -3457,6 +3544,9 @@ mod tests {
             ),
             ("studio_scaffold_wasm_mod", "studio.scaffold_wasm_mod"),
             ("studio_open_mod_appliance", "studio.open_mod_appliance"),
+            ("studio_list_schematics", "studio.list_schematics"),
+            ("studio_capture_schematic", "studio.capture_schematic"),
+            ("studio_paste_schematic", "studio.paste_schematic"),
         ];
 
         for (idx, (expected_name, expected_rpc)) in expected.iter().enumerate() {
@@ -3500,7 +3590,7 @@ mod tests {
         .expect("tools/list returns response");
         assert_eq!(
             list_reply["result"]["tools"].as_array().map(Vec::len),
-            Some(19)
+            Some(30)
         );
     }
 

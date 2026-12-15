@@ -82,14 +82,14 @@ impl Workspace {
 
 /// Ordered list of all dockable non-viewport Studio panels (used by `Window -> Panels`
 /// and the `Ctrl+K` Command Palette).
-pub const ALL_DOCKABLE_PANELS: [StudioTab; 25] = [
+pub const ALL_DOCKABLE_PANELS: [StudioTab; 24] = [
     StudioTab::AiChat,
     StudioTab::Outliner,
     StudioTab::Inspector,
+    StudioTab::Workbench,
     StudioTab::BlockPalette,
     StudioTab::EntityLibrary,
     StudioTab::Schematics,
-    StudioTab::SceneManager,
     StudioTab::Timeline,
     StudioTab::GraphEditor,
     StudioTab::AudioBrowser,
@@ -103,7 +103,6 @@ pub const ALL_DOCKABLE_PANELS: [StudioTab; 25] = [
     StudioTab::GameData,
     StudioTab::Regions,
     StudioTab::GameRules,
-    StudioTab::Behaviors,
     StudioTab::UiMenuEditor,
     StudioTab::UiCanvas,
     StudioTab::UiInspector,
@@ -122,61 +121,47 @@ pub fn default_dock_for(workspace: Workspace) -> DockState<StudioTab> {
     let primary_vp = StudioTab::Viewport(PRIMARY_VIEWPORT_ID);
     match workspace {
         Workspace::Build => {
-            // Left (20%): Outliner · World Projects | Center (58%): Viewport(0)
-            // Right (22%): Block Catalog · Entity Library · Schematics
+            // Left (19%): Outliner | Center (55%): Viewport(0)
+            // Right (26%): Workbench (active), Inspector
             let mut dock = DockState::new(vec![primary_vp]);
             let surface = dock.main_surface_mut();
-            let [left_center, _catalog] = surface.split_right(
+            let [left_center, _right] = surface.split_right(
                 NodeIndex::root(),
-                0.78,
-                vec![
-                    StudioTab::BlockPalette,
-                    StudioTab::EntityLibrary,
-                    StudioTab::Schematics,
-                ],
+                0.74,
+                vec![StudioTab::Workbench, StudioTab::Inspector],
             );
-            let [_viewport, _left] = surface.split_left(
-                left_center,
-                0.256,
-                vec![StudioTab::Outliner, StudioTab::SceneManager],
-            );
+            let [_viewport, _left] =
+                surface.split_left(left_center, 19.0 / 74.0, vec![StudioTab::Outliner]);
             dock
         }
         Workspace::Animate => {
             // Left (19%): Outliner | Center: Viewport(0) (top 65%) + Dope Sheet · Graph Editor (bottom 35%)
-            // Right (26%): Inspector · Camera · Lighting & FX (top 62%) + Pose Library (bottom 38%)
+            // Right (25%): Inspector · Camera · Lighting & FX (top 64%) + Pose Library (bottom 36%)
             let mut dock = DockState::new(vec![primary_vp]);
             let surface = dock.main_surface_mut();
             let [main_col, right_col] = surface.split_right(
                 NodeIndex::root(),
-                0.74,
+                0.75,
                 vec![
                     StudioTab::Inspector,
                     StudioTab::CameraInspector,
                     StudioTab::CinematicsFx,
                 ],
             );
-            let [_inspector_top, _pose_lib] = surface.split_below(
-                right_col,
-                0.62,
-                vec![
-                    StudioTab::AudioBrowser,
-                    StudioTab::PoseLibrary,
-                    StudioTab::EntityLibrary,
-                ],
-            );
+            let [_inspector_top, _pose_lib] =
+                surface.split_below(right_col, 0.64, vec![StudioTab::PoseLibrary]);
             let [top_row, _bottom] = surface.split_below(
                 main_col,
                 0.65,
                 vec![StudioTab::Timeline, StudioTab::GraphEditor],
             );
             let [_viewport, _outliner] =
-                surface.split_left(top_row, 0.256, vec![StudioTab::Outliner]);
+                surface.split_left(top_row, 19.0 / 75.0, vec![StudioTab::Outliner]);
             dock
         }
         Workspace::Logic => {
             // Full Left (70%): Node Graph · Dialogue Tree · Story (Ink)
-            // Right (30%): Node Inspector · Rhai Scripts · Entity Library (top 64%) + Viewport(0) preview (bottom 36%)
+            // Right (30%): Node Inspector · Rhai Scripts (top 64%) + Viewport(0) preview (bottom 36%)
             let mut dock = DockState::new(vec![
                 StudioTab::NodeGraph,
                 StudioTab::DialogueTree,
@@ -186,11 +171,7 @@ pub fn default_dock_for(workspace: Workspace) -> DockState<StudioTab> {
             let [_canvas_left, right_col] = surface.split_right(
                 NodeIndex::root(),
                 0.70,
-                vec![
-                    StudioTab::Inspector,
-                    StudioTab::Scripting,
-                    StudioTab::EntityLibrary,
-                ],
+                vec![StudioTab::Inspector, StudioTab::Scripting],
             );
             let [_right_top, _preview] =
                 surface.split_below(right_col, 0.64, vec![primary_vp]);

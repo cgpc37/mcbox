@@ -10,17 +10,17 @@
 //!   and `.local/schematics` directory scanner.
 
 use super::theme::{self, ButtonRole, PillTone};
-use super::viewport_overlays::deterministic_block_rgb;
+use super::viewport_overlays::{block_display_name, deterministic_block_rgb, draw_block_icon};
 use super::{StudioCommand, StudioState};
 use crate::voxel_edit::VoxelEditTool;
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Layout, Margin, Pos2,
+    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout, Margin, Pos2,
     Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, Vec2,
 };
 use glam::{IVec3, Vec3};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use studio_world::Schematic;
+use studio_world::{Schematic, SchematicScope};
 
 /// Maximum voxels painted per frame in the interactive 3D turntable preview so huge schematics
 /// stay silky-smooth at 120 FPS.
@@ -56,6 +56,65 @@ impl SchematicFileFormat {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SchematicScopeFilter {
+    #[default]
+    All,
+    BuiltIn,
+    Global,
+    Project,
+}
+
+impl SchematicScopeFilter {
+    const ALL: [Self; 4] = [Self::All, Self::BuiltIn, Self::Global, Self::Project];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::BuiltIn => "Built-In",
+            Self::Global => "Global",
+            Self::Project => "Project",
+        }
+    }
+
+    fn matches(self, scope: SchematicScope) -> bool {
+        match self {
+            Self::All => true,
+            Self::BuiltIn => matches!(
+                scope,
+                SchematicScope::BuiltIn | SchematicScope::VanillaStructure
+            ),
+            Self::Global => scope == SchematicScope::Global,
+            Self::Project => scope == SchematicScope::Project,
+        }
+    }
+}
+
+fn scope_badge_meta(scope: SchematicScope) -> (&'static str, Color32, Color32) {
+    match scope {
+        SchematicScope::BuiltIn => (
+            "Built-In",
+            Color32::from_rgb(48, 48, 52),
+            theme::TEXT_SECONDARY,
+        ),
+        SchematicScope::Global => (
+            "Global",
+            Color32::from_rgb(40, 56, 78),
+            Color32::from_rgb(154, 194, 246),
+        ),
+        SchematicScope::Project => (
+            "Project",
+            Color32::from_rgb(36, 62, 46),
+            Color32::from_rgb(142, 224, 162),
+        ),
+        SchematicScope::VanillaStructure => (
+            "Vanilla",
+            Color32::from_rgb(66, 54, 34),
+            theme::AMBER,
+        ),
+    }
+}
+
 #[derive(Clone, Debug)]
 struct SchematicsPanelUiState {
     orbit_yaw: f32,
@@ -65,6 +124,11 @@ struct SchematicsPanelUiState {
     io_format: SchematicFileFormat,
     last_auto_key: String,
     io_path_custom: bool,
+    search: String,
+    scope_filter: SchematicScopeFilter,
+    renaming: bool,
+    rename_buf: String,
+    focus_rename_next: bool,
 }
 
 impl Default for SchematicsPanelUiState {
@@ -77,6 +141,11 @@ impl Default for SchematicsPanelUiState {
             io_format: SchematicFileFormat::SpongeSchem,
             last_auto_key: String::new(),
             io_path_custom: false,
+            search: String::new(),
+            scope_filter: SchematicScopeFilter::All,
+            renaming: false,
+            rename_buf: String::new(),
+            focus_rename_next: false,
         }
     }
 }
@@ -581,7 +650,7 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
                 let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
                 theme::paint_schematic(ui.painter(), icon_rect, theme::ACCENT_BLUE);
                 ui.label(
-                    RichText::new("Schematics & Prefabs")
+                    RichText::new("Schematics & Structures")
                         .strong()
                         .size(12.5)
                         .color(theme::TEXT_PRIMARY),
@@ -902,7 +971,7 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
                 },
             );
 
-            // 4. Library List
+            // 4. Library List (Search + Scope Chips + Management/Disk Actions + Filtered Items)
             let lib_badge = format!("{} items", state.schematics.items.len());
             theme::collapsible_section(
                 ui,
@@ -911,13 +980,245 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
                 Some((&lib_badge, PillTone::Neutral)),
                 true,
                 |ui| {
+                    ui.spacing_mut().item_spacing.y = 5.0;
+
+                    // Search box + Scope filter chips (All | Built-In | Global | Project)
+                    theme::search_filter_bar(ui, &mut panel_ui.search, "Search schematics...");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+                        for chip in SchematicScopeFilter::ALL {
+                            let active = panel_ui.scope_filter == chip;
+                            let btn = egui::Button::new(
+                                RichText::new(chip.label()).size(10.5).color(if active {
+                                    Color32::WHITE
+                                } else {
+                                    theme::TEXT_SECONDARY
+                                }),
+                            )
+                            .fill(if active {
+                                theme::ACCENT_BLUE
+                            } else {
+                                theme::BG_ELEVATED
+                            })
+                            .stroke(Stroke::new(
+                                1.0,
+                                if active {
+                                    Color32::from_rgb(106, 148, 212)
+                                } else {
+                                    theme::BORDER_SUBTLE
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(theme::CHIP_RADIUS_U8));
+                            if ui.add(btn).clicked() {
+                                panel_ui.scope_filter = chip;
+                            }
+                        }
+                    });
+
+                    // Management & Persistence Bar: Rename, Duplicate, Save Global, Save Project, Import..., Export...
+                    let selected_idx = state.schematics.selected.filter(|&i| i < state.schematics.items.len());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+
+                        if ui
+                            .add_enabled(
+                                selected_idx.is_some(),
+                                egui::Button::new(RichText::new("Rename").size(10.5))
+                                    .fill(if panel_ui.renaming {
+                                        theme::ACCENT_BLUE
+                                    } else {
+                                        theme::BG_ELEVATED
+                                    })
+                                    .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+                                    .corner_radius(CornerRadius::same(theme::CHIP_RADIUS_U8)),
+                            )
+                            .on_hover_text("Rename the selected schematic")
+                            .clicked()
+                            && let Some(schem) = state.schematics.selected_schematic()
+                        {
+                            panel_ui.renaming = !panel_ui.renaming;
+                            if panel_ui.renaming {
+                                panel_ui.rename_buf = schem.name.clone();
+                                panel_ui.focus_rename_next = true;
+                            }
+                        }
+
+                        if ui
+                            .add_enabled(
+                                selected_idx.is_some(),
+                                egui::Button::new(RichText::new("Duplicate").size(10.5))
+                                    .fill(theme::BG_ELEVATED)
+                                    .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+                                    .corner_radius(CornerRadius::same(theme::CHIP_RADIUS_U8)),
+                            )
+                            .on_hover_text("Duplicate the selected schematic into a new editable copy")
+                            .clicked()
+                            && let Some(new_idx) = state.schematics.duplicate_selected()
+                        {
+                            panel_ui.io_path_custom = false;
+                            panel_ui.renaming = false;
+                            if let Some(dup) = state.schematics.items.get(new_idx) {
+                                state.status_message = format!("Duplicated schematic -> '{}'", dup.name);
+                            }
+                        }
+
+                        if ui
+                            .add_enabled(
+                                selected_idx.is_some(),
+                                egui::Button::new(RichText::new("Save Global").size(10.5))
+                                    .fill(theme::BG_ELEVATED)
+                                    .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+                                    .corner_radius(CornerRadius::same(theme::CHIP_RADIUS_U8)),
+                            )
+                            .on_hover_text("Save selected schematic to the shared global library on disk")
+                            .clicked()
+                            && let Some(idx) = selected_idx
+                        {
+                            state.schematics.set_scope(idx, SchematicScope::Global);
+                            state.pending_commands.push(StudioCommand::SaveSchematicToDisk {
+                                schematic_index: idx,
+                                to_project: false,
+                            });
+                            if let Some(s) = state.schematics.items.get(idx) {
+                                state.status_message = format!("Saving '{}' to Global library...", s.name);
+                            }
+                        }
+
+                        if ui
+                            .add_enabled(
+                                selected_idx.is_some(),
+                                egui::Button::new(RichText::new("Save Project").size(10.5))
+                                    .fill(theme::BG_ELEVATED)
+                                    .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+                                    .corner_radius(CornerRadius::same(theme::CHIP_RADIUS_U8)),
+                            )
+                            .on_hover_text("Save selected schematic inside the active world project")
+                            .clicked()
+                            && let Some(idx) = selected_idx
+                        {
+                            state.schematics.set_scope(idx, SchematicScope::Project);
+                            state.pending_commands.push(StudioCommand::SaveSchematicToDisk {
+                                schematic_index: idx,
+                                to_project: true,
+                            });
+                            if let Some(s) = state.schematics.items.get(idx) {
+                                state.status_message = format!("Saving '{}' to Project library...", s.name);
+                            }
+                        }
+
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Import...").size(10.5))
+                                    .fill(theme::BG_ELEVATED)
+                                    .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+                                    .corner_radius(CornerRadius::same(theme::CHIP_RADIUS_U8)),
+                            )
+                            .on_hover_text("Browse disk to import a .schem, .nbt, or .mcschematic.json file")
+                            .clicked()
+                        {
+                            state
+                                .pending_commands
+                                .push(StudioCommand::BrowseImportSchematicFile);
+                            state.status_message =
+                                "Select a .schem, .nbt, or .mcschematic.json file to import...".to_string();
+                        }
+
+                        if ui
+                            .add_enabled(
+                                selected_idx.is_some(),
+                                egui::Button::new(RichText::new("Export...").size(10.5))
+                                    .fill(theme::BG_ELEVATED)
+                                    .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+                                    .corner_radius(CornerRadius::same(theme::CHIP_RADIUS_U8)),
+                            )
+                            .on_hover_text("Browse disk to export the selected schematic (.schem / .nbt / .json)")
+                            .clicked()
+                            && let Some(idx) = selected_idx
+                        {
+                            state
+                                .pending_commands
+                                .push(StudioCommand::BrowseExportSchematicFile { schematic_index: idx });
+                            if let Some(s) = state.schematics.items.get(idx) {
+                                state.status_message = format!("Exporting schematic '{}'...", s.name);
+                            }
+                        }
+                    });
+
+                    // Inline Rename field when active
+                    if panel_ui.renaming {
+                        if selected_idx.is_none() {
+                            panel_ui.renaming = false;
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let edit_w = (ui.available_width() - 96.0).max(80.0);
+                                let resp = ui.add(
+                                    egui::TextEdit::singleline(&mut panel_ui.rename_buf)
+                                        .desired_width(edit_w)
+                                        .hint_text("New schematic name..."),
+                                );
+                                if panel_ui.focus_rename_next {
+                                    resp.request_focus();
+                                    panel_ui.focus_rename_next = false;
+                                }
+                                let enter_commit =
+                                    resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                                let esc_cancel = ui.input(|i| i.key_pressed(Key::Escape));
+                                if enter_commit || ui.small_button("Apply").clicked() {
+                                    let next_name = panel_ui.rename_buf.trim().to_string();
+                                    if state.schematics.rename_selected(&next_name) {
+                                        panel_ui.io_path_custom = false;
+                                        state.status_message = format!("Renamed schematic to '{next_name}'");
+                                    }
+                                    panel_ui.renaming = false;
+                                } else if esc_cancel || ui.small_button("Cancel").clicked() {
+                                    panel_ui.renaming = false;
+                                }
+                            });
+                        }
+                    }
+
                     if state.schematics.items.is_empty() {
                         theme::empty_state_card(
                             ui,
                             "No schematics in library",
-                            "Use New Staging Pad or Mark Area in 3D to capture a build, or import a .schem / .nbt / .mcschematic.json file below.",
+                            "Use New Staging Pad or Mark Area in 3D to capture a build, or import a .schem / .nbt / .mcschematic.json file.",
                             None,
                         );
+                        return;
+                    }
+
+                    let q_lower = panel_ui.search.trim().to_ascii_lowercase();
+                    let filtered_indices: Vec<usize> = state
+                        .schematics
+                        .items
+                        .iter()
+                        .enumerate()
+                        .filter(|(idx, schem)| {
+                            let scope = state.schematics.scope_of(*idx);
+                            if !panel_ui.scope_filter.matches(scope) {
+                                return false;
+                            }
+                            if q_lower.is_empty() {
+                                return true;
+                            }
+                            schem.name.to_ascii_lowercase().contains(&q_lower)
+                                || schem.id.to_ascii_lowercase().contains(&q_lower)
+                                || schem.author.to_ascii_lowercase().contains(&q_lower)
+                        })
+                        .map(|(idx, _)| idx)
+                        .collect();
+
+                    if filtered_indices.is_empty() {
+                        if theme::empty_state_card(
+                            ui,
+                            "No Matching Schematics",
+                            "No schematics match the active scope chip or search filter.",
+                            Some("Reset Filters"),
+                        ) {
+                            panel_ui.search.clear();
+                            panel_ui.scope_filter = SchematicScopeFilter::All;
+                        }
                         return;
                     }
 
@@ -926,13 +1227,16 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
 
                     ScrollArea::vertical()
                         .id_salt("schematics_library_list")
-                        .max_height(168.0)
+                        .max_height(172.0)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 3.0;
                             let row_w = ui.available_width().max(130.0);
 
-                            for (idx, schem) in state.schematics.items.iter().enumerate() {
+                            for idx in filtered_indices {
+                                let schem = &state.schematics.items[idx];
+                                let scope = state.schematics.scope_of(idx);
+                                let (badge_txt, badge_bg, badge_fg) = scope_badge_meta(scope);
                                 let is_selected = state.schematics.selected == Some(idx);
                                 let [sx, sy, sz] = schem.size;
                                 let meta = format!("{}×{}×{} · {} blk", sx, sy, sz, schem.block_count());
@@ -973,7 +1277,28 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
                                         StrokeKind::Inside,
                                     );
 
-                                    let text_right = (del_rect.left() - 6.0).max(row_rect.left() + 40.0);
+                                    // Compact scope badge immediately left of the delete X
+                                    let badge_w = 46.0f32;
+                                    let badge_rect = Rect::from_min_size(
+                                        Pos2::new(del_rect.left() - badge_w - 4.0, row_rect.center().y - 7.5),
+                                        Vec2::new(badge_w, 15.0),
+                                    );
+                                    p.rect(
+                                        badge_rect,
+                                        CornerRadius::same(theme::CHIP_RADIUS_U8),
+                                        badge_bg,
+                                        Stroke::new(1.0, theme::BORDER_SUBTLE),
+                                        StrokeKind::Inside,
+                                    );
+                                    p.text(
+                                        badge_rect.center(),
+                                        Align2::CENTER_CENTER,
+                                        badge_txt,
+                                        FontId::proportional(9.0),
+                                        badge_fg,
+                                    );
+
+                                    let text_right = (badge_rect.left() - 6.0).max(row_rect.left() + 40.0);
                                     let text_clip = Rect::from_min_max(
                                         Pos2::new(row_rect.left() + 7.0, row_rect.top()),
                                         Pos2::new(text_right, row_rect.bottom()),
@@ -1017,6 +1342,7 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
                                 } else if row_resp.clicked() {
                                     next_selected = Some(idx);
                                     panel_ui.io_path_custom = false;
+                                    panel_ui.renaming = false;
                                 }
                             }
                         });
@@ -1025,7 +1351,13 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
                     if let Some(idx) = remove_idx
                         && idx < state.schematics.items.len()
                     {
+                        let scope = state.schematics.scope_of(idx);
+                        state
+                            .schematics
+                            .scopes
+                            .resize(state.schematics.items.len(), SchematicScope::Global);
                         let removed = state.schematics.items.remove(idx);
+                        state.schematics.scopes.remove(idx);
                         if state.schematics.items.is_empty() {
                             state.schematics.selected = None;
                         } else if let Some(sel) = state.schematics.selected {
@@ -1036,18 +1368,90 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
                                 state.schematics.selected = Some(sel - 1);
                             }
                         }
+                        if matches!(scope, SchematicScope::Global | SchematicScope::Project) {
+                            state
+                                .pending_commands
+                                .push(StudioCommand::DeleteSchematicFromDisk {
+                                    schematic_id: removed.id.clone(),
+                                    scope,
+                                });
+                        }
                         panel_ui.io_path_custom = false;
+                        panel_ui.renaming = false;
                         state.status_message =
                             format!("Removed schematic '{}' from library", removed.name);
                     }
                 },
             );
 
-            // 5. Import / Export Collapsible Section
+            // 5. Collapsible Materials Breakdown for the Selected Schematic
+            if let Some(selected_schem) = state.schematics.selected_schematic() {
+                let materials = selected_schem.material_counts(None, None);
+                let mat_badge = format!("{} types", materials.len());
+                theme::collapsible_section(
+                    ui,
+                    "schematics_materials_breakdown",
+                    "Materials Breakdown",
+                    Some((&mat_badge, PillTone::Neutral)),
+                    false,
+                    |ui| {
+                        if materials.is_empty() {
+                            ui.small(
+                                RichText::new("Selected schematic has no non-air blocks.")
+                                    .color(theme::TEXT_MUTED),
+                            );
+                            return;
+                        }
+                        ScrollArea::vertical()
+                            .id_salt("schematics_materials_scroll")
+                            .max_height(148.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                for (block_state, count) in &materials {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let (icon_r, _) =
+                                            ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                        draw_block_icon(
+                                            ui.painter(),
+                                            icon_r,
+                                            block_state,
+                                            &state.block_icons,
+                                        );
+                                        let label = block_display_name(block_state);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(label)
+                                                    .size(11.0)
+                                                    .color(theme::TEXT_PRIMARY),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(block_state);
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(format!("{count}"))
+                                                        .monospace()
+                                                        .size(10.5)
+                                                        .color(theme::TEXT_SECONDARY),
+                                                );
+                                            },
+                                        );
+                                    });
+                                }
+                            });
+                    },
+                );
+            }
+
+            // 6. Advanced Path I/O Collapsible Section (manual path input + legacy dir scan)
             theme::collapsible_section(
                 ui,
                 "schematics_import_export",
-                "Import / Export",
+                "Advanced Path I/O",
                 Some((".schem · .nbt · .json", PillTone::Neutral)),
                 false,
                 |ui| {
@@ -1323,5 +1727,37 @@ mod tests {
         assert!(state.schematics.find_by_name("Scanned Gate").is_some());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn scope_filter_badges_and_materials_breakdown_work_cleanly() {
+        assert!(SchematicScopeFilter::All.matches(SchematicScope::BuiltIn));
+        assert!(SchematicScopeFilter::BuiltIn.matches(SchematicScope::BuiltIn));
+        assert!(SchematicScopeFilter::BuiltIn.matches(SchematicScope::VanillaStructure));
+        assert!(!SchematicScopeFilter::Global.matches(SchematicScope::BuiltIn));
+        assert!(SchematicScopeFilter::Global.matches(SchematicScope::Global));
+        assert!(SchematicScopeFilter::Project.matches(SchematicScope::Project));
+
+        let mut state = StudioState::default();
+        let dup_idx = state
+            .schematics
+            .duplicate_selected()
+            .expect("duplicate starter schematic");
+        state.schematics.set_scope(dup_idx, SchematicScope::Project);
+        assert_eq!(state.schematics.scope_of(dup_idx), SchematicScope::Project);
+        assert!(state.schematics.rename_selected("Project Gatehouse"));
+        assert_eq!(
+            state.schematics.selected_schematic().unwrap().name,
+            "Project Gatehouse"
+        );
+        let mats = state
+            .schematics
+            .selected_schematic()
+            .unwrap()
+            .material_counts(None, None);
+        assert!(!mats.is_empty());
+
+        // Render enhanced panel headlessly with Global/Project items & materials breakdown
+        run_panel_once(&mut state, 310.0, 720.0);
     }
 }

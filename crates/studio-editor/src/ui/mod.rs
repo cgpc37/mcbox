@@ -26,6 +26,7 @@ pub mod theme;
 pub mod toolbar;
 pub mod viewport;
 pub mod viewport_overlays;
+pub mod workbench;
 pub mod world_hub;
 pub mod workspace;
 
@@ -37,6 +38,7 @@ pub use dope_sheet::{DopeKeyRef, DopeSheetState, DopeTrackId, KeyClipboard, Time
 pub use pose_library::{PoseLibrary, PosePreset};
 pub use theme::apply_theme;
 pub use viewport_overlays::{AxisView, axis_snap_yaw_pitch, draw_block_icon, snap_camera_to_axis};
+pub use workbench::{UiOutcome, WorkbenchCategory, WorkbenchState};
 pub use workspace::Workspace;
 
 use crate::audio_waveform::{AudioDecodeState, AudioWaveform, McSoundCatalogEntry};
@@ -341,6 +343,7 @@ pub enum StudioTab {
     BlockPalette,
     EntityLibrary,
     Schematics,
+    Workbench,
     Inspector,
     Timeline,
     GraphEditor,
@@ -373,6 +376,7 @@ impl StudioTab {
             Self::BlockPalette => "Block Catalog",
             Self::EntityLibrary => "Entity Library",
             Self::Schematics => "Schematics",
+            Self::Workbench => "Workbench",
             Self::Inspector => "Inspector",
             Self::Timeline => "Dope Sheet",
             Self::GraphEditor => "Graph Editor",
@@ -949,6 +953,22 @@ pub enum StudioCommand {
     SpawnSchematicStagingArea {
         origin: IVec3,
     },
+    /// Saves the schematic at `schematic_index` to disk (Project or Global library directory).
+    SaveSchematicToDisk {
+        schematic_index: usize,
+        to_project: bool,
+    },
+    /// Deletes the persisted schematic file matching `schematic_id` in `scope`.
+    DeleteSchematicFromDisk {
+        schematic_id: String,
+        scope: studio_world::SchematicScope,
+    },
+    /// Opens a native OS file picker to import a `.schem`, `.nbt`, or `.mcschematic.json` file.
+    BrowseImportSchematicFile,
+    /// Opens a native OS save dialog to export the schematic at `schematic_index`.
+    BrowseExportSchematicFile {
+        schematic_index: usize,
+    },
     SummonEntity {
         kind: String,
         pos: Vec3,
@@ -1408,6 +1428,8 @@ pub struct StudioState {
     pub active_cutscene_remaining_s: f32,
     /// Searchable Entity & 3D Model Library state (docked panel + viewport modal picker).
     pub entity_library: EntityLibraryState,
+    /// Unified `+` Creation Workbench state (docked `StudioTab::Workbench` + floating `Shift+A` drawer).
+    pub workbench: workbench::WorkbenchState,
     /// Master Studio + Game Audio mute toggle & normalized `[0.0..=1.0]` volume level.
     pub audio_muted: bool,
     pub audio_volume: f32,
@@ -1727,6 +1749,7 @@ impl Default for StudioState {
             active_cutscene_lock_camera: false,
             active_cutscene_remaining_s: 0.0,
             entity_library: EntityLibraryState::default(),
+            workbench: workbench::WorkbenchState::default(),
             audio_muted: false,
             audio_volume: 0.75,
             game_audio_music: 0.60,
@@ -2199,6 +2222,7 @@ impl StudioState {
         self.shortcuts_modal_open = false;
         self.close_viewport_context_menu();
         self.close_entity_library_picker();
+        self.workbench.drawer_open = false;
         self.command_palette_open = true;
         self.command_palette_query.clear();
         self.command_palette_selected = 0;
@@ -2212,6 +2236,7 @@ impl StudioState {
         self.shortcuts_modal_open = false;
         self.close_viewport_context_menu();
         self.close_entity_library_picker();
+        self.workbench.drawer_open = false;
         self.world_hub_tab = tab.min(2);
         self.world_hub_open = true;
     }
@@ -2529,6 +2554,7 @@ impl StudioState {
                 self.command_palette_just_opened = false;
                 self.world_hub_open = false;
                 self.shortcuts_modal_open = false;
+                self.workbench.drawer_open = false;
                 self.active_dialogue_node = None;
                 self.active_logic_dialogue = None;
                 self.active_subtitle = None;
@@ -3676,6 +3702,35 @@ impl StudioState {
     /// Closes the floating Entity & 3D Model Library modal.
     pub fn close_entity_library_picker(&mut self) {
         self.entity_library.close_picker();
+    }
+
+    /// Opens the floating Creation Workbench drawer, optionally selecting `category` and binding
+    /// a world-space spawn `anchor`.
+    pub fn open_workbench(
+        &mut self,
+        category: Option<WorkbenchCategory>,
+        anchor: Option<Vec3>,
+    ) {
+        self.close_viewport_context_menu();
+        self.close_entity_library_picker();
+        if let Some(cat) = category {
+            self.workbench.category = cat;
+        }
+        self.workbench.drawer_anchor = anchor;
+        self.workbench.drawer_open = true;
+    }
+
+    /// Applies edit-history and camera-focus signals emitted by Workbench / Quick Create widgets.
+    pub fn apply_ui_outcome(&mut self, outcome: UiOutcome) {
+        if let Some(label) = outcome.begin_edit {
+            self.begin_doc_edit(label);
+        }
+        if outcome.commit_edit {
+            self.commit_doc_edit();
+        }
+        if let Some(focus_pos) = outcome.focus {
+            self.active_camera_mut().target = focus_pos;
+        }
     }
 
     /// Updates Master audio settings (Studio + live Minecraft Game Audio) and emits
@@ -4883,6 +4938,10 @@ impl StudioState {
                 TriggerAction::PasteSchematic {
                     schematic_name,
                     offset,
+                    rotation,
+                    flip_x,
+                    flip_z,
+                    skip_air,
                 } => {
                     let schem = if schematic_name.trim().is_empty() {
                         self.schematics.selected_schematic().cloned()
@@ -4895,11 +4954,13 @@ impl StudioState {
                             origin.y.floor() as i32 + offset[1],
                             origin.z.floor() as i32 + offset[2],
                         );
-                        let edits = s.to_world_edits(anchor, true);
+                        let transformed = s.transformed(*rotation, *flip_x, *flip_z);
+                        let edits = transformed.to_world_edits(anchor, *skip_air);
                         if !edits.is_empty() {
                             self.push_event_log(format!(
-                                "[trigger/schematic] Pasted '{}' ({} blocks) @ ({}, {}, {})",
+                                "[trigger/schematic] Pasted '{}' ({}°, {} blocks) @ ({}, {}, {})",
                                 s.name,
+                                u32::from(*rotation % 4) * 90,
                                 edits.len(),
                                 anchor.x,
                                 anchor.y,
@@ -5459,6 +5520,7 @@ impl StudioState {
                 self.command_palette_just_opened = false;
                 self.world_hub_open = false;
                 self.shortcuts_modal_open = false;
+                self.workbench.drawer_open = false;
                 self.mod_subsystems_open = false;
                 if self.active_mod_overlay.is_some() {
                     self.pending_commands.push(StudioCommand::CloseModOverlay);
@@ -5487,6 +5549,7 @@ impl StudioState {
         let mut trigger_undo = false;
         let mut trigger_redo = false;
         let mut trigger_duplicate = false;
+        let mut toggle_workbench_drawer = false;
         let mut trigger_delete = false;
         let mut trigger_hide = false;
         let mut trigger_unhide_all = false;
@@ -5587,7 +5650,9 @@ impl StudioState {
                 enter_play_mode = true;
             }
             if i.key_pressed(Key::Escape) {
-                if self.entity_library.picker_open_at.is_some() {
+                if self.workbench.drawer_open {
+                    self.workbench.drawer_open = false;
+                } else if self.entity_library.picker_open_at.is_some() {
                     self.close_entity_library_picker();
                 } else if self.context_menu_world_pos.is_some() {
                     self.close_viewport_context_menu();
@@ -5669,6 +5734,11 @@ impl StudioState {
                 && !ctrl_shortcut_pressed;
             let shift_d_pressed =
                 i.modifiers.shift && !i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(Key::D);
+            let shift_a_pressed = i.modifiers.shift
+                && !i.modifiers.ctrl
+                && !i.modifiers.alt
+                && !i.modifiers.command
+                && i.key_pressed(Key::A);
 
             let viewport_nav_active = self.first_person_camera
                 || self.active_viewport_hovered
@@ -5695,7 +5765,7 @@ impl StudioState {
                 if !shift_d_pressed && (i.key_down(Key::D) || i.key_down(Key::ArrowRight)) {
                     right += step;
                 }
-                if i.key_down(Key::A) || i.key_down(Key::ArrowLeft) {
+                if !shift_a_pressed && (i.key_down(Key::A) || i.key_down(Key::ArrowLeft)) {
                     right -= step;
                 }
                 // Space moves UP (+Y) in Editor viewport (NO first-person mode required!);
@@ -5838,7 +5908,10 @@ impl StudioState {
                 );
             }
 
-            // Blender scene management shortcuts (Shift+D duplicate, Delete, H/Alt+H hide/unhide, . frame, Home reset)
+            // Blender scene management shortcuts (Shift+A Workbench, Shift+D duplicate, Delete, H/Alt+H hide/unhide, . frame, Home reset)
+            if shift_a_pressed {
+                toggle_workbench_drawer = true;
+            }
             if shift_d_pressed {
                 trigger_duplicate = true;
             }
@@ -5979,6 +6052,18 @@ impl StudioState {
             self.universal_undo();
         } else if trigger_redo {
             self.universal_redo();
+        }
+        if toggle_workbench_drawer {
+            if self.workbench.drawer_open {
+                self.workbench.drawer_open = false;
+            } else {
+                let anchor = self
+                    .hovered_world_block
+                    .map(|h| h.adjacent.as_vec3() + Vec3::new(0.5, 0.0, 0.5))
+                    .or(self.last_raycast_world_pos.filter(|p| p.is_finite()))
+                    .unwrap_or_else(|| self.active_camera().target);
+                self.open_workbench(None, Some(anchor));
+            }
         }
         if trigger_duplicate {
             self.duplicate_selected();
@@ -6164,6 +6249,13 @@ impl StudioState {
                     .show_inside(ui, &mut viewer);
             });
         self.dock_state = dock_state;
+
+        if !self.is_playing_experience() && self.workbench.drawer_open {
+            let primary_rect = self.primary_viewport().screen_rect;
+            let mut drawer_outcome = workbench::UiOutcome::default();
+            workbench::draw_workbench_drawer(ui.ctx(), self, &mut drawer_outcome, primary_rect);
+            self.apply_ui_outcome(drawer_outcome);
+        }
 
         if self.video_export_open {
             draw_video_export_window(self, ui.ctx());
@@ -6414,6 +6506,7 @@ impl TabViewer for StudioTabViewer<'_> {
             StudioTab::BlockPalette => "Block Catalog".into(),
             StudioTab::EntityLibrary => "Entity Library".into(),
             StudioTab::Schematics => "Schematics".into(),
+            StudioTab::Workbench => "Workbench".into(),
             StudioTab::Inspector => {
                 if self.state.workspace == Workspace::Logic {
                     "Node Inspector".into()
@@ -6463,6 +6556,7 @@ impl TabViewer for StudioTabViewer<'_> {
             | StudioTab::BlockPalette
             | StudioTab::EntityLibrary
             | StudioTab::Schematics
+            | StudioTab::Workbench
             | StudioTab::Outliner
             | StudioTab::Inspector
             | StudioTab::PoseLibrary
@@ -6488,7 +6582,7 @@ impl TabViewer for StudioTabViewer<'_> {
     fn tab_style_override(&self, tab: &Self::Tab, global_style: &TabStyle) -> Option<TabStyle> {
         if matches!(
             tab,
-            StudioTab::Viewport(_) | StudioTab::NodeGraph | StudioTab::AiChat
+            StudioTab::Viewport(_) | StudioTab::NodeGraph | StudioTab::AiChat | StudioTab::Workbench
         ) {
             let mut s = global_style.clone();
             s.tab_body.inner_margin = Margin::ZERO;
@@ -6529,6 +6623,11 @@ impl TabViewer for StudioTabViewer<'_> {
                 crate::entity_library::draw_entity_library_panel(self.state, ui);
             }
             StudioTab::Schematics => schematics_panel::draw_schematics_panel(self.state, ui),
+            StudioTab::Workbench => {
+                let mut outcome = workbench::UiOutcome::default();
+                workbench::draw_workbench_panel(ui, self.state, &mut outcome);
+                self.state.apply_ui_outcome(outcome);
+            }
             StudioTab::Inspector => {
                 let outcome = inspector::draw_inspector_v2(self.state, ui);
                 if let Some(label) = outcome.begin_edit {
@@ -6877,13 +6976,14 @@ mod tests {
         );
         assert_eq!(state.open_viewport_ids().len(), 4);
         // Surrounding Build panels remain intact
-        assert!(state.dock_state.find_tab(&StudioTab::BlockPalette).is_some());
-        assert!(state.dock_state.find_tab(&StudioTab::SceneManager).is_some());
+        assert!(state.dock_state.find_tab(&StudioTab::Workbench).is_some());
+        assert!(state.dock_state.find_tab(&StudioTab::Inspector).is_some());
+        assert!(state.dock_state.find_tab(&StudioTab::Outliner).is_some());
 
         state.apply_viewport_layout(ViewportLayoutPreset::Single);
         assert_eq!(state.viewports.len(), 1);
         assert_eq!(state.open_viewport_ids(), vec![PRIMARY_VIEWPORT_ID]);
-        assert!(state.dock_state.find_tab(&StudioTab::BlockPalette).is_some());
+        assert!(state.dock_state.find_tab(&StudioTab::Workbench).is_some());
     }
 
     #[test]
@@ -7438,8 +7538,15 @@ mod tests {
         assert_eq!(Workspace::from_cli("spark"), Some(Workspace::AiChat));
 
         let docks = workspace::default_workspace_docks();
-        assert!(docks[Workspace::Build.index()].find_tab(&StudioTab::BlockPalette).is_some());
-        assert!(docks[Workspace::Build.index()].find_tab(&StudioTab::SceneManager).is_some());
+        assert!(docks[Workspace::Build.index()].find_tab(&StudioTab::Workbench).is_some());
+        assert!(docks[Workspace::Build.index()].find_tab(&StudioTab::Inspector).is_some());
+        assert!(docks[Workspace::Build.index()].find_tab(&StudioTab::Outliner).is_some());
+        assert!(docks[Workspace::Animate.index()].find_tab(&StudioTab::PoseLibrary).is_some());
+        assert!(docks[Workspace::Animate.index()].find_tab(&StudioTab::EntityLibrary).is_none());
+        assert!(docks[Workspace::Animate.index()].find_tab(&StudioTab::AudioBrowser).is_none());
+        assert!(docks[Workspace::Logic.index()].find_tab(&StudioTab::Inspector).is_some());
+        assert!(docks[Workspace::Logic.index()].find_tab(&StudioTab::Scripting).is_some());
+        assert!(docks[Workspace::Logic.index()].find_tab(&StudioTab::EntityLibrary).is_none());
         assert!(docks[Workspace::Ui.index()].find_tab(&StudioTab::UiMenuEditor).is_some());
         assert!(docks[Workspace::Ui.index()].find_tab(&StudioTab::UiCanvas).is_some());
         assert!(docks[Workspace::Ui.index()].find_tab(&StudioTab::UiInspector).is_some());
@@ -7558,12 +7665,12 @@ mod tests {
         state.toggle_or_focus_tab(StudioTab::Behaviors);
         assert!(state.dock_state.find_tab(&StudioTab::Behaviors).is_none());
 
-        // Buried tab (`EntityLibrary` behind `BlockPalette` in Build) focuses first, then closes on 2nd toggle
-        assert!(state.dock_state.find_tab(&StudioTab::EntityLibrary).is_some());
-        state.toggle_or_focus_tab(StudioTab::EntityLibrary);
-        assert!(state.dock_state.find_tab(&StudioTab::EntityLibrary).is_some());
-        state.toggle_or_focus_tab(StudioTab::EntityLibrary);
-        assert!(state.dock_state.find_tab(&StudioTab::EntityLibrary).is_none());
+        // Buried tab (`Inspector` behind `Workbench` in Build) focuses first, then closes on 2nd toggle
+        assert!(state.dock_state.find_tab(&StudioTab::Inspector).is_some());
+        state.toggle_or_focus_tab(StudioTab::Inspector);
+        assert!(state.dock_state.find_tab(&StudioTab::Inspector).is_some());
+        state.toggle_or_focus_tab(StudioTab::Inspector);
+        assert!(state.dock_state.find_tab(&StudioTab::Inspector).is_none());
 
         // Primary viewport is never closed
         state.toggle_or_focus_tab(StudioTab::Viewport(PRIMARY_VIEWPORT_ID));
@@ -7580,9 +7687,9 @@ mod tests {
         state.reset_workspace_layout();
         assert_eq!(state.viewport_layout, ViewportLayoutPreset::Single);
         assert_eq!(state.viewports.len(), 1);
-        assert!(state.dock_state.find_tab(&StudioTab::EntityLibrary).is_some());
-        assert!(state.dock_state.find_tab(&StudioTab::BlockPalette).is_some());
-        assert!(state.dock_state.find_tab(&StudioTab::SceneManager).is_some());
+        assert!(state.dock_state.find_tab(&StudioTab::Workbench).is_some());
+        assert!(state.dock_state.find_tab(&StudioTab::Inspector).is_some());
+        assert!(state.dock_state.find_tab(&StudioTab::Outliner).is_some());
 
         // 4. trigger_save_project emits SaveProject offline & SaveWorldStudioProject in-world
         state.telemetry.in_world = false;
@@ -7614,6 +7721,77 @@ mod tests {
         state.selection_set.set_only(Selection::WorldStage);
         state.selection_set.toggle(Selection::DirectorCamera);
         assert_eq!(state.selection_summary_label(), "Sel: 2 objects");
+    }
+
+    #[test]
+    fn build_workspace_consolidation_workbench_inspector_and_shift_a_shortcut() {
+        // 1. ALL_DOCKABLE_PANELS places Workbench right after Inspector and drops Behaviors & SceneManager
+        let panels = workspace::all_dockable_panels();
+        let insp_idx = panels
+            .iter()
+            .position(|&t| t == StudioTab::Inspector)
+            .expect("Inspector in ALL_DOCKABLE_PANELS");
+        assert_eq!(panels.get(insp_idx + 1), Some(&StudioTab::Workbench));
+        assert!(!panels.contains(&StudioTab::Behaviors));
+        assert!(!panels.contains(&StudioTab::SceneManager));
+
+        // 2. Workspace::Build has Outliner, Viewport(0), Workbench (active), and Inspector
+        let build_dock = workspace::default_dock_for(Workspace::Build);
+        assert!(build_dock.find_tab(&StudioTab::Outliner).is_some());
+        assert!(build_dock.find_tab(&StudioTab::Viewport(PRIMARY_VIEWPORT_ID)).is_some());
+        let wb_loc = build_dock
+            .find_tab(&StudioTab::Workbench)
+            .expect("Workbench in Build workspace");
+        let insp_loc = build_dock
+            .find_tab(&StudioTab::Inspector)
+            .expect("Inspector in Build workspace");
+        assert_eq!(wb_loc.node, insp_loc.node);
+        assert!(
+            matches!(
+                &build_dock[wb_loc.surface][wb_loc.node],
+                egui_dock::Node::Leaf(leaf) if leaf.active == wb_loc.tab
+            ),
+            "Workbench must be the active tab alongside Inspector in Build workspace"
+        );
+
+        // 3. Shift+A toggles floating Workbench drawer anchored to hovered world block
+        let ctx = egui::Context::default();
+        let mut state = StudioState::default();
+        state.hovered_world_block = Some(VoxelHit {
+            block: IVec3::new(5, 63, -2),
+            normal: IVec3::Y,
+            adjacent: IVec3::new(5, 64, -2),
+        });
+        assert!(!state.workbench.drawer_open);
+
+        let press_shift_a = |state: &mut StudioState| {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1280.0, 760.0),
+                )),
+                events: vec![egui::Event::Key {
+                    key: Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::SHIFT,
+                }],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                ui.ctx().input_mut(|i| i.modifiers = egui::Modifiers::SHIFT);
+                state.handle_shortcuts(ui.ctx());
+            });
+            out.textures_delta.clear();
+        };
+
+        press_shift_a(&mut state);
+        assert!(state.workbench.drawer_open);
+        assert_eq!(state.workbench.drawer_anchor, Some(Vec3::new(5.5, 64.0, -1.5)));
+
+        press_shift_a(&mut state);
+        assert!(!state.workbench.drawer_open);
     }
 
     #[test]
@@ -7776,8 +7954,12 @@ mod tests {
     fn blender_scene_ops_schematics_tab_and_trigger_logic_wiring() {
         let mut state = StudioState::default();
         assert!(
-            state.dock_state.find_tab(&StudioTab::Schematics).is_some(),
-            "StudioTab::Schematics should be docked in Workspace::Build"
+            state.dock_state.find_tab(&StudioTab::Workbench).is_some(),
+            "StudioTab::Workbench (housing Schematics) should be docked in Workspace::Build"
+        );
+        assert!(
+            state.dock_state.find_tab(&StudioTab::Inspector).is_some(),
+            "StudioTab::Inspector should be docked alongside Workbench in Workspace::Build"
         );
         assert_eq!(state.schematics.items.len(), 4);
         assert_eq!(state.voxel.tool, VoxelEditTool::Select);
@@ -7861,6 +8043,10 @@ mod tests {
             .push(TriggerAction::PasteSchematic {
                 schematic_name: "Stone Archway".into(),
                 offset: [0, 0, 0],
+                rotation: 1,
+                flip_x: false,
+                flip_z: false,
+                skip_air: true,
             });
         let _ = state.take_commands();
         state.execute_interaction_actions(idx);

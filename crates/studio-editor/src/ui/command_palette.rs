@@ -81,6 +81,7 @@ pub enum PaletteAction {
     InsertBuiltinProp(BuiltinPropKind),
     SpawnEntityLibraryIndex(usize),
     OpenEntityLibraryPicker,
+    OpenWorkbench,
     SetViewportLayout(ViewportLayoutPreset),
     ToggleGrid,
     ToggleFirstPersonFly,
@@ -607,6 +608,17 @@ pub fn build_palette_items(state: &StudioState) -> Vec<PaletteItem> {
     }
     items.push(PaletteItem {
         category: PaletteCategory::Scene,
+        title: "Open Creation Workbench".to_string(),
+        subtitle: "Unified Blocks, Characters, Schematics, Props, Lights, Audio & Triggers"
+            .to_string(),
+        shortcut: Some("Shift+A"),
+        keywords: "open creation workbench add create spawn shift+a blocks characters schematics props lights particles cameras audio triggers physics"
+            .to_string(),
+        base_priority: 95,
+        action: PaletteAction::OpenWorkbench,
+    });
+    items.push(PaletteItem {
+        category: PaletteCategory::Scene,
         title: "Browse Entity & Model Library (85+)".to_string(),
         subtitle: "Scene -> Search all mobs, actors & props".to_string(),
         shortcut: None,
@@ -1076,6 +1088,9 @@ pub fn execute_palette_action(state: &mut StudioState, action: &PaletteAction, s
         }
         PaletteAction::OpenEntityLibraryPicker => {
             state.open_entity_library_picker(anchor, screen_center);
+        }
+        PaletteAction::OpenWorkbench => {
+            state.open_workbench(None, Some(anchor));
         }
         PaletteAction::SetViewportLayout(preset) => {
             state.apply_viewport_layout(*preset);
@@ -1714,6 +1729,7 @@ pub fn draw_shortcuts_modal(state: &mut StudioState, ctx: &egui::Context) {
                                     &mut cols[0],
                                     "Global & Modals",
                                     &[
+                                        ("Shift+A", "Open Creation Workbench"),
                                         ("Ctrl+K", "Open Command Palette"),
                                         ("Ctrl+Shift+P", "Open Command Palette (Alt)"),
                                         ("Ctrl+O", "Project & Showcase Hub"),
@@ -2110,6 +2126,14 @@ mod tests {
                 .iter()
                 .any(|it| it.action == PaletteAction::FocusPanel(StudioTab::Schematics))
         );
+        assert!(
+            rank_palette_items(&items, "creation workbench")
+                .iter()
+                .any(|it| it.action == PaletteAction::OpenWorkbench)
+        );
+        execute_palette_action(&mut state, &PaletteAction::OpenWorkbench, center);
+        assert!(state.workbench.drawer_open);
+        assert!(state.workbench.drawer_anchor.is_some());
         assert!(
             rank_palette_items(&items, "duplicate selected")
                 .iter()

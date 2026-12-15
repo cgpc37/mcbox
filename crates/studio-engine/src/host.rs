@@ -43,7 +43,9 @@ use crate::overlay_geometry::{
 };
 use crate::postfx_pass::{PostFxGpuParams, PostFxPool};
 use crate::standalone_export::{export_standalone_bundle, export_world_standalone_bundle};
-use crate::world_project::{load_world_studio_project, save_world_studio_project};
+use crate::world_project::{
+    load_world_studio_project, save_world_studio_project, schematics_dir_for_world,
+};
 use glam::{DVec3, IVec3, Mat4, Vec2, Vec3};
 use horizon_client::studio_host::{
     StudioCameraOverride, StudioFirstPersonArmPose, StudioFirstPersonMode, StudioFrameInject,
@@ -78,8 +80,8 @@ use studio_editor::ui::mod_overlays::{
 use studio_editor::ui::{
     BuiltinPropKind, ImportedModSummary, LiveEntityEntry, PRIMARY_VIEWPORT_ID, Selection,
     StudioCommand, StudioRuntimeMode, StudioShowcaseKind, StudioState, StudioTab,
-    ViewportCameraBinding, ViewportId, ViewportLayoutPreset, ViewportSlot, Workspace, apply_theme,
-    build_builtin_prop_model, rig_palette_for_skin,
+    ViewportCameraBinding, ViewportId, ViewportLayoutPreset, ViewportSlot, WorkbenchCategory,
+    Workspace, apply_theme, build_builtin_prop_model, rig_palette_for_skin,
 };
 use studio_editor::voxel_edit::{
     ExtrudeMode, VoxelDelta, VoxelEditTool, VoxelHit, VoxelTransaction, compute_coplanar_region,
@@ -121,7 +123,9 @@ use studio_timeline::{
     AudioBus, AudioSource, AudioTrackClip, BoneId, CameraPose, Interpolation, RigTrack, Sequence,
     SequencerEventKind,
 };
-use studio_world::{Schematic, WorldProject, WorldTemplate, sanitize_folder_name};
+use studio_world::{
+    Schematic, SchematicLibrary, SchematicScope, WorldProject, WorldTemplate, sanitize_folder_name,
+};
 use winit::event::{DeviceEvent, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
@@ -277,6 +281,183 @@ fn pick_font_file_blocking() -> Option<PathBuf> {
     None
 }
 
+/// Spawns a non-blocking native OS open-file picker for `.mcschematic.json`, `.schem`, `.nbt`,
+/// and `.json` schematics without any `unsafe` code or render-thread stalls.
+fn spawn_native_schematic_import_picker() -> std::sync::mpsc::Receiver<Option<PathBuf>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("studio-schematic-import-picker".into())
+        .spawn(move || {
+            let picked = pick_schematic_import_file_blocking();
+            let _ = tx.send(picked);
+        });
+    rx
+}
+
+#[cfg(target_os = "windows")]
+fn pick_schematic_import_file_blocking() -> Option<PathBuf> {
+    let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = 'Import Schematic — MC Rust Studio'
+$dlg.Filter = 'Minecraft Schematics (*.mcschematic.json;*.schem;*.nbt;*.json)|*.mcschematic.json;*.schem;*.nbt;*.json|MC Schematic JSON (*.mcschematic.json;*.json)|*.mcschematic.json;*.json|Sponge Schematic (*.schem)|*.schem|MC Structure NBT (*.nbt)|*.nbt|All Files (*.*)|*.*'
+$dlg.Multiselect = $false
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    [Console]::Out.Write($dlg.FileName)
+}
+"#;
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-Command", script])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if path.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pick_schematic_import_file_blocking() -> Option<PathBuf> {
+    None
+}
+
+/// Spawns a non-blocking native OS save-file dialog to export a schematic as
+/// `.mcschematic.json`, `.schem`, or `.nbt`, pre-populated with `<slug>.mcschematic.json`.
+fn spawn_native_schematic_export_picker(
+    schematic_index: usize,
+    suggested_filename: String,
+) -> std::sync::mpsc::Receiver<(usize, Option<PathBuf>)> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("studio-schematic-export-picker".into())
+        .spawn(move || {
+            let picked = pick_schematic_export_file_blocking(&suggested_filename);
+            let _ = tx.send((schematic_index, picked));
+        });
+    rx
+}
+
+#[cfg(target_os = "windows")]
+fn pick_schematic_export_file_blocking(suggested_filename: &str) -> Option<PathBuf> {
+    let safe_name = suggested_filename.replace('\'', "''");
+    let script = format!(
+        r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.SaveFileDialog
+$dlg.Title = 'Export Schematic — MC Rust Studio'
+$dlg.Filter = 'MC Schematic JSON (*.mcschematic.json)|*.mcschematic.json|Sponge Schematic (*.schem)|*.schem|MC Structure NBT (*.nbt)|*.nbt'
+$dlg.FileName = '{safe_name}'
+$dlg.AddExtension = $true
+$dlg.OverwritePrompt = $true
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
+    [Console]::Out.Write($dlg.FileName)
+}}
+"#
+    );
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-Command", &script])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if path.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pick_schematic_export_file_blocking(_suggested_filename: &str) -> Option<PathBuf> {
+    None
+}
+
+/// Computes a safe ASCII lowercase filename slug for a schematic export dialog default name.
+fn schematic_filename_slug(schem: &Schematic) -> String {
+    let source = if schem.id.trim().is_empty() {
+        schem.name.as_str()
+    } else {
+        schem.id.as_str()
+    };
+    let mut out = String::new();
+    let mut prev_sep = false;
+    for ch in source.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_sep = false;
+        } else if !prev_sep && !out.is_empty() {
+            out.push('_');
+            prev_sep = true;
+        }
+    }
+    let trimmed = out.trim_matches('_');
+    if trimmed.is_empty() {
+        "schematic".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Purges prior `SchematicScope::Project` entries (preserving `BuiltIn` + `Global`, keeping
+/// `scopes` aligned with `items` and `selected` in bounds) and loads per-project schematics
+/// from `<world_dir>/studio/schematics/` when `world_dir` is `Some`.
+fn reload_project_schematics(library: &mut SchematicLibrary, world_dir: Option<&Path>) {
+    library
+        .scopes
+        .resize(library.items.len(), SchematicScope::Global);
+    let prev_selected_id = library.selected_schematic().map(|s| s.id.clone());
+
+    let mut kept_items = Vec::with_capacity(library.items.len());
+    let mut kept_scopes = Vec::with_capacity(library.scopes.len());
+    for (item, scope) in library.items.drain(..).zip(library.scopes.drain(..)) {
+        if scope != SchematicScope::Project {
+            kept_items.push(item);
+            kept_scopes.push(scope);
+        }
+    }
+    library.items = kept_items;
+    library.scopes = kept_scopes;
+
+    if library.items.is_empty() {
+        library.selected = None;
+    } else if let Some(prev_id) = prev_selected_id
+        && let Some(new_idx) = library.items.iter().position(|s| s.id == prev_id)
+    {
+        library.selected = Some(new_idx);
+    } else {
+        library.selected = Some(library.selected.unwrap_or(0).min(library.items.len() - 1));
+    }
+
+    if let Some(dir) = world_dir {
+        let project_dir = schematics_dir_for_world(dir);
+        let _ = library.load_dir(&project_dir, SchematicScope::Project);
+    }
+}
+
+/// Maps a CLI `--workbench-category` slug to its [`WorkbenchCategory`].
+fn parse_workbench_category(raw: &str) -> Option<WorkbenchCategory> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "blocks" => Some(WorkbenchCategory::Blocks),
+        "characters" => Some(WorkbenchCategory::Characters),
+        "schematics" => Some(WorkbenchCategory::Schematics),
+        "props" => Some(WorkbenchCategory::Props),
+        "lights" => Some(WorkbenchCategory::Lights),
+        "particles" => Some(WorkbenchCategory::Particles),
+        "cameras" => Some(WorkbenchCategory::Cameras),
+        "audio" => Some(WorkbenchCategory::Audio),
+        "triggers" => Some(WorkbenchCategory::Triggers),
+        "physics" => Some(WorkbenchCategory::Physics),
+        _ => None,
+    }
+}
+
 /// Active player seat state when sitting on an imported mod chair, sofa, stool, toilet, or bath.
 #[derive(Clone, Debug)]
 struct ActiveModSeat {
@@ -324,6 +505,8 @@ pub struct StudioLaunchConfig {
     pub open_video_export_on_settle: bool,
     pub open_command_palette_on_settle: bool,
     pub open_world_hub_on_settle: bool,
+    pub workbench_category: Option<String>,
+    pub open_workbench_drawer_on_settle: bool,
     pub demo_bw_transition: bool,
     pub demo_physics: bool,
     pub outliner_filter: Option<String>,
@@ -373,6 +556,8 @@ impl Default for StudioLaunchConfig {
             open_video_export_on_settle: false,
             open_command_palette_on_settle: false,
             open_world_hub_on_settle: false,
+            workbench_category: None,
+            open_workbench_drawer_on_settle: false,
             demo_bw_transition: false,
             demo_physics: false,
             outliner_filter: None,
@@ -415,6 +600,8 @@ impl StudioLaunchConfig {
             && !self.open_video_export_on_settle
             && !self.open_command_palette_on_settle
             && !self.open_world_hub_on_settle
+            && self.workbench_category.is_none()
+            && !self.open_workbench_drawer_on_settle
             && !self.demo_bw_transition
             && !self.demo_physics
             && self.outliner_filter.is_none()
@@ -601,6 +788,9 @@ pub struct McRustStudioHost {
     audio_file_picker_rx: Option<std::sync::mpsc::Receiver<(AudioFilePickTarget, Option<PathBuf>)>>,
     jar_file_picker_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     font_file_picker_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
+    global_schematics_dir: PathBuf,
+    schematic_import_picker_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
+    schematic_export_picker_rx: Option<std::sync::mpsc::Receiver<(usize, Option<PathBuf>)>>,
     current_music_mode: MusicMode,
 
     // Tier-2A + Fase 3 universal data-driven mod block interactivity & BlockEntity runtime
@@ -642,6 +832,16 @@ impl McRustStudioHost {
         let audio = StudioAudioEngine::new();
         let mut state = StudioState::default();
         state.standalone_mode = config.standalone_mode;
+        // Capture absolute global schematics directory BEFORE Horizon changes CWD to `--game-dir`
+        // and auto-load every persisted global schematic immediately at startup.
+        let global_schematics_dir = std::env::current_dir()
+            .unwrap_or_else(|_| config.project_root.clone())
+            .join(".local")
+            .join("schematics");
+        state.schematics.default_dir = global_schematics_dir.clone();
+        let _ = state
+            .schematics
+            .load_dir(&global_schematics_dir, SchematicScope::Global);
         audio.set_volume(state.audio_volume);
         audio.set_muted(state.audio_muted);
         let control_server = match StudioControlServer::start(
@@ -780,6 +980,9 @@ impl McRustStudioHost {
             audio_file_picker_rx: None,
             jar_file_picker_rx: None,
             font_file_picker_rx: None,
+            global_schematics_dir,
+            schematic_import_picker_rx: None,
+            schematic_export_picker_rx: None,
             current_music_mode: MusicMode::Off,
             mod_behaviors: Vec::new(),
             mod_subsystem_plans: Vec::new(),
@@ -1916,6 +2119,9 @@ impl McRustStudioHost {
 
     fn sync_newly_opened_world(&mut self, bridge: &mut StudioGameBridge<'_, '_>) {
         if !bridge.is_in_world() {
+            if self.synced_world_dir.is_some() {
+                reload_project_schematics(&mut self.state.schematics, None);
+            }
             self.synced_world_dir = None;
             self.world_camera_initialized = false;
             self.editor_pause_applied = false;
@@ -1932,6 +2138,7 @@ impl McRustStudioHost {
             bridge.set_editor_paused(false);
             self.state.voxel.history.clear();
             self.state.voxel.box_anchor = None;
+            reload_project_schematics(&mut self.state.schematics, current_dir.as_deref());
             self.state.active_mod_overlay = None;
             self.mod_open_container_cell = None;
             self.mod_entity_store = current_dir
@@ -2768,6 +2975,95 @@ impl McRustStudioHost {
         stereo_gains(gain, pan)
     }
 
+    /// Non-blockingly polls background native OS Import/Export schematic file picker dialogs.
+    fn poll_schematic_file_pickers(&mut self) {
+        let import_evt = self
+            .schematic_import_picker_rx
+            .as_ref()
+            .map(std::sync::mpsc::Receiver::try_recv);
+        match import_evt {
+            Some(Ok(path_opt)) => {
+                self.schematic_import_picker_rx = None;
+                if let Some(path) = path_opt {
+                    match Schematic::import_from_path(&path) {
+                        Ok(schem) => {
+                            let name = schem.name.clone();
+                            let [sx, sy, sz] = schem.size;
+                            let blocks = schem.block_count();
+                            let idx = self
+                                .state
+                                .schematics
+                                .add_or_replace_with_scope(schem, SchematicScope::Global);
+                            let save_note = if let Some(saved) = self.state.schematics.items.get(idx)
+                            {
+                                match SchematicLibrary::save_schematic_to_dir(
+                                    saved,
+                                    &self.global_schematics_dir,
+                                ) {
+                                    Ok(dest) => format!(" · saved copy to {}", dest.display()),
+                                    Err(err) => format!(" · save warning: {err}"),
+                                }
+                            } else {
+                                String::new()
+                            };
+                            self.audio.play(StudioSfx::TriggerChime);
+                            self.state.status_message = format!(
+                                "Imported schematic '{name}' ({sx}×{sy}×{sz}, {blocks} blocks){save_note}"
+                            );
+                        }
+                        Err(err) => {
+                            self.state.status_message = format!(
+                                "Failed to import schematic {}: {err}",
+                                path.display()
+                            );
+                        }
+                    }
+                }
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                self.schematic_import_picker_rx = None;
+            }
+            _ => {}
+        }
+
+        let export_evt = self
+            .schematic_export_picker_rx
+            .as_ref()
+            .map(std::sync::mpsc::Receiver::try_recv);
+        match export_evt {
+            Some(Ok((schematic_index, path_opt))) => {
+                self.schematic_export_picker_rx = None;
+                if let Some(path) = path_opt {
+                    if let Some(schem) = self.state.schematics.items.get(schematic_index) {
+                        match schem.export_to_path(&path) {
+                            Ok(()) => {
+                                self.audio.play(StudioSfx::TriggerChime);
+                                self.state.status_message = format!(
+                                    "Exported schematic '{}' to {}",
+                                    schem.name,
+                                    path.display()
+                                );
+                            }
+                            Err(err) => {
+                                self.state.status_message = format!(
+                                    "Failed to export schematic '{}': {err}",
+                                    schem.name
+                                );
+                            }
+                        }
+                    } else {
+                        self.state.status_message =
+                            "Export cancelled: schematic is no longer in library".to_owned();
+                    }
+                }
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                self.schematic_export_picker_rx = None;
+            }
+            _ => {}
+        }
+    }
+
     /// Runs every frame to:
     /// 1. Poll background legal Minecraft sound import & hot-reload Horizon's `SoundRegistry`.
     /// 2. Poll native OS file picker results for clip/override audio selection.
@@ -2881,6 +3177,7 @@ impl McRustStudioHost {
                 self.apply_custom_in_game_font_file(&font_path);
             }
         }
+        self.poll_schematic_file_pickers();
 
         // 3. Drain background audio decodes & ensure every clip/override is decoded with waveform peaks
         let _ = self.audio_cache.poll_completed();
@@ -8731,6 +9028,196 @@ impl McRustStudioHost {
                     "entity_visible": self.state.horror_engine.entity_visible,
                 }))
             }
+            "studio.list_schematics" => {
+                let scope_filter = params
+                    .get("scope")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase());
+                let schematics: Vec<serde_json::Value> = self
+                    .state
+                    .schematics
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, s)| {
+                        let scope_str = match self.state.schematics.scope_of(idx) {
+                            SchematicScope::BuiltIn => "built_in",
+                            SchematicScope::Global => "global",
+                            SchematicScope::Project => "project",
+                            SchematicScope::VanillaStructure => "vanilla_structure",
+                        };
+                        if let Some(ref f) = scope_filter
+                            && !f.is_empty()
+                            && f != "all"
+                            && f != scope_str
+                        {
+                            return None;
+                        }
+                        Some(serde_json::json!({
+                            "id": s.id,
+                            "name": s.name,
+                            "scope": scope_str,
+                            "size": s.size,
+                            "block_count": s.block_count(),
+                            "palette_count": s.palette.len(),
+                        }))
+                    })
+                    .collect();
+                Ok(serde_json::json!({
+                    "schematics": schematics,
+                    "selected": self.state.schematics.selected,
+                }))
+            }
+            "studio.capture_schematic" => {
+                if !bridge.is_in_world() {
+                    return Err(
+                        "Cannot capture schematic: no active Horizon world is loaded".to_owned(),
+                    );
+                }
+                let name = params
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "studio.capture_schematic requires non-empty string `name`".to_owned()
+                    })?
+                    .to_owned();
+                let min_v = json_ivec3(&params, "min")?;
+                let max_v = json_ivec3(&params, "max")?;
+                let lo = min_v.min(max_v);
+                let hi = min_v.max(max_v);
+                let dx = i64::from(hi.x) - i64::from(lo.x) + 1;
+                let dy = i64::from(hi.y) - i64::from(lo.y) + 1;
+                let dz = i64::from(hi.z) - i64::from(lo.z) + 1;
+                if dx > 64 || dy > 64 || dz > 64 {
+                    return Err(format!(
+                        "studio.capture_schematic dimensions ({dx}x{dy}x{dz}) exceed limit of 64 blocks per axis"
+                    ));
+                }
+                let to_project = params
+                    .get("to_project")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+                    || params
+                        .get("scope")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|s| s.eq_ignore_ascii_case("project"));
+
+                let schem =
+                    Schematic::from_world_blocks(name, lo, hi, |c| bridge.get_block_state(c));
+                let id = schem.id.clone();
+                let final_name = schem.name.clone();
+                let size = schem.size;
+                let block_count = schem.block_count();
+
+                let (target_dir, scope, scope_str) = if to_project {
+                    if let Some(world_dir) = bridge.active_world_dir() {
+                        (
+                            schematics_dir_for_world(&world_dir),
+                            SchematicScope::Project,
+                            "project",
+                        )
+                    } else {
+                        (
+                            self.global_schematics_dir.clone(),
+                            SchematicScope::Global,
+                            "global",
+                        )
+                    }
+                } else {
+                    (
+                        self.global_schematics_dir.clone(),
+                        SchematicScope::Global,
+                        "global",
+                    )
+                };
+
+                let idx = self
+                    .state
+                    .schematics
+                    .add_or_replace_with_scope(schem, scope);
+                let saved_path = SchematicLibrary::save_schematic_to_dir(
+                    &self.state.schematics.items[idx],
+                    &target_dir,
+                )?;
+                self.audio.play(StudioSfx::TriggerChime);
+                self.state.status_message = format!(
+                    "Captured schematic '{final_name}' ({}×{}×{}, {block_count} blocks) -> {}",
+                    size[0],
+                    size[1],
+                    size[2],
+                    saved_path.display()
+                );
+                self.state.acp_chat.last_activity_pill =
+                    format!("Captured schematic '{final_name}' ({block_count} blk)");
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "id": id,
+                    "name": final_name,
+                    "scope": scope_str,
+                    "size": size,
+                    "block_count": block_count,
+                    "path": saved_path.display().to_string(),
+                }))
+            }
+            "studio.paste_schematic" => {
+                if !bridge.is_in_world() {
+                    return Err(
+                        "Cannot paste schematic: no active Horizon world is loaded".to_owned(),
+                    );
+                }
+                let name = params
+                    .get("name")
+                    .or_else(|| params.get("schematic"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "studio.paste_schematic requires non-empty string `name`".to_owned()
+                    })?;
+                let origin = json_ivec3(&params, "origin")?;
+                let raw_rot = params
+                    .get("rotation")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0);
+                let rotation: u8 = if raw_rot != 0 && raw_rot % 90 == 0 {
+                    (raw_rot / 90).rem_euclid(4) as u8
+                } else {
+                    raw_rot.rem_euclid(4) as u8
+                };
+                let flip_x = params
+                    .get("flip_x")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let flip_z = params
+                    .get("flip_z")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let skip_air = params
+                    .get("skip_air")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+
+                let schem = self
+                    .state
+                    .schematics
+                    .find_by_name(name)
+                    .cloned()
+                    .ok_or_else(|| format!("Schematic `{name}` not found in library"))?;
+                let transformed = schem.transformed(rotation, flip_x, flip_z);
+                let edits = transformed.to_world_edits(origin, skip_air);
+                let label = format!("Paste Schematic '{}'", schem.name);
+                let blocks_applied = self.apply_fast_voxel_edits(bridge, edits, &label)?;
+                self.state.acp_chat.last_activity_pill =
+                    format!("Pasted '{}' ({blocks_applied} blocks)", schem.name);
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "id": schem.id,
+                    "name": schem.name,
+                    "blocks_applied": blocks_applied,
+                }))
+            }
             other => Err(format!("Unknown Studio RPC method `{other}`")),
         }
     }
@@ -10030,11 +10517,112 @@ impl McRustStudioHost {
                     });
                     let [sx, sy, sz] = schem.size;
                     let count = schem.block_count();
-                    self.state.schematics.add_or_replace(schem);
+                    let idx = self
+                        .state
+                        .schematics
+                        .add_or_replace_with_scope(schem, SchematicScope::Global);
+                    let save_note = if let Some(saved) = self.state.schematics.items.get(idx) {
+                        match SchematicLibrary::save_schematic_to_dir(
+                            saved,
+                            &self.global_schematics_dir,
+                        ) {
+                            Ok(path) => format!(" · saved to {}", path.display()),
+                            Err(err) => format!(" · save warning: {err}"),
+                        }
+                    } else {
+                        String::new()
+                    };
                     self.audio.play(StudioSfx::TriggerChime);
                     self.state.status_message = format!(
-                        "Captured schematic '{clean_name}' ({sx}×{sy}×{sz}, {count} non-air blocks)"
+                        "Captured schematic '{clean_name}' ({sx}×{sy}×{sz}, {count} non-air blocks){save_note}"
                     );
+                }
+                StudioCommand::SaveSchematicToDisk {
+                    schematic_index,
+                    to_project,
+                } => {
+                    if let Some(schem) = self.state.schematics.items.get(schematic_index).cloned() {
+                        let (target_dir, target_scope, scope_label) = if to_project {
+                            if let Some(world_dir) = bridge.active_world_dir() {
+                                (
+                                    schematics_dir_for_world(&world_dir),
+                                    SchematicScope::Project,
+                                    "Project",
+                                )
+                            } else {
+                                (
+                                    self.global_schematics_dir.clone(),
+                                    SchematicScope::Global,
+                                    "Global (no world open)",
+                                )
+                            }
+                        } else {
+                            (
+                                self.global_schematics_dir.clone(),
+                                SchematicScope::Global,
+                                "Global",
+                            )
+                        };
+                        self.state.schematics.set_scope(schematic_index, target_scope);
+                        match SchematicLibrary::save_schematic_to_dir(&schem, &target_dir) {
+                            Ok(path) => {
+                                self.audio.play(StudioSfx::TriggerChime);
+                                self.state.status_message = format!(
+                                    "Saved '{}' ({scope_label}) to {}",
+                                    schem.name,
+                                    path.display()
+                                );
+                            }
+                            Err(err) => {
+                                self.state.status_message =
+                                    format!("Failed to save schematic '{}': {err}", schem.name);
+                            }
+                        }
+                    } else {
+                        self.state.status_message = "No schematic selected to save".to_owned();
+                    }
+                }
+                StudioCommand::DeleteSchematicFromDisk {
+                    schematic_id,
+                    scope,
+                } => match scope {
+                    SchematicScope::Global => {
+                        SchematicLibrary::delete_schematic_file(
+                            &schematic_id,
+                            &self.global_schematics_dir,
+                        );
+                    }
+                    SchematicScope::Project => {
+                        if let Some(world_dir) = bridge.active_world_dir() {
+                            SchematicLibrary::delete_schematic_file(
+                                &schematic_id,
+                                &schematics_dir_for_world(&world_dir),
+                            );
+                        }
+                    }
+                    SchematicScope::BuiltIn | SchematicScope::VanillaStructure => {}
+                },
+                StudioCommand::BrowseImportSchematicFile => {
+                    self.schematic_import_picker_rx =
+                        Some(spawn_native_schematic_import_picker());
+                    self.state.status_message =
+                        "Select a schematic file (.mcschematic.json, .schem, .nbt, .json)..."
+                            .to_owned();
+                }
+                StudioCommand::BrowseExportSchematicFile { schematic_index } => {
+                    if let Some(schem) = self.state.schematics.items.get(schematic_index) {
+                        let slug = schematic_filename_slug(schem);
+                        let suggested = format!("{slug}.mcschematic.json");
+                        self.schematic_export_picker_rx =
+                            Some(spawn_native_schematic_export_picker(
+                                schematic_index,
+                                suggested,
+                            ));
+                        self.state.status_message =
+                            format!("Choose export destination for '{}'...", schem.name);
+                    } else {
+                        self.state.status_message = "No schematic selected to export".to_owned();
+                    }
                 }
                 StudioCommand::ExtrudeFromFace {
                     cell,
@@ -14437,6 +15025,18 @@ impl StudioHost for McRustStudioHost {
             } else if self.config.open_world_hub_on_settle {
                 self.auto_demo_triggered = true;
                 self.state.open_world_hub(0);
+            } else if self.config.workbench_category.is_some()
+                || self.config.open_workbench_drawer_on_settle
+            {
+                self.auto_demo_triggered = true;
+                if let Some(cat_str) = self.config.workbench_category.as_deref()
+                    && let Some(cat) = parse_workbench_category(cat_str)
+                {
+                    self.state.workbench.category = cat;
+                }
+                if self.config.open_workbench_drawer_on_settle {
+                    self.state.workbench.drawer_open = true;
+                }
             } else if let Some(step) = self.config.rpg_autoplay.clone() {
                 let trigger_frame = if step.eq_ignore_ascii_case("cutscene_1.2s") {
                     self.config.screenshot_settle_frames.saturating_sub(4).max(35)
@@ -15977,5 +16577,89 @@ mod mod_device_tests {
             "refurbished_furniture:light_kitchen_cabinetry[facing=north]"
         ));
         assert!(!McRustStudioHost::is_smart_device_block("minecraft:oak_planks"));
+    }
+
+    #[test]
+    fn launch_config_interactive_bare_launch_respects_workbench_flags() {
+        let mut cfg = super::StudioLaunchConfig::default();
+        assert!(cfg.is_interactive_bare_launch());
+
+        cfg.workbench_category = Some("schematics".to_owned());
+        assert!(!cfg.is_interactive_bare_launch());
+
+        cfg.workbench_category = None;
+        cfg.open_workbench_drawer_on_settle = true;
+        assert!(!cfg.is_interactive_bare_launch());
+    }
+
+    #[test]
+    fn parse_workbench_category_covers_all_ten_categories() {
+        use super::parse_workbench_category;
+        use studio_editor::ui::WorkbenchCategory;
+
+        let cases = [
+            ("blocks", WorkbenchCategory::Blocks),
+            ("Characters", WorkbenchCategory::Characters),
+            ("SCHEMATICS", WorkbenchCategory::Schematics),
+            ("props", WorkbenchCategory::Props),
+            ("lights", WorkbenchCategory::Lights),
+            ("particles", WorkbenchCategory::Particles),
+            ("cameras", WorkbenchCategory::Cameras),
+            ("audio", WorkbenchCategory::Audio),
+            ("triggers", WorkbenchCategory::Triggers),
+            ("physics", WorkbenchCategory::Physics),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(parse_workbench_category(raw), Some(expected));
+        }
+        assert_eq!(parse_workbench_category("unknown"), None);
+    }
+
+    #[test]
+    fn reload_project_schematics_replaces_only_project_scope_and_loads_world_dir() {
+        use super::{reload_project_schematics, schematic_filename_slug};
+        use crate::world_project::schematics_dir_for_world;
+        use studio_world::{Schematic, SchematicLibrary, SchematicScope};
+
+        let mut lib = SchematicLibrary::with_starters();
+        let starter_count = lib.items.len();
+
+        let mut global_schem = Schematic::empty("Shared Fountain", [2, 2, 2]);
+        global_schem.set_voxel(0, 0, 0, Some("minecraft:stone_bricks"));
+        lib.add_or_replace_with_scope(global_schem, SchematicScope::Global);
+
+        let mut old_proj = Schematic::empty("Old World Gate", [2, 2, 2]);
+        old_proj.set_voxel(0, 0, 0, Some("minecraft:oak_planks"));
+        let old_proj_idx = lib.add_or_replace_with_scope(old_proj, SchematicScope::Project);
+        lib.selected = Some(old_proj_idx);
+
+        let unique = std::env::temp_dir().join(format!(
+            "mc_rust_studio_proj_schem_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&unique);
+        let proj_dir = schematics_dir_for_world(&unique);
+
+        let mut new_proj = Schematic::empty("New World Shrine", [3, 3, 3]);
+        new_proj.set_voxel(1, 0, 1, Some("minecraft:gold_block"));
+        assert_eq!(schematic_filename_slug(&new_proj), "new_world_shrine");
+        SchematicLibrary::save_schematic_to_dir(&new_proj, &proj_dir)
+            .expect("save project schematic");
+
+        reload_project_schematics(&mut lib, Some(&unique));
+
+        assert_eq!(lib.items.len(), lib.scopes.len());
+        assert_eq!(lib.items.len(), starter_count + 2);
+        assert!(lib.find_by_name("Shared Fountain").is_some());
+        assert!(lib.find_by_name("Old World Gate").is_none());
+        let loaded_idx = lib
+            .items
+            .iter()
+            .position(|s| s.name == "New World Shrine")
+            .expect("new project schematic loaded");
+        assert_eq!(lib.scope_of(loaded_idx), SchematicScope::Project);
+        assert!(lib.selected.is_some_and(|sel| sel < lib.items.len()));
+
+        let _ = std::fs::remove_dir_all(&unique);
     }
 }

@@ -420,6 +420,10 @@ fn default_chance() -> f32 {
     0.5
 }
 
+fn default_paste_skip_air() -> bool {
+    true
+}
+
 /// Discriminated node behavior & inline parameters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -657,6 +661,24 @@ pub enum NodeKind {
         pos: [i32; 3],
         #[serde(default)]
         block_state: String,
+    },
+    PasteSchematic {
+        #[serde(default)]
+        schematic: String,
+        #[serde(default)]
+        x: i32,
+        #[serde(default)]
+        y: i32,
+        #[serde(default)]
+        z: i32,
+        #[serde(default)]
+        rotation: u8,
+        #[serde(default)]
+        flip_x: bool,
+        #[serde(default)]
+        flip_z: bool,
+        #[serde(default = "default_paste_skip_air")]
+        skip_air: bool,
     },
     SummonEntity {
         #[serde(default)]
@@ -1221,6 +1243,13 @@ impl NodeKind {
                 ],
                 vec![PortSpec::new("out", PortKind::Exec)],
             ),
+            Self::PasteSchematic { .. } => make(
+                "Paste Schematic",
+                NodeCategory::Action,
+                "[S]",
+                vec![PortSpec::new("in", PortKind::Exec)],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
             Self::SummonEntity { .. } => make(
                 "Summon Entity",
                 NodeCategory::Action,
@@ -1468,6 +1497,16 @@ impl NodeKind {
             Self::SetBlock {
                 pos: [0, 64, 0],
                 block_state: "minecraft:diamond_block".to_string(),
+            },
+            Self::PasteSchematic {
+                schematic: "Stone Archway".to_string(),
+                x: 0,
+                y: 64,
+                z: 0,
+                rotation: 0,
+                flip_x: false,
+                flip_z: false,
+                skip_air: true,
             },
             Self::SummonEntity {
                 kind: "minecraft:villager".to_string(),

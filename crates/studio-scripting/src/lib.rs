@@ -34,6 +34,15 @@ pub enum ScriptEffect {
         pos: [i32; 3],
         block_state: String,
     },
+    /// Pastes a schematic from the library at `origin` with rotation/flip and air-skip options.
+    PasteSchematic {
+        schematic: String,
+        origin: [i32; 3],
+        rotation: u8,
+        flip_x: bool,
+        flip_z: bool,
+        skip_air: bool,
+    },
     /// Summons a real Minecraft 26.3 mob/entity in Horizon's live world.
     SummonEntity {
         kind: String,
@@ -301,6 +310,67 @@ impl ScriptRuntime {
                     });
                 }
             });
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn(
+                "paste_schematic",
+                move |name: &str, x: i64, y: i64, z: i64, rotation: i64| {
+                    if let Ok(mut g) = b.lock() {
+                        g.effects.push(ScriptEffect::PasteSchematic {
+                            schematic: name.to_string(),
+                            origin: [clamp_i64_to_i32(x), clamp_i64_to_i32(y), clamp_i64_to_i32(z)],
+                            rotation: rotation.rem_euclid(4) as u8,
+                            flip_x: false,
+                            flip_z: false,
+                            skip_air: true,
+                        });
+                    }
+                },
+            );
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn(
+                "paste_schematic",
+                move |name: &str, x: i64, y: i64, z: i64| {
+                    if let Ok(mut g) = b.lock() {
+                        g.effects.push(ScriptEffect::PasteSchematic {
+                            schematic: name.to_string(),
+                            origin: [clamp_i64_to_i32(x), clamp_i64_to_i32(y), clamp_i64_to_i32(z)],
+                            rotation: 0,
+                            flip_x: false,
+                            flip_z: false,
+                            skip_air: true,
+                        });
+                    }
+                },
+            );
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn(
+                "paste_schematic",
+                move |name: &str,
+                      x: i64,
+                      y: i64,
+                      z: i64,
+                      rotation: i64,
+                      flip_x: bool,
+                      flip_z: bool,
+                      skip_air: bool| {
+                    if let Ok(mut g) = b.lock() {
+                        g.effects.push(ScriptEffect::PasteSchematic {
+                            schematic: name.to_string(),
+                            origin: [clamp_i64_to_i32(x), clamp_i64_to_i32(y), clamp_i64_to_i32(z)],
+                            rotation: rotation.rem_euclid(4) as u8,
+                            flip_x,
+                            flip_z,
+                            skip_air,
+                        });
+                    }
+                },
+            );
         }
         {
             let b = bus.clone();
@@ -1038,5 +1108,47 @@ mod tests {
         let exported = rt.export_vars();
         assert_eq!(exported.get("gold").map(String::as_str), Some("125"));
         assert_eq!(exported.get("hero").map(String::as_str), Some("Alex"));
+    }
+
+    #[test]
+    fn rhai_paste_schematic_overloads_emit_exact_effects() {
+        let mut rt = ScriptRuntime::default();
+        let eff = rt.eval_snippet(
+            r#"
+            paste_schematic("Stone Archway", 4, 64, 8, 1);
+            paste_schematic("Campfire Shrine", -3, 65, 12);
+            paste_schematic("Wooden Watchtower", 0, 70, 0, -1, true, false, false);
+            "#,
+        );
+        assert!(rt.last_error.is_none(), "unexpected error: {:?}", rt.last_error);
+        assert_eq!(
+            eff,
+            vec![
+                ScriptEffect::PasteSchematic {
+                    schematic: "Stone Archway".to_string(),
+                    origin: [4, 64, 8],
+                    rotation: 1,
+                    flip_x: false,
+                    flip_z: false,
+                    skip_air: true,
+                },
+                ScriptEffect::PasteSchematic {
+                    schematic: "Campfire Shrine".to_string(),
+                    origin: [-3, 65, 12],
+                    rotation: 0,
+                    flip_x: false,
+                    flip_z: false,
+                    skip_air: true,
+                },
+                ScriptEffect::PasteSchematic {
+                    schematic: "Wooden Watchtower".to_string(),
+                    origin: [0, 70, 0],
+                    rotation: 3,
+                    flip_x: true,
+                    flip_z: false,
+                    skip_air: false,
+                },
+            ]
+        );
     }
 }

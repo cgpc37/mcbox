@@ -762,13 +762,13 @@ fn draw_tool_rail(
     let avail_h = (bottom_limit - top_min).max(120.0);
 
     let single_col_h = if show_voxel_groups {
-        pad * 2.0 + btn_sz * 16.0 + sep_h * 3.0 + gap * 18.0
+        pad * 2.0 + btn_sz * 17.0 + sep_h * 4.0 + gap * 20.0
     } else {
-        pad * 2.0 + btn_sz * 5.0 + sep_h + gap * 5.0
+        pad * 2.0 + btn_sz * 6.0 + sep_h * 2.0 + gap * 7.0
     };
     let two_col = show_voxel_groups && single_col_h > avail_h + 2.0;
     let rail_h = if two_col {
-        pad * 2.0 + btn_sz * 8.0 + sep_h * 3.0 + gap * 10.0
+        pad * 2.0 + btn_sz * 9.0 + sep_h * 4.0 + gap * 12.0
     } else {
         single_col_h
     };
@@ -828,6 +828,65 @@ fn draw_tool_rail(
                 ui.spacing_mut().item_spacing = Vec2::splat(gap);
                 let sep_w = if two_col { btn_sz * 2.0 + gap } else { btn_sz };
                 let is_sculpting = state.voxel.is_sculpting();
+
+                // -----------------------------------------------------------------
+                // Group 0 — Prominent `+` Create (Shift+A) Workbench Trigger
+                // -----------------------------------------------------------------
+                {
+                    let create_w = if two_col { sep_w } else { btn_sz };
+                    let (btn_rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(create_w, btn_sz), Sense::click());
+                    let active = state.workbench.drawer_open;
+                    let fill = if active {
+                        theme::ACCENT_BLUE
+                    } else if resp.hovered() {
+                        Color32::from_rgb(66, 108, 172)
+                    } else {
+                        Color32::from_rgb(48, 66, 94)
+                    };
+                    let stroke = Stroke::new(
+                        1.0,
+                        if active || resp.hovered() {
+                            Color32::from_rgb(122, 166, 232)
+                        } else {
+                            theme::ACCENT_BLUE
+                        },
+                    );
+                    ui.painter().rect(
+                        btn_rect,
+                        CornerRadius::same(theme::CORNER_RADIUS_U8),
+                        fill,
+                        stroke,
+                        StrokeKind::Inside,
+                    );
+                    let icon_box = Rect::from_center_size(
+                        btn_rect.center(),
+                        Vec2::splat((btn_sz - 10.0).max(12.0)),
+                    );
+                    theme::paint_plus(ui.painter(), icon_box, Color32::WHITE);
+                    if resp.hovered() {
+                        out.hovered_overlay = true;
+                    }
+                    let clicked = resp
+                        .on_hover_text(
+                            "Creation Workbench (Shift+A)\nUnified Blocks, Characters, Schematics, Lights, Audio & Triggers",
+                        )
+                        .clicked();
+                    if clicked {
+                        out.consumed_pointer = true;
+                        if state.workbench.drawer_open {
+                            state.workbench.drawer_open = false;
+                        } else {
+                            let anchor = state
+                                .hovered_world_block
+                                .map(|h| h.adjacent.as_vec3() + Vec3::new(0.5, 0.0, 0.5))
+                                .or(state.last_raycast_world_pos.filter(|p| p.is_finite()))
+                                .unwrap_or_else(|| state.active_camera().target);
+                            state.open_workbench(None, Some(anchor));
+                        }
+                    }
+                }
+                draw_rail_hairline(ui, sep_w, sep_h);
 
                 // -----------------------------------------------------------------
                 // Group 1 — Selection & 3D Transform (ALWAYS visible at top!)

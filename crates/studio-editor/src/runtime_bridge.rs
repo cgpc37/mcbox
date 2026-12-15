@@ -811,6 +811,44 @@ pub fn apply_effect(state: &mut StudioState, eff: LogicEffect) {
         LogicEffect::LoadGame { slot } => {
             execute_load_game(state, slot);
         }
+        LogicEffect::PasteSchematic {
+            schematic,
+            origin,
+            rotation,
+            flip_x,
+            flip_z,
+            skip_air,
+        } => {
+            let resolved = if schematic.trim().is_empty() {
+                state.schematics.selected_schematic().cloned()
+            } else {
+                state.schematics.find_by_name(&schematic).cloned()
+            };
+            if let Some(s) = resolved {
+                let anchor = IVec3::from(origin);
+                let transformed = s.transformed(rotation, flip_x, flip_z);
+                let edits = transformed.to_world_edits(anchor, skip_air);
+                if !edits.is_empty() {
+                    state.push_event_log(format!(
+                        "[logic/schematic] Pasted '{}' ({}°, {} blocks) @ ({}, {}, {})",
+                        s.name,
+                        u32::from(rotation % 4) * 90,
+                        edits.len(),
+                        anchor.x,
+                        anchor.y,
+                        anchor.z
+                    ));
+                    state.pending_commands.push(StudioCommand::BulkVoxelApply {
+                        edits,
+                        label: format!("Logic Paste '{}'", s.name),
+                    });
+                }
+            } else {
+                state.push_event_log(format!(
+                    "[logic/schematic] Schematic '{schematic}' not found in library"
+                ));
+            }
+        }
     }
 }
 
@@ -928,6 +966,21 @@ pub fn script_effect_to_logic(eff: ScriptEffect) -> Result<LogicEffect, ScriptEf
         ScriptEffect::LoadScene { scene, spawn } => Ok(LogicEffect::LoadScene { scene, spawn }),
         ScriptEffect::SaveGame(slot) => Ok(LogicEffect::SaveGame { slot }),
         ScriptEffect::LoadGame(slot) => Ok(LogicEffect::LoadGame { slot }),
+        ScriptEffect::PasteSchematic {
+            schematic,
+            origin,
+            rotation,
+            flip_x,
+            flip_z,
+            skip_air,
+        } => Ok(LogicEffect::PasteSchematic {
+            schematic,
+            origin,
+            rotation,
+            flip_x,
+            flip_z,
+            skip_air,
+        }),
         other => Err(other),
     }
 }
@@ -1852,4 +1905,79 @@ pub fn perform_universal_redo(state: &mut StudioState) {
 /// Refreshes the cached `state.sequencer` from `state.sequence.extensions`.
 pub fn refresh_sequencer_cache(state: &mut StudioState) {
     state.sequencer = SequencerDoc::from_sequence(&state.sequence);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use studio_world::Schematic;
+
+    #[test]
+    fn logic_and_script_paste_schematic_emit_transformed_bulk_voxel_apply() {
+        let mut state = StudioState::default();
+        let mut custom = Schematic::empty("Gate Stub", [3, 2, 1]);
+        custom.set_voxel(0, 0, 0, Some("minecraft:oak_stairs[facing=north]"));
+        custom.set_voxel(2, 0, 0, Some("minecraft:stone_bricks"));
+        state.schematics.add_or_replace(custom);
+        let _ = state.take_commands();
+
+        apply_effect(
+            &mut state,
+            LogicEffect::PasteSchematic {
+                schematic: "Gate Stub".to_string(),
+                origin: [10, 64, -4],
+                rotation: 1,
+                flip_x: false,
+                flip_z: false,
+                skip_air: true,
+            },
+        );
+
+        let cmds = state.take_commands();
+        let bulk = cmds
+            .iter()
+            .find_map(|c| match c {
+                StudioCommand::BulkVoxelApply { edits, label } => Some((edits, label)),
+                _ => None,
+            })
+            .expect("LogicEffect::PasteSchematic should emit BulkVoxelApply");
+        assert_eq!(bulk.1, "Logic Paste 'Gate Stub'");
+        assert_eq!(bulk.0.len(), 2);
+        // Rotated 90° CW around Y: facing=north -> facing=east
+        assert!(
+            bulk.0
+                .iter()
+                .any(|(_, st)| st == "minecraft:oak_stairs[facing=east]"),
+            "expected rotated stair facing=east in edits: {:?}",
+            bulk.0
+        );
+        assert!(
+            bulk.0
+                .iter()
+                .all(|(pos, _)| pos.y == 64 && pos.x >= 10 && pos.z >= -4)
+        );
+
+        // Also verify ScriptEffect::PasteSchematic funnels through apply_script_effects cleanly
+        apply_script_effects(
+            &mut state,
+            vec![ScriptEffect::PasteSchematic {
+                schematic: "Gate Stub".to_string(),
+                origin: [0, 70, 0],
+                rotation: 0,
+                flip_x: false,
+                flip_z: false,
+                skip_air: false,
+            }],
+        );
+        let script_cmds = state.take_commands();
+        let script_edits = script_cmds
+            .iter()
+            .find_map(|c| match c {
+                StudioCommand::BulkVoxelApply { edits, .. } => Some(edits),
+                _ => None,
+            })
+            .expect("ScriptEffect::PasteSchematic should emit BulkVoxelApply");
+        // skip_air=false writes full 3x2x1=6 volume including air
+        assert_eq!(script_edits.len(), 6);
+    }
 }

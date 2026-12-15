@@ -9,9 +9,10 @@ use super::theme::{
     paint_redo, paint_search, paint_stop, paint_undo,
 };
 use super::viewport_overlays::draw_isometric_block_icon;
+use super::workbench::{self, UiOutcome};
 use super::workspace::{self, Workspace};
 use super::{
-    BuiltinPropKind, PlacedModel, Selection, StudioCommand, StudioShowcaseKind, StudioState,
+    PlacedModel, Selection, StudioCommand, StudioShowcaseKind, StudioState,
     StudioTab, ViewportCameraBinding, ViewportLayoutPreset,
 };
 use crate::voxel_edit::VoxelEditTool;
@@ -21,7 +22,6 @@ use egui::{
 };
 use glam::Vec3;
 use std::path::PathBuf;
-use studio_cinematics::ParticleKind;
 use studio_gameplay::PlayGamemode;
 use studio_rigging::CustomModel;
 use studio_timeline::Interpolation;
@@ -391,73 +391,9 @@ fn draw_scene_menu(state: &mut StudioState, ui: &mut egui::Ui) {
     ui.menu_button("Scene", |ui| {
         ui.set_min_width(235.0);
         let pos = state.default_insert_anchor();
-
-        ui.menu_button("Add Animated Actor", |ui| {
-            for (skin, label) in [("steve", "Steve"), ("alex", "Alex"), ("kai", "Kai")] {
-                if menu_action(ui, label, None) {
-                    state.insert_animated_actor_at(skin, pos);
-                    ui.close();
-                }
-            }
-        });
-
-        ui.menu_button("Insert Light", |ui| {
-            if menu_action(ui, "Warm Point Light (2800K)", None) {
-                state.insert_warm_point_light_at(pos);
-                ui.close();
-            }
-            if menu_action(ui, "Neon Cyan Point Light", None) {
-                state.insert_neon_cyan_point_light_at(pos);
-                ui.close();
-            }
-            if menu_action(ui, "Volumetric Spotlight", None) {
-                state.insert_volumetric_spotlight_at(pos);
-                ui.close();
-            }
-        });
-
-        ui.menu_button("Insert Particle Emitter", |ui| {
-            for (kind, label) in [
-                (ParticleKind::Magic, "Magic"),
-                (ParticleKind::Fire, "Fire"),
-                (ParticleKind::Smoke, "Smoke"),
-                (ParticleKind::Dust, "Dust"),
-                (ParticleKind::Snow, "Snow"),
-            ] {
-                if menu_action(ui, label, None) {
-                    state.insert_particle_emitter_at(kind, pos);
-                    ui.close();
-                }
-            }
-        });
-
-        ui.menu_button("Insert Trigger", |ui| {
-            if menu_action(ui, "Walk-In Zone", None) {
-                state.insert_trigger_zone_at(pos);
-                ui.close();
-            }
-            if menu_action(ui, "[F] NPC Talk", None) {
-                state.insert_npc_talk_interaction_at("Villager NPC", pos);
-                ui.close();
-            }
-            if menu_action(ui, "[E] Inspect Marker", None) {
-                state.insert_inspect_marker_at(pos);
-                ui.close();
-            }
-        });
-
-        ui.menu_button("Insert 3D Prop", |ui| {
-            for prop in [
-                BuiltinPropKind::GoldenRelic,
-                BuiltinPropKind::WoodenCrate,
-                BuiltinPropKind::Pedestal,
-            ] {
-                if menu_action(ui, prop.label(), None) {
-                    state.insert_builtin_prop_at(prop, pos);
-                    ui.close();
-                }
-            }
-        });
+        let mut outcome = UiOutcome::default();
+        workbench::draw_quick_create_menu(ui, state, pos, &mut outcome);
+        state.apply_ui_outcome(outcome);
 
         ui.separator();
 
@@ -471,11 +407,6 @@ fn draw_scene_menu(state: &mut StudioState, ui: &mut egui::Ui) {
         }
         if menu_action(ui, "Open Schematics Panel", None) {
             ensure_tab_open_and_focused(state, StudioTab::Schematics);
-            ui.close();
-        }
-        if menu_action(ui, "Browse Entity & Model Library (85+)...", None) {
-            let screen = ui.ctx().content_rect().center();
-            state.open_entity_library_picker(pos, screen);
             ui.close();
         }
         if menu_action(ui, "Lighting & FX Panel", None) {

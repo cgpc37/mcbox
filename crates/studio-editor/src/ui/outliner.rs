@@ -4,12 +4,12 @@
 //! and Live Horizon Entity Hierarchy.
 
 use super::theme;
+use super::workbench::{self, UiOutcome};
 use super::{Selection, StudioCommand, StudioState};
 use crate::gizmo::GizmoMode;
 use crate::selection::SelectionSet;
 use egui::{Align, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use glam::Vec3;
-use studio_cinematics::ParticleKind;
 use studio_timeline::BoneId;
 
 const ENTITY_PURPLE: Color32 = Color32::from_rgb(176, 128, 240);
@@ -160,79 +160,21 @@ pub fn draw_outliner_v2(
                 .strong()
                 .color(SOFT_BLUE_TEXT);
             ui.menu_button(add_label, |ui| {
-                ui.set_min_width(210.0);
-                ui.menu_button("Actor (Steve / Alex / Kai)", |ui| {
-                    for (label, skin) in [("Steve", "steve"), ("Alex", "alex"), ("Kai", "kai")] {
-                        if ui.button(label).clicked() {
-                            let pos = state.default_insert_anchor();
-                            let idx = state.insert_animated_actor_at(skin, pos);
-                            let next = Selection::ActorBone {
-                                actor: idx,
-                                bone: BoneId::Root,
-                            };
-                            set_primary_selection(state, next);
-                            sel.set_only(next);
-                            outcome.record_instant("Add Actor");
-                            ui.close();
-                        }
-                    }
-                });
-                if ui.button("Warm Point Light").clicked() {
-                    let pos = state.default_insert_anchor();
-                    let idx = state.insert_warm_point_light_at(pos);
-                    let next = Selection::SceneLight(idx);
-                    set_primary_selection(state, next);
-                    sel.set_only(next);
-                    outcome.record_instant("Add Point Light");
-                    ui.close();
+                ui.set_min_width(220.0);
+                let pos = state.default_insert_anchor();
+                let mut quick_out = UiOutcome::default();
+                workbench::draw_quick_create_menu(ui, state, pos, &mut quick_out);
+                if quick_out.created {
+                    sel.set_only(state.selection);
                 }
-                if ui.button("Spotlight").clicked() {
-                    let pos = state.default_insert_anchor();
-                    let idx = state.insert_volumetric_spotlight_at(pos);
-                    let next = Selection::SceneLight(idx);
-                    set_primary_selection(state, next);
-                    sel.set_only(next);
-                    outcome.record_instant("Add Spotlight");
-                    ui.close();
+                if let Some(label) = quick_out.begin_edit {
+                    outcome.begin_edit = Some(label);
                 }
-                if ui.button("Particle Emitter").clicked() {
-                    let pos = state.default_insert_anchor();
-                    let idx = state.insert_particle_emitter_at(ParticleKind::Magic, pos);
-                    let next = Selection::ParticleEmitter(idx);
-                    set_primary_selection(state, next);
-                    sel.set_only(next);
-                    outcome.record_instant("Add Particle Emitter");
-                    ui.close();
+                if quick_out.commit_edit {
+                    outcome.commit_edit = true;
                 }
-                if ui.button("Trigger Volume (Doorway Box)").clicked() {
-                    let pos = state.default_insert_anchor();
-                    let idx = state.insert_trigger_zone_at(pos);
-                    if let Some(inter) = state.npc_world.interactions.get_mut(idx) {
-                        inter.label = format!("Doorway Trigger {}", idx + 1);
-                        inter.box_size = Some(Vec3::new(2.0, 3.0, 1.0));
-                    }
-                    state.sync_extensions_to_sequence();
-                    let next = Selection::Interaction(idx);
-                    set_primary_selection(state, next);
-                    sel.set_only(next);
-                    outcome.record_instant("Add Trigger Volume");
-                    ui.close();
-                }
-                if ui.button("[F] NPC Talk").clicked() {
-                    let pos = state.default_insert_anchor();
-                    let idx = state.insert_npc_talk_interaction_at("NPC_Guardian_02", pos);
-                    let next = Selection::Interaction(idx);
-                    set_primary_selection(state, next);
-                    sel.set_only(next);
-                    outcome.record_instant("Add NPC Talk Interaction");
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Browse Entity Library (85+)...").clicked() {
-                    let anchor = state.default_insert_anchor();
-                    let center = ui.ctx().content_rect().center();
-                    state.open_entity_library_picker(anchor, center);
-                    ui.close();
+                if let Some(focus) = quick_out.focus {
+                    outcome.focus = Some(focus);
                 }
             });
         });

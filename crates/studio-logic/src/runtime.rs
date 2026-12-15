@@ -193,6 +193,14 @@ pub enum LogicEffect {
         pos: [i32; 3],
         block_state: String,
     },
+    PasteSchematic {
+        schematic: String,
+        origin: [i32; 3],
+        rotation: u8,
+        flip_x: bool,
+        flip_z: bool,
+        skip_air: bool,
+    },
     SummonEntity {
         kind: String,
         pos: [f32; 3],
@@ -1256,6 +1264,27 @@ impl GraphRuntime {
                 effects.push(LogicEffect::SetBlock {
                     pos,
                     block_state: resolved_state,
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::PasteSchematic {
+                schematic,
+                x,
+                y,
+                z,
+                rotation,
+                flip_x,
+                flip_z,
+                skip_air,
+            } => {
+                effects.push(LogicEffect::PasteSchematic {
+                    schematic,
+                    origin: [x, y, z],
+                    rotation: rotation % 4,
+                    flip_x,
+                    flip_z,
+                    skip_air,
                 });
                 self.follow_exec_from(node_id, 0, has_item, effects, steps);
             }

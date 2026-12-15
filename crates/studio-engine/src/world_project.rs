@@ -27,9 +27,17 @@ pub const PROJECT_FILE: &str = "project.mcstudio.json";
 /// Hot-reloadable Rhai experience script inside `<world_dir>/studio/`.
 pub const SCRIPT_FILE: &str = "experience_script.rhai";
 
+/// Subdirectory inside `<world_dir>/studio/` holding per-project schematics.
+pub const SCHEMATICS_SUBDIR: &str = "schematics";
+
 /// Returns `<world_dir>/studio`.
 pub fn studio_dir_for_world(world_dir: &Path) -> PathBuf {
     world_dir.join(STUDIO_SUBDIR)
+}
+
+/// Returns `<world_dir>/studio/schematics`.
+pub fn schematics_dir_for_world(world_dir: &Path) -> PathBuf {
+    studio_dir_for_world(world_dir).join(SCHEMATICS_SUBDIR)
 }
 
 /// Returns `<world_dir>/studio/project.mcstudio.json`.
@@ -137,4 +145,18 @@ fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schematics_dir_for_world_appends_studio_schematics_subdir() {
+        let world_dir = Path::new("saves").join("EmeraldKingdom");
+        assert_eq!(
+            schematics_dir_for_world(&world_dir),
+            world_dir.join(STUDIO_SUBDIR).join(SCHEMATICS_SUBDIR)
+        );
+    }
 }

@@ -859,20 +859,91 @@ Chloe: "Try again."
             }]
         );
 
-        // Palette covers all legacy + real-MC + V8 nodes (39 + 21 = 60)
+        // Palette covers all legacy + real-MC + V8 + PasteSchematic nodes (39 + 21 + 1 = 61)
         let entries = NodeKind::palette_entries();
-        assert_eq!(entries.len(), 60);
+        assert_eq!(entries.len(), 61);
         assert!(entries.iter().any(|k| matches!(k, NodeKind::OnBlockBreak { .. })));
         assert!(entries.iter().any(|k| matches!(k, NodeKind::OnBlockPlace { .. })));
         assert!(entries.iter().any(|k| matches!(k, NodeKind::OnEntityInteract { .. })));
         assert!(entries.iter().any(|k| matches!(k, NodeKind::RunMcCommand { .. })));
         assert!(entries.iter().any(|k| matches!(k, NodeKind::SetBlock { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::PasteSchematic { .. })));
         assert!(entries.iter().any(|k| matches!(k, NodeKind::SummonEntity { .. })));
         assert!(entries.iter().any(|k| matches!(k, NodeKind::SetGamerule { .. })));
         assert!(
             entries
                 .iter()
                 .any(|k| matches!(k, NodeKind::SetVanillaHudVisible { .. }))
+        );
+    }
+
+    #[test]
+    fn paste_schematic_node_emits_logic_effect_and_roundtrips_json() {
+        let mut g = NodeGraph::new();
+        let start = g.add_node([0.0, 0.0], NodeKind::OnStart);
+        let paste = g.add_node(
+            [260.0, 0.0],
+            NodeKind::PasteSchematic {
+                schematic: "Stone Archway".into(),
+                x: 4,
+                y: 64,
+                z: -12,
+                rotation: 5,
+                flip_x: true,
+                flip_z: false,
+                skip_air: false,
+            },
+        );
+        let done_sub = g.add_node(
+            [540.0, 0.0],
+            NodeKind::ShowSubtitle {
+                text: "Archway pasted!".into(),
+                seconds: 2.0,
+            },
+        );
+        g.connect((start, 0), (paste, 0)).unwrap();
+        g.connect((paste, 0), (done_sub, 0)).unwrap();
+
+        let diags = g.validate();
+        assert!(diags.is_empty(), "expected 0 diagnostics, got: {diags:#?}");
+
+        let roundtripped = NodeGraph::from_value(&g.to_value()).expect("roundtrip graph");
+        assert_eq!(roundtripped, g);
+
+        // Minimal serde defaults
+        let min_paste: NodeKind = serde_json::from_str(r#"{"type":"PasteSchematic"}"#).unwrap();
+        assert_eq!(
+            min_paste,
+            NodeKind::PasteSchematic {
+                schematic: String::new(),
+                x: 0,
+                y: 0,
+                z: 0,
+                rotation: 0,
+                flip_x: false,
+                flip_z: false,
+                skip_air: true,
+            }
+        );
+
+        let mut rt = GraphRuntime::new(&g);
+        let eff = rt.fire(LogicEvent::Start);
+        assert_eq!(
+            eff,
+            vec![
+                LogicEffect::PasteSchematic {
+                    schematic: "Stone Archway".into(),
+                    origin: [4, 64, -12],
+                    rotation: 1,
+                    flip_x: true,
+                    flip_z: false,
+                    skip_air: false,
+                },
+                LogicEffect::ShowSubtitle {
+                    text: "Archway pasted!".into(),
+                    seconds: 2.0,
+                },
+            ]
         );
     }
 

@@ -383,6 +383,14 @@ pub enum TriggerAction {
         schematic_name: String,
         #[serde(default)]
         offset: [i32; 3],
+        #[serde(default)]
+        rotation: u8,
+        #[serde(default)]
+        flip_x: bool,
+        #[serde(default)]
+        flip_z: bool,
+        #[serde(default = "default_true_flag")]
+        skip_air: bool,
     },
     PlayAnimation {
         #[serde(default)]
@@ -400,6 +408,10 @@ pub enum TriggerAction {
         #[serde(default)]
         spatial_pos: Option<[f32; 3]>,
     },
+}
+
+fn default_true_flag() -> bool {
+    true
 }
 
 fn default_sound_volume() -> f32 {
@@ -803,6 +815,10 @@ mod tests {
             TriggerAction::PasteSchematic {
                 schematic_name: "Stone Archway".into(),
                 offset: [0, 0, -4],
+                rotation: 1,
+                flip_x: false,
+                flip_z: true,
+                skip_air: true,
             },
             TriggerAction::PlayAnimation {
                 sequence_name: "Hero_Wave".into(),
@@ -857,6 +873,25 @@ mod tests {
         assert!(!z.inside_last_frame);
         assert!(z.box_size.is_none());
         assert!(z.actions.is_empty());
+
+        // Legacy PasteSchematic JSON without transform/skip_air fields deserializes with defaults
+        let legacy_paste: TriggerAction = serde_json::from_value(serde_json::json!({
+            "type": "PasteSchematic",
+            "schematic_name": "Stone Archway",
+            "offset": [1, 0, -2]
+        }))
+        .expect("legacy PasteSchematic deserializes");
+        assert_eq!(
+            legacy_paste,
+            TriggerAction::PasteSchematic {
+                schematic_name: "Stone Archway".into(),
+                offset: [1, 0, -2],
+                rotation: 0,
+                flip_x: false,
+                flip_z: false,
+                skip_air: true,
+            }
+        );
     }
 
     #[test]

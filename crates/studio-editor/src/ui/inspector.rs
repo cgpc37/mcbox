@@ -3945,6 +3945,10 @@ fn draw_interaction_inspector(
                                         inter.actions.push(TriggerAction::PasteSchematic {
                                             schematic_name: default_schem.clone(),
                                             offset: [0, 0, 0],
+                                            rotation: 0,
+                                            flip_x: false,
+                                            flip_z: false,
+                                            skip_air: true,
                                         });
                                         changed = true;
                                         outcome.record_instant("Add Paste Schematic Action");
@@ -3960,6 +3964,10 @@ fn draw_interaction_inspector(
                                             inter.actions.push(TriggerAction::PasteSchematic {
                                                 schematic_name: name.clone(),
                                                 offset: [0, 0, 0],
+                                                rotation: 0,
+                                                flip_x: false,
+                                                flip_z: false,
+                                                skip_air: true,
                                             });
                                             changed = true;
                                             outcome.record_instant("Add Paste Schematic Action");
@@ -4253,6 +4261,10 @@ fn draw_interaction_inspector(
                             TriggerAction::PasteSchematic {
                                 schematic_name,
                                 offset,
+                                rotation,
+                                flip_x,
+                                flip_z,
+                                skip_air,
                             } => {
                                 let selected_display = if schematic_name.trim().is_empty() {
                                     "(Active Schematic)".to_string()
@@ -4314,6 +4326,41 @@ fn draw_interaction_inspector(
                                                 "Edit Schematic Offset",
                                             );
                                         }
+                                    },
+                                );
+                                theme::property_row(
+                                    ui,
+                                    "Transform",
+                                    Some("Rotate clockwise (0°/90°/180°/270°), mirror X/Z, or preserve existing blocks where schematic has air"),
+                                    |ui, _control_w| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+                                            for turn in 0..4u8 {
+                                                let active = (*rotation % 4) == turn;
+                                                let label = format!("{}°", u32::from(turn) * 90);
+                                                if ui.selectable_label(active, label).clicked() {
+                                                    *rotation = turn;
+                                                    changed = true;
+                                                    outcome.record_instant("Rotate Schematic Action");
+                                                }
+                                            }
+                                            if ui.checkbox(flip_x, "Flip X").changed() {
+                                                changed = true;
+                                                outcome.record_instant("Toggle Schematic Flip X");
+                                            }
+                                            if ui.checkbox(flip_z, "Flip Z").changed() {
+                                                changed = true;
+                                                outcome.record_instant("Toggle Schematic Flip Z");
+                                            }
+                                            if ui
+                                                .checkbox(skip_air, "Skip Air")
+                                                .on_hover_text("Keep existing world blocks where schematic has air")
+                                                .changed()
+                                            {
+                                                changed = true;
+                                                outcome.record_instant("Toggle Schematic Skip Air");
+                                            }
+                                        });
                                     },
                                 );
                             }
@@ -5039,6 +5086,10 @@ mod tests {
                 TriggerAction::PasteSchematic {
                     schematic_name: "Stone Archway".into(),
                     offset: [0, 0, -2],
+                    rotation: 1,
+                    flip_x: false,
+                    flip_z: true,
+                    skip_air: true,
                 },
                 TriggerAction::PlayCutscene {
                     sequence_name: state.sequence.name.clone(),

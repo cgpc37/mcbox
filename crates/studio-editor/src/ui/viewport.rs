@@ -10,9 +10,10 @@
 
 use super::theme;
 use super::viewport_overlays::{OverlayInteraction, draw_viewport_overlays};
-use super::workspace::Workspace;
+use super::workbench::{self, UiOutcome};
+use super::workspace::{self, Workspace};
 use super::{
-    BuiltinPropKind, PRIMARY_VIEWPORT_ID, Selection, StudioCommand, StudioState, StudioTab,
+    PRIMARY_VIEWPORT_ID, Selection, StudioCommand, StudioState, StudioTab,
     ViewportCameraBinding, ViewportId, ViewportLayoutPreset,
 };
 use crate::acp_chat::AcpUiAction;
@@ -27,7 +28,7 @@ use egui::{
     PointerButton, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
 use glam::{Mat4, Vec3};
-use studio_cinematics::{AspectRatioGuide, ParticleKind, PostFxPreset, PostFxStack};
+use studio_cinematics::{AspectRatioGuide, PostFxPreset, PostFxStack};
 use studio_gameplay::{
     DEFAULT_INTERACTION_COLOR_RGB, DoomEndAction, DoomMenuAction, DoomPhase, DungeonsPhase,
     DungeonsUiAction, FishingMenuAction, FishingPhase, HorrorPhase, HorrorUiAction, InteractionKind,
@@ -1506,7 +1507,7 @@ fn draw_viewport_context_menu(
 
     let screen = ctx.content_rect();
     let menu_w = 248.0f32;
-    let est_h = 540.0f32;
+    let est_h = 340.0f32;
     let anchor_x = menu
         .screen_pos
         .x
@@ -1517,7 +1518,6 @@ fn draw_viewport_context_menu(
         .clamp(screen.top() + 8.0, (screen.bottom() - est_h - 8.0).max(screen.top() + 8.0));
 
     let mut close_after = false;
-    let mut open_library_picker = false;
 
     let area_resp = Area::new(Id::unique("studio_viewport_insert_context_menu"))
         .order(Order::Foreground)
@@ -1574,179 +1574,28 @@ fn draw_viewport_context_menu(
                         ui.add(btn).clicked()
                     };
 
-                    let max_h = (screen.height() - 40.0).clamp(320.0, 660.0);
+                    let max_h = (screen.height() - 40.0).clamp(260.0, 520.0);
                     egui::ScrollArea::vertical()
                         .id_salt("viewport_ctx_menu_scroll")
                         .max_height(max_h)
-                        .min_scrolled_height(max_h.min(540.0))
+                        .auto_shrink([false, true])
                         .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 1.5;
+                            ui.spacing_mut().item_spacing.y = 2.0;
 
-                            // 1. Dynamic Lights & FX
-                            ui.small(
-                                RichText::new("Dynamic Lights & FX")
-                                    .strong()
-                                    .color(theme::AMBER),
-                            );
-                            if menu_item(ui, "Warm Point Light (2800K)") {
-                                state.insert_warm_point_light_at(pos);
-                                close_after = true;
-                            }
-                            if menu_item(ui, "Neon Cyan Point Light") {
-                                state.insert_neon_cyan_point_light_at(pos);
-                                close_after = true;
-                            }
-                            if menu_item(ui, "Volumetric Spotlight") {
-                                state.insert_volumetric_spotlight_at(pos);
-                                close_after = true;
-                            }
-                            ui.horizontal(|ui| {
-                                ui.small(
-                                    RichText::new("Particle Emitter:").color(theme::TEXT_SECONDARY),
-                                );
-                                if ui.small_button("Magic").clicked() {
-                                    state.insert_particle_emitter_at(ParticleKind::Magic, pos);
-                                    close_after = true;
-                                }
-                                if ui.small_button("Fire").clicked() {
-                                    state.insert_particle_emitter_at(ParticleKind::Fire, pos);
-                                    close_after = true;
-                                }
-                            });
-
-                            ui.separator();
-
-                            // 2. Actors & 3D Models (Animatable)
-                            ui.small(
-                                RichText::new("Actors & 3D Models (Animatable)")
-                                    .strong()
-                                    .color(theme::CYAN),
-                            );
-                            let browse_btn = egui::Button::new(
-                                RichText::new("Browse Entity & Model Library (75+)...")
-                                    .strong()
-                                    .size(11.0)
-                                    .color(Color32::WHITE),
-                            )
-                            .fill(theme::ACCENT_GREEN_SOLID_BG)
-                            .stroke(Stroke::new(1.0, theme::ACCENT_GREEN))
-                            .corner_radius(CornerRadius::same(5))
-                            .min_size(Vec2::new(ui.available_width(), 22.0));
-                            if ui
-                                .add(browse_btn)
-                                .on_hover_text(
-                                    "Open full searchable library of 85+ Minecraft 26.3 mobs, NPCs, animals, animated actors, and 3D models at this exact coordinate",
-                                )
-                                .clicked()
-                            {
-                                open_library_picker = true;
-                            }
-                            ui.add_space(2.0);
-                            ui.horizontal(|ui| {
-                                ui.small(
-                                    RichText::new("Animated Actor:").color(theme::TEXT_SECONDARY),
-                                );
-                                for (label, skin) in
-                                    [("Steve", "steve"), ("Alex", "alex"), ("Kai", "kai")]
-                                {
-                                    if ui.small_button(label).clicked() {
-                                        state.insert_animated_actor_at(skin, pos);
-                                        close_after = true;
-                                    }
-                                }
-                            });
-                            if menu_item(ui, "3D Prop: Golden Relic") {
-                                state.insert_builtin_prop_at(BuiltinPropKind::GoldenRelic, pos);
-                                close_after = true;
-                            }
-                            if menu_item(ui, "3D Prop: Wooden Crate") {
-                                state.insert_builtin_prop_at(BuiltinPropKind::WoodenCrate, pos);
-                                close_after = true;
-                            }
-                            if menu_item(ui, "3D Prop: Pedestal") {
-                                state.insert_builtin_prop_at(BuiltinPropKind::Pedestal, pos);
+                            // 1. Unified Quick Create Menu (Top 6 essentials + Creation Workbench)
+                            let mut quick_out = UiOutcome::default();
+                            workbench::draw_quick_create_menu(ui, state, pos, &mut quick_out);
+                            let should_close = quick_out.created || quick_out.close_menu;
+                            state.apply_ui_outcome(quick_out);
+                            if should_close {
                                 close_after = true;
                             }
 
                             ui.separator();
 
-                            // 3. Real Minecraft 26.3 Entities (Horizon)
+                            // 2. Viewport, Camera & Selection Actions
                             ui.small(
-                                RichText::new("Real Minecraft 26.3 Entities (Horizon)")
-                                    .strong()
-                                    .color(theme::ACCENT_GREEN_BRIGHT),
-                            );
-                            if menu_item(ui, "Villager (Narrative NPC + [F] Talk)") {
-                                state.insert_villager_npc_at(pos);
-                                close_after = true;
-                            }
-                            if menu_item(ui, "Warden (Chaser / Boss)") {
-                                state.summon_mc_entity_at(
-                                    "minecraft:warden",
-                                    "Officer Warden",
-                                    pos,
-                                );
-                                close_after = true;
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                for (label, kind, name) in [
-                                    ("Iron Golem", "minecraft:iron_golem", "Iron Golem"),
-                                    ("Allay", "minecraft:allay", "Allay"),
-                                    ("Skeleton", "minecraft:skeleton", "Skeleton"),
-                                    ("Zombie", "minecraft:zombie", "Zombie"),
-                                ] {
-                                    if ui.small_button(label).clicked() {
-                                        state.summon_mc_entity_at(kind, name, pos);
-                                        close_after = true;
-                                    }
-                                }
-                            });
-
-                            ui.separator();
-
-                            // 4. Triggers & Interactions
-                            ui.small(
-                                RichText::new("Triggers & Interactions")
-                                    .strong()
-                                    .color(theme::CYAN),
-                            );
-                            if menu_item(ui, "Walk-In Trigger Zone") {
-                                state.insert_trigger_zone_at(pos);
-                                close_after = true;
-                            }
-                            if menu_item(ui, "Interactive Marker ([E] Trigger)") {
-                                state.insert_inspect_marker_at(pos);
-                                close_after = true;
-                            }
-
-                            ui.separator();
-
-                            // 5. Physics & Simulation
-                            ui.small(
-                                RichText::new("Physics & Ragdolls")
-                                    .strong()
-                                    .color(theme::AMBER),
-                            );
-                            if menu_item(ui, "Spawn Physics Block Here") {
-                                state.physics_world.config.enabled = true;
-                                state.pending_commands.push(StudioCommand::SpawnPhysicsBlock {
-                                    pos: pos + Vec3::new(0.0, 2.2, 0.0),
-                                });
-                                close_after = true;
-                            }
-                            if menu_item(ui, "Drop Articulated Ragdoll Here") {
-                                state.physics_world.config.enabled = true;
-                                state.pending_commands.push(StudioCommand::DropRagdoll {
-                                    pos: pos + Vec3::new(0.0, 2.6, 0.0),
-                                });
-                                close_after = true;
-                            }
-
-                            ui.separator();
-
-                            // 6. Camera & Stage
-                            ui.small(
-                                RichText::new("Camera & Stage")
+                                RichText::new("Viewport & Selection")
                                     .strong()
                                     .color(theme::TEXT_SECONDARY),
                             );
@@ -1758,14 +1607,28 @@ fn draw_viewport_context_menu(
                                 state.teleport_player_to(pos);
                                 close_after = true;
                             }
+                            let snap_label = if state.gizmo.surface_snap_enabled {
+                                "Surface Snap: ON"
+                            } else {
+                                "Surface Snap: OFF"
+                            };
+                            if menu_item(ui, snap_label) {
+                                state.gizmo.surface_snap_enabled = !state.gizmo.surface_snap_enabled;
+                                close_after = true;
+                            }
+                            if !matches!(state.selection, Selection::WorldStage) {
+                                if menu_item(ui, "Duplicate Selected (Shift+D)") {
+                                    state.duplicate_selected();
+                                    close_after = true;
+                                }
+                                if menu_item(ui, "Delete Selected (Delete)") {
+                                    state.delete_selected();
+                                    close_after = true;
+                                }
+                            }
                         });
                 });
         });
-
-    if open_library_picker {
-        state.open_entity_library_picker(pos, menu.screen_pos);
-        return;
-    }
 
     if close_after {
         state.close_viewport_context_menu();
@@ -1868,18 +1731,10 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
     let mut toggle_mirror_z = false;
     let mut requested_open_tab: Option<StudioTab> = None;
 
-    let open_tabs_snapshot = [
-        (StudioTab::AiChat, state.dock_state.find_tab(&StudioTab::AiChat).is_some()),
-        (StudioTab::Outliner, state.dock_state.find_tab(&StudioTab::Outliner).is_some()),
-        (StudioTab::Inspector, state.dock_state.find_tab(&StudioTab::Inspector).is_some()),
-        (StudioTab::Timeline, state.dock_state.find_tab(&StudioTab::Timeline).is_some()),
-        (StudioTab::GraphEditor, state.dock_state.find_tab(&StudioTab::GraphEditor).is_some()),
-        (StudioTab::AudioBrowser, state.dock_state.find_tab(&StudioTab::AudioBrowser).is_some()),
-        (StudioTab::NodeGraph, state.dock_state.find_tab(&StudioTab::NodeGraph).is_some()),
-        (StudioTab::UiCanvas, state.dock_state.find_tab(&StudioTab::UiCanvas).is_some()),
-        (StudioTab::EntityLibrary, state.dock_state.find_tab(&StudioTab::EntityLibrary).is_some()),
-        (StudioTab::Schematics, state.dock_state.find_tab(&StudioTab::Schematics).is_some()),
-    ];
+    let open_tabs_snapshot: Vec<(StudioTab, bool)> = workspace::all_dockable_panels()
+        .iter()
+        .map(|&tab| (tab, state.dock_state.find_tab(&tab).is_some()))
+        .collect();
 
     let current_layout = state.viewport_layout;
     let current_gizmo_mode = state.gizmo_mode;
@@ -2148,73 +2003,100 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
                             "Pop open any Studio panel in 1 click without leaving your flow",
                         );
                         egui::Popup::menu(&win_resp).show(|ui| {
-                            ui.set_min_width(168.0);
+                            ui.set_min_width(184.0);
                             let is_open = |t: StudioTab| -> bool {
                                 open_tabs_snapshot
                                     .iter()
                                     .find_map(|&(tab, open)| (tab == t).then_some(open))
                                     .unwrap_or(false)
                             };
-                            let sections: [(&str, &[(&str, StudioTab)]); 5] = [
-                                ("AI & Chat", &[("AI Chat", StudioTab::AiChat)]),
+                            let sections: [(&str, &[StudioTab]); 6] = [
+                                (
+                                    "Creation & Assets",
+                                    &[
+                                        StudioTab::Workbench,
+                                        StudioTab::BlockPalette,
+                                        StudioTab::EntityLibrary,
+                                        StudioTab::Schematics,
+                                        StudioTab::AudioBrowser,
+                                    ],
+                                ),
                                 (
                                     "Scene",
+                                    &[StudioTab::Outliner, StudioTab::Inspector, StudioTab::AiChat],
+                                ),
+                                (
+                                    "Animation & Cinematics",
                                     &[
-                                        ("Outliner", StudioTab::Outliner),
-                                        ("Inspector", StudioTab::Inspector),
+                                        StudioTab::Timeline,
+                                        StudioTab::GraphEditor,
+                                        StudioTab::PoseLibrary,
+                                        StudioTab::CameraInspector,
+                                        StudioTab::CinematicsFx,
                                     ],
                                 ),
                                 (
-                                    "Animation",
+                                    "Logic & Narrative",
                                     &[
-                                        ("Timeline", StudioTab::Timeline),
-                                        ("Graph Editor", StudioTab::GraphEditor),
-                                        ("Audio & MC Sounds", StudioTab::AudioBrowser),
+                                        StudioTab::NodeGraph,
+                                        StudioTab::DialogueTree,
+                                        StudioTab::StoryScript,
+                                        StudioTab::Scripting,
                                     ],
                                 ),
                                 (
-                                    "Logic & UI",
+                                    "Game & Playtest",
                                     &[
-                                        ("Node Graph", StudioTab::NodeGraph),
-                                        ("UI Canvas", StudioTab::UiCanvas),
+                                        StudioTab::GameData,
+                                        StudioTab::Regions,
+                                        StudioTab::GameRules,
+                                        StudioTab::LiveVariables,
                                     ],
                                 ),
                                 (
-                                    "Assets",
+                                    "UI Designer",
                                     &[
-                                        ("Entity Library", StudioTab::EntityLibrary),
-                                        ("Schematics", StudioTab::Schematics),
+                                        StudioTab::UiMenuEditor,
+                                        StudioTab::UiCanvas,
+                                        StudioTab::UiInspector,
                                     ],
                                 ),
                             ];
-                            for (sec_idx, (heading, entries)) in sections.into_iter().enumerate() {
-                                if sec_idx > 0 {
-                                    ui.separator();
-                                }
-                                ui.label(
-                                    RichText::new(heading)
-                                        .size(10.0)
-                                        .strong()
-                                        .color(theme::TEXT_MUTED),
-                                );
-                                for &(label, tab) in entries {
-                                    let open = is_open(tab);
-                                    let row_txt = if open {
-                                        RichText::new(format!("{label}  [open]"))
-                                            .size(11.5)
-                                            .color(Color32::from_rgb(142, 180, 232))
-                                    } else {
-                                        RichText::new(label)
-                                            .size(11.5)
-                                            .color(theme::TEXT_PRIMARY)
-                                    };
-                                    if ui.selectable_label(open, row_txt).clicked() {
-                                        requested_open_tab = Some(tab);
-                                        clicked_focus = true;
-                                        ui.close();
+                            egui::ScrollArea::vertical()
+                                .id_salt(("vp_add_window_scroll", vp_id))
+                                .max_height(460.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    for (sec_idx, (heading, tabs)) in sections.into_iter().enumerate() {
+                                        if sec_idx > 0 {
+                                            ui.separator();
+                                        }
+                                        ui.label(
+                                            RichText::new(heading)
+                                                .size(10.0)
+                                                .strong()
+                                                .color(theme::TEXT_MUTED),
+                                        );
+                                        for &tab in tabs {
+                                            let label = tab.panel_label();
+                                            let open = is_open(tab);
+                                            let row_txt = if open {
+                                                RichText::new(format!("{label}  [open]"))
+                                                    .size(11.5)
+                                                    .color(Color32::from_rgb(142, 180, 232))
+                                            } else {
+                                                RichText::new(label)
+                                                    .size(11.5)
+                                                    .color(theme::TEXT_PRIMARY)
+                                            };
+                                            if ui.selectable_label(open, row_txt).clicked() {
+                                                requested_open_tab = Some(tab);
+                                                clicked_focus = true;
+                                                ui.close();
+                                            }
+                                        }
                                     }
-                                }
-                            }
+                                });
                         });
                     }
 
@@ -4411,7 +4293,9 @@ fn draw_start_here_checklist(
 
 #[cfg(test)]
 mod tests {
+    use super::super::BuiltinPropKind;
     use super::*;
+    use studio_cinematics::ParticleKind;
 
     #[test]
     fn viewport_pie_detection_excludes_standalone_mode() {
