@@ -9,33 +9,37 @@
 
 use super::{
     BuiltinPropKind, PlacedModel, Selection, StudioCommand, StudioState, ViewportCameraBinding,
-    audio_browser, block_palette, schematics_panel, theme, viewport_overlays,
+    WallDecorKind, WorkbenchDragPayload, audio_browser, block_palette, equip_item_to_selected,
+    pretty_item_display_name, schematics_panel, theme, viewport_overlays,
 };
 use crate::entity_library::{ENTITY_LIBRARY, EntityLibraryCategory, search_entity_library};
 use crate::gizmo::GizmoMode;
 use crate::voxel_edit::VoxelEditTool;
 use egui::{
-    Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Order,
-    Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Vec2,
+    Align, Align2, Area, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout, Margin,
+    Order, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Vec2,
 };
 use glam::Vec3;
 use std::path::PathBuf;
 use studio_cinematics::{LightKind, ParticleKind, SceneLight, kelvin_to_rgb};
 use studio_gameplay::{InteractionKind, WorldInteraction};
 use studio_rigging::CustomModel;
-use studio_timeline::CameraPose;
+use studio_timeline::{ActorEquipmentSlot, CameraPose};
 
 /// Left vertical matte category rail width (Blender/Mine-imator compact rail).
 const RAIL_WIDTH: f32 = 38.0;
 /// Left vertical matte rail background (`#232323`).
 const RAIL_BG: Color32 = Color32::from_rgb(35, 35, 35);
 
-/// All 10 unified creation categories in the `+` Creation Workbench.
+/// All 13 unified creation categories in the `+` Creation Workbench.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum WorkbenchCategory {
     #[default]
     Blocks,
+    Decor,
     Characters,
+    Equipment,
+    Items,
     Schematics,
     Props,
     Lights,
@@ -48,9 +52,12 @@ pub enum WorkbenchCategory {
 
 impl WorkbenchCategory {
     /// Display order on the left 38px matte category rail.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::Blocks,
+        Self::Decor,
         Self::Characters,
+        Self::Equipment,
+        Self::Items,
         Self::Schematics,
         Self::Props,
         Self::Lights,
@@ -65,7 +72,10 @@ impl WorkbenchCategory {
     pub fn label(self) -> &'static str {
         match self {
             Self::Blocks => "Blocks",
+            Self::Decor => "Special Blocks & Decor",
             Self::Characters => "Characters",
+            Self::Equipment => "Equipment & Armor",
+            Self::Items => "Items & Weapons",
             Self::Schematics => "Schematics",
             Self::Props => "Props",
             Self::Lights => "Lights",
@@ -81,7 +91,10 @@ impl WorkbenchCategory {
     pub fn short_glyph(self) -> &'static str {
         match self {
             Self::Blocks => "BLK",
+            Self::Decor => "DEC",
             Self::Characters => "CHR",
+            Self::Equipment => "EQP",
+            Self::Items => "ITM",
             Self::Schematics => "SCH",
             Self::Props => "PRP",
             Self::Lights => "LGT",
@@ -97,11 +110,20 @@ impl WorkbenchCategory {
     pub fn tooltip(self) -> &'static str {
         match self {
             Self::Blocks => "Blocks — Minecraft 26.3 Block Catalog, BlockStates & Hotbar",
+            Self::Decor => {
+                "Special Blocks & Decor — Paintings, Item Frames, Armor Stands & Wall/Ceiling Smart Decor"
+            }
             Self::Characters => {
                 "Characters & Mobs — Rigged Actors & MC 26.3 Entities with live 3D preview"
             }
+            Self::Equipment => {
+                "Equipment & Armor — Helmets, Chestplates, Elytra, Shields, Mob Heads & Drag-to-Equip"
+            }
+            Self::Items => {
+                "Items & Weapons — All 2,156 MC 26.3 Items with 3D Preview, Bounce/Spin & Smart Auto-Snap"
+            }
             Self::Schematics => {
-                "Schematics & Structures — 3D Prefabs, Turntable, Capture & Disk I/O"
+                "Schematics & Structures — Real GPU 3D Previews, Turntable, Capture & Disk I/O"
             }
             Self::Props => "3D Props — Built-in Multi-Cube Models & Blockbench (.bbmodel) Import",
             Self::Lights => "Lights — Warm Key, Cyan Rim, Volumetric Spotlight & Soft Fill",
@@ -117,7 +139,10 @@ impl WorkbenchCategory {
     pub fn accent(self) -> Color32 {
         match self {
             Self::Blocks => theme::ACCENT_GREEN,
+            Self::Decor => Color32::from_rgb(232, 168, 86),
             Self::Characters => theme::CYAN,
+            Self::Equipment => Color32::from_rgb(92, 206, 232),
+            Self::Items => Color32::from_rgb(122, 218, 174),
             Self::Schematics => theme::ACCENT_BLUE,
             Self::Props => theme::AMBER,
             Self::Lights => Color32::from_rgb(245, 198, 92),
@@ -130,14 +155,135 @@ impl WorkbenchCategory {
     }
 }
 
+/// Slot filter pills in the `Equipment & Armor` Workbench category.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum EquipmentSlotFilter {
+    #[default]
+    All,
+    Head,
+    Chest,
+    Legs,
+    Feet,
+    ShieldAndBody,
+}
+
+impl EquipmentSlotFilter {
+    pub const ALL: [Self; 6] = [
+        Self::All,
+        Self::Head,
+        Self::Chest,
+        Self::Legs,
+        Self::Feet,
+        Self::ShieldAndBody,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Head => "Head",
+            Self::Chest => "Chest",
+            Self::Legs => "Legs",
+            Self::Feet => "Feet",
+            Self::ShieldAndBody => "Shield & Body",
+        }
+    }
+}
+
+/// Item filter pills in the `Items & Weapons` Workbench category.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum ItemCategoryFilter {
+    #[default]
+    All,
+    Weapons,
+    Tools,
+    Ranged,
+    MagicUtility,
+    Food,
+}
+
+impl ItemCategoryFilter {
+    pub const ALL: [Self; 6] = [
+        Self::All,
+        Self::Weapons,
+        Self::Tools,
+        Self::Ranged,
+        Self::MagicUtility,
+        Self::Food,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Weapons => "Weapons",
+            Self::Tools => "Tools",
+            Self::Ranged => "Ranged",
+            Self::MagicUtility => "Magic & Utility",
+            Self::Food => "Food",
+        }
+    }
+}
+
+/// Sub-tab inside the `Special Blocks & Decor` Workbench category.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum DecorSubTab {
+    #[default]
+    Paintings,
+    FramesAndStand,
+    WallDecor,
+}
+
+impl DecorSubTab {
+    pub const ALL: [Self; 3] = [Self::Paintings, Self::FramesAndStand, Self::WallDecor];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Paintings => "Paintings",
+            Self::FramesAndStand => "Frames & Stand",
+            Self::WallDecor => "Wall & Ceiling",
+        }
+    }
+}
+
 /// Persistent UI state for both the docked `StudioTab::Workbench` panel and floating `Shift+A` drawer.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct WorkbenchState {
     pub category: WorkbenchCategory,
     pub search: String,
     pub drawer_open: bool,
     pub drawer_pinned: bool,
     pub drawer_anchor: Option<Vec3>,
+    pub equipment_slot_filter: EquipmentSlotFilter,
+    pub selected_equipment_id: String,
+    pub item_category_filter: ItemCategoryFilter,
+    pub item_search: String,
+    pub selected_item_id: String,
+    pub item_spawn_3d: bool,
+    pub item_spawn_bounce: bool,
+    pub item_spawn_spin: bool,
+    pub selected_painting_variant: String,
+    pub decor_tab: DecorSubTab,
+}
+
+impl Default for WorkbenchState {
+    fn default() -> Self {
+        Self {
+            category: WorkbenchCategory::Blocks,
+            search: String::new(),
+            drawer_open: false,
+            drawer_pinned: false,
+            drawer_anchor: None,
+            equipment_slot_filter: EquipmentSlotFilter::All,
+            selected_equipment_id: "minecraft:diamond_helmet".to_string(),
+            item_category_filter: ItemCategoryFilter::All,
+            item_search: String::new(),
+            selected_item_id: "minecraft:diamond_sword".to_string(),
+            item_spawn_3d: true,
+            item_spawn_bounce: false,
+            item_spawn_spin: false,
+            selected_painting_variant: "kebab".to_string(),
+            decor_tab: DecorSubTab::Paintings,
+        }
+    }
 }
 
 /// Action, undo-history, and popup signals returned by Workbench & Quick Create UI helpers.
@@ -338,6 +484,43 @@ pub fn draw_quick_create_menu(
         outcome.request_close();
         ui.close();
     }
+    if quick_menu_button(ui, "3D Item Prop (Diamond Sword)") {
+        let idx = state.insert_item_prop_at(
+            "minecraft:diamond_sword",
+            anchor + Vec3::new(0.0, 0.35, 0.0),
+            true,
+            false,
+            false,
+        );
+        state.set_single_selection(Selection::ItemProp(idx));
+        state.sync_extensions_to_sequence();
+        outcome.record_created("Add 3D Item Prop");
+        outcome.request_close();
+        ui.close();
+    }
+    if quick_menu_button(ui, "Armor Stand (Live Entity)") {
+        state.pending_commands.push(StudioCommand::SummonArmorStand {
+            pos: anchor,
+            yaw: 0.0,
+        });
+        state.status_message = format!(
+            "Summoned Armor Stand @ ({:.1}, {:.1}, {:.1})",
+            anchor.x, anchor.y, anchor.z
+        );
+        outcome.created = true;
+        outcome.request_close();
+        ui.close();
+    }
+    if quick_menu_button(ui, "Equip Armor / Items...") {
+        state.open_workbench(Some(WorkbenchCategory::Equipment), Some(anchor));
+        outcome.request_close();
+        ui.close();
+    }
+    if quick_menu_button(ui, "Paintings & Wall Decor...") {
+        state.open_workbench(Some(WorkbenchCategory::Decor), Some(anchor));
+        outcome.request_close();
+        ui.close();
+    }
 
     ui.separator();
 
@@ -409,13 +592,13 @@ fn draw_workbench_contents(
                         ScrollArea::vertical()
                             .id_salt(("workbench_cat_rail", is_drawer))
                             .scroll_bar_visibility(
-                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
                             )
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 3.0;
                                 let btn_w = (RAIL_WIDTH - 8.0).max(26.0);
-                                let btn_h = if total_h < 340.0 { 24.0 } else { 28.0 };
+                                let btn_h = if total_h < 420.0 { 23.0 } else { 26.0 };
                                 for cat in WorkbenchCategory::ALL {
                                     let active = state.workbench.category == cat;
                                     let (rect, resp) = ui.allocate_exact_size(
@@ -604,7 +787,7 @@ fn draw_workbench_header(
     theme::search_filter_bar(
         ui,
         &mut state.workbench.search,
-        "Search all categories (blocks, mobs, lights, triggers...)",
+        "Search all (blocks, armor, items, paintings, mobs, lights...)",
     );
 }
 
@@ -622,11 +805,20 @@ fn draw_category_body(
         WorkbenchCategory::Blocks => {
             block_palette::draw_block_palette(state, ui);
         }
+        WorkbenchCategory::Decor => {
+            draw_decor_category(ui, state, anchor, outcome);
+        }
         WorkbenchCategory::Characters => {
             if crate::entity_library::draw_characters_in_workbench(state, ui, anchor) {
                 state.selection_set.set_only(state.selection);
                 outcome.record_created("Spawn Character / Entity");
             }
+        }
+        WorkbenchCategory::Equipment => {
+            draw_equipment_category(ui, state, outcome);
+        }
+        WorkbenchCategory::Items => {
+            draw_items_category(ui, state, anchor, outcome);
         }
         WorkbenchCategory::Schematics => {
             schematics_panel::draw_schematics_panel(state, ui);
@@ -653,6 +845,1050 @@ fn draw_category_body(
             draw_physics_category(ui, state, anchor, outcome);
         }
     }
+}
+
+// ============================================================================
+// Phase 2 Categories: Equipment & Armor, Items & Weapons, Special Blocks & Decor
+// ============================================================================
+
+#[derive(Clone, Copy)]
+struct CuratedEquipmentEntry {
+    id: &'static str,
+    tier: &'static str,
+    filter: EquipmentSlotFilter,
+    slot: Option<ActorEquipmentSlot>,
+    swatch: Color32,
+}
+
+const CURATED_EQUIPMENT: &[CuratedEquipmentEntry] = &[
+    // Netherite
+    CuratedEquipmentEntry { id: "minecraft:netherite_helmet", tier: "Netherite", filter: EquipmentSlotFilter::Head, slot: Some(ActorEquipmentSlot::Head), swatch: Color32::from_rgb(82, 74, 84) },
+    CuratedEquipmentEntry { id: "minecraft:netherite_chestplate", tier: "Netherite", filter: EquipmentSlotFilter::Chest, slot: Some(ActorEquipmentSlot::Chest), swatch: Color32::from_rgb(82, 74, 84) },
+    CuratedEquipmentEntry { id: "minecraft:netherite_leggings", tier: "Netherite", filter: EquipmentSlotFilter::Legs, slot: Some(ActorEquipmentSlot::Legs), swatch: Color32::from_rgb(82, 74, 84) },
+    CuratedEquipmentEntry { id: "minecraft:netherite_boots", tier: "Netherite", filter: EquipmentSlotFilter::Feet, slot: Some(ActorEquipmentSlot::Feet), swatch: Color32::from_rgb(82, 74, 84) },
+    // Diamond
+    CuratedEquipmentEntry { id: "minecraft:diamond_helmet", tier: "Diamond", filter: EquipmentSlotFilter::Head, slot: Some(ActorEquipmentSlot::Head), swatch: Color32::from_rgb(76, 224, 218) },
+    CuratedEquipmentEntry { id: "minecraft:diamond_chestplate", tier: "Diamond", filter: EquipmentSlotFilter::Chest, slot: Some(ActorEquipmentSlot::Chest), swatch: Color32::from_rgb(76, 224, 218) },
+    CuratedEquipmentEntry { id: "minecraft:diamond_leggings", tier: "Diamond", filter: EquipmentSlotFilter::Legs, slot: Some(ActorEquipmentSlot::Legs), swatch: Color32::from_rgb(76, 224, 218) },
+    CuratedEquipmentEntry { id: "minecraft:diamond_boots", tier: "Diamond", filter: EquipmentSlotFilter::Feet, slot: Some(ActorEquipmentSlot::Feet), swatch: Color32::from_rgb(76, 224, 218) },
+    // Iron
+    CuratedEquipmentEntry { id: "minecraft:iron_helmet", tier: "Iron", filter: EquipmentSlotFilter::Head, slot: Some(ActorEquipmentSlot::Head), swatch: Color32::from_rgb(206, 210, 218) },
+    CuratedEquipmentEntry { id: "minecraft:iron_chestplate", tier: "Iron", filter: EquipmentSlotFilter::Chest, slot: Some(ActorEquipmentSlot::Chest), swatch: Color32::from_rgb(206, 210, 218) },
+    CuratedEquipmentEntry { id: "minecraft:iron_leggings", tier: "Iron", filter: EquipmentSlotFilter::Legs, slot: Some(ActorEquipmentSlot::Legs), swatch: Color32::from_rgb(206, 210, 218) },
+    CuratedEquipmentEntry { id: "minecraft:iron_boots", tier: "Iron", filter: EquipmentSlotFilter::Feet, slot: Some(ActorEquipmentSlot::Feet), swatch: Color32::from_rgb(206, 210, 218) },
+    // Gold
+    CuratedEquipmentEntry { id: "minecraft:golden_helmet", tier: "Gold", filter: EquipmentSlotFilter::Head, slot: Some(ActorEquipmentSlot::Head), swatch: Color32::from_rgb(246, 208, 66) },
+    CuratedEquipmentEntry { id: "minecraft:golden_chestplate", tier: "Gold", filter: EquipmentSlotFilter::Chest, slot: Some(ActorEquipmentSlot::Chest), swatch: Color32::from_rgb(246, 208, 66) },
+    CuratedEquipmentEntry { id: "minecraft:golden_leggings", tier: "Gold", filter: EquipmentSlotFilter::Legs, slot: Some(ActorEquipmentSlot::Legs), swatch: Color32::from_rgb(246, 208, 66) },
+    CuratedEquipmentEntry { id: "minecraft:golden_boots", tier: "Gold", filter: EquipmentSlotFilter::Feet, slot: Some(ActorEquipmentSlot::Feet), swatch: Color32::from_rgb(246, 208, 66) },
+    // Chainmail
+    CuratedEquipmentEntry { id: "minecraft:chainmail_helmet", tier: "Chainmail", filter: EquipmentSlotFilter::Head, slot: Some(ActorEquipmentSlot::Head), swatch: Color32::from_rgb(146, 152, 162) },
+    CuratedEquipmentEntry { id: "minecraft:chainmail_chestplate", tier: "Chainmail", filter: EquipmentSlotFilter::Chest, slot: Some(ActorEquipmentSlot::Chest), swatch: Color32::from_rgb(146, 152, 162) },
+    CuratedEquipmentEntry { id: "minecraft:chainmail_leggings", tier: "Chainmail", filter: EquipmentSlotFilter::Legs, slot: Some(ActorEquipmentSlot::Legs), swatch: Color32::from_rgb(146, 152, 162) },
+    CuratedEquipmentEntry { id: "minecraft:chainmail_boots", tier: "Chainmail", filter: EquipmentSlotFilter::Feet, slot: Some(ActorEquipmentSlot::Feet), swatch: Color32::from_rgb(146, 152, 162) },
+    // Leather
+    CuratedEquipmentEntry { id: "minecraft:leather_helmet", tier: "Leather", filter: EquipmentSlotFilter::Head, slot: Some(ActorEquipmentSlot::Head), swatch: Color32::from_rgb(166, 108, 66) },
+    CuratedEquipmentEntry { id: "minecraft:leather_chestplate", tier: "Leather", filter: EquipmentSlotFilter::Chest, slot: Some(ActorEquipmentSlot::Chest), swatch: Color32::from_rgb(166, 108, 66) },
+    CuratedEquipmentEntry { id: "minecraft:leather_leggings", tier: "Leather", filter: EquipmentSlotFilter::Legs, slot: Some(ActorEquipmentSlot::Legs), swatch: Color32::from_rgb(166, 108, 66) },
+    CuratedEquipmentEntry { id: "minecraft:leather_boots", tier: "Leather", filter: EquipmentSlotFilter::Feet, slot: Some(ActorEquipmentSlot::Feet), swatch: Color32::from_rgb(166, 108, 66) },
+    // Special Headgear, Elytra, Shields & Pet/Mount Armor
+    CuratedEquipmentEntry { id: "minecraft:turtle_helmet", tier: "Turtle", filter: EquipmentSlotFilter::Head, slot: Some(ActorEquipmentSlot::Head), swatch: Color32::from_rgb(76, 186, 98) },
+    CuratedEquipmentEntry { id: "minecraft:elytra", tier: "Wings", filter: EquipmentSlotFilter::Chest, slot: Some(ActorEquipmentSlot::Chest), swatch: Color32::from_rgb(156, 158, 178) },
+    CuratedEquipmentEntry { id: "minecraft:shield", tier: "Shield", filter: EquipmentSlotFilter::ShieldAndBody, slot: Some(ActorEquipmentSlot::OffHand), swatch: Color32::from_rgb(184, 148, 96) },
+    CuratedEquipmentEntry { id: "minecraft:wolf_armor", tier: "Wolf", filter: EquipmentSlotFilter::ShieldAndBody, slot: None, swatch: Color32::from_rgb(206, 146, 118) },
+    CuratedEquipmentEntry { id: "minecraft:diamond_horse_armor", tier: "Horse", filter: EquipmentSlotFilter::ShieldAndBody, slot: None, swatch: Color32::from_rgb(76, 224, 218) },
+    CuratedEquipmentEntry { id: "minecraft:golden_horse_armor", tier: "Horse", filter: EquipmentSlotFilter::ShieldAndBody, slot: None, swatch: Color32::from_rgb(246, 208, 66) },
+    CuratedEquipmentEntry { id: "minecraft:iron_horse_armor", tier: "Horse", filter: EquipmentSlotFilter::ShieldAndBody, slot: None, swatch: Color32::from_rgb(206, 210, 218) },
+    CuratedEquipmentEntry { id: "minecraft:leather_horse_armor", tier: "Horse", filter: EquipmentSlotFilter::ShieldAndBody, slot: None, swatch: Color32::from_rgb(166, 108, 66) },
+    CuratedEquipmentEntry { id: "minecraft:carved_pumpkin", tier: "Head", filter: EquipmentSlotFilter::Head, slot: Some(ActorEquipmentSlot::Head), swatch: Color32::from_rgb(232, 132, 42) },
+    CuratedEquipmentEntry { id: "minecraft:skeleton_skull", tier: "Mob Head", filter: EquipmentSlotFilter::Head, slot: Some(ActorEquipmentSlot::Head), swatch: Color32::from_rgb(214, 216, 220) },
+    CuratedEquipmentEntry { id: "minecraft:wither_skeleton_skull", tier: "Mob Head", filter: EquipmentSlotFilter::Head, slot: Some(ActorEquipmentSlot::Head), swatch: Color32::from_rgb(72, 74, 82) },
+    CuratedEquipmentEntry { id: "minecraft:zombie_head", tier: "Mob Head", filter: EquipmentSlotFilter::Head, slot: Some(ActorEquipmentSlot::Head), swatch: Color32::from_rgb(98, 152, 82) },
+    CuratedEquipmentEntry { id: "minecraft:creeper_head", tier: "Mob Head", filter: EquipmentSlotFilter::Head, slot: Some(ActorEquipmentSlot::Head), swatch: Color32::from_rgb(82, 198, 76) },
+    CuratedEquipmentEntry { id: "minecraft:piglin_head", tier: "Mob Head", filter: EquipmentSlotFilter::Head, slot: Some(ActorEquipmentSlot::Head), swatch: Color32::from_rgb(218, 154, 124) },
+    CuratedEquipmentEntry { id: "minecraft:dragon_head", tier: "Mob Head", filter: EquipmentSlotFilter::Head, slot: Some(ActorEquipmentSlot::Head), swatch: Color32::from_rgb(94, 58, 114) },
+];
+
+/// Renders the shared interactive 3D GPU Item / Equipment preview box with 360° orbit drag & Reset.
+fn draw_item_3d_preview(
+    ui: &mut egui::Ui,
+    state: &mut StudioState,
+    item_id: &str,
+    accent: Color32,
+) {
+    state.item_preview.sync_active_item(item_id);
+    let preview_w = ui.available_width().max(130.0);
+    let preview_h = 128.0f32;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(preview_w, preview_h), Sense::click_and_drag());
+
+    let reset_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - 46.0, rect.top() + 5.0),
+        Vec2::new(40.0, 17.0),
+    );
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
+    let over_reset = pointer_pos.is_some_and(|pt| reset_rect.contains(pt));
+
+    if over_reset && resp.clicked() {
+        state.item_preview.reset_orbit();
+    } else if resp.dragged() && !over_reset {
+        let delta = ui.input(|i| i.pointer.delta());
+        if delta.length_sq() > 0.0 {
+            state.item_preview.orbit_yaw =
+                (state.item_preview.orbit_yaw + delta.x * 0.015).rem_euclid(std::f32::consts::TAU);
+            state.item_preview.orbit_pitch =
+                (state.item_preview.orbit_pitch + delta.y * 0.012).clamp(-1.1, 1.1);
+            state.item_preview.needs_render = true;
+        }
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    } else if resp.hovered() && !over_reset {
+        ui.ctx().set_cursor_icon(CursorIcon::Grab);
+    }
+    if resp.double_clicked() && !over_reset {
+        state.item_preview.reset_orbit();
+    }
+
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let border = if resp.dragged() && !over_reset {
+            theme::ACCENT_BLUE
+        } else if resp.hovered() {
+            theme::BORDER_STRONG
+        } else {
+            theme::BORDER_SUBTLE
+        };
+        p.rect_filled(
+            rect,
+            CornerRadius::same(theme::CORNER_RADIUS_U8),
+            Color32::from_rgb(28, 30, 36),
+        );
+
+        if let Some(tex_id) = state.item_preview.primary_texture_id {
+            let inner = rect.shrink(2.0);
+            let side = inner.width().min(inner.height()).max(1.0);
+            let img_rect = Rect::from_center_size(inner.center(), Vec2::splat(side));
+            p.image(
+                tex_id,
+                img_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            // Crisp matte fallback card until GPU ItemPreviewPass texture binds
+            let icon_box = Rect::from_center_size(rect.center(), Vec2::splat(52.0));
+            p.rect(
+                icon_box,
+                CornerRadius::same(6),
+                Color32::from_rgb(38, 42, 50),
+                Stroke::new(1.2, accent.gamma_multiply(0.75)),
+                StrokeKind::Inside,
+            );
+            paint_category_icon(p, icon_box.shrink(11.0), state.workbench.category, accent);
+        }
+
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(theme::CORNER_RADIUS_U8),
+            Stroke::new(1.0, border),
+            StrokeKind::Inside,
+        );
+
+        // Top-left badge
+        let badge = if state.item_preview.primary_texture_id.is_some() {
+            "MC 26.3 3D Item"
+        } else {
+            "3D Preview"
+        };
+        let badge_col = if state.item_preview.primary_texture_id.is_some() {
+            theme::ACCENT_GREEN_BRIGHT
+        } else {
+            accent
+        };
+        let tag_galley = p.layout_no_wrap(badge.to_string(), FontId::proportional(9.0), badge_col);
+        let tag_rect = Rect::from_min_size(
+            Pos2::new(rect.left() + 5.0, rect.top() + 5.0),
+            tag_galley.size() + Vec2::new(8.0, 4.0),
+        );
+        if tag_rect.right() < reset_rect.left() - 4.0 {
+            p.rect(
+                tag_rect,
+                CornerRadius::same(theme::CHIP_RADIUS_U8),
+                Color32::from_rgba_unmultiplied(20, 22, 28, 215),
+                Stroke::new(1.0, theme::BORDER_SUBTLE),
+                StrokeKind::Inside,
+            );
+            p.galley(tag_rect.min + Vec2::new(4.0, 2.0), tag_galley, badge_col);
+        }
+
+        // Top-right Reset button
+        p.rect(
+            reset_rect,
+            CornerRadius::same(theme::CHIP_RADIUS_U8),
+            if over_reset {
+                theme::BG_HOVER
+            } else {
+                Color32::from_rgba_unmultiplied(32, 34, 40, 215)
+            },
+            Stroke::new(
+                1.0,
+                if over_reset {
+                    theme::ACCENT_BLUE
+                } else {
+                    theme::BORDER_SUBTLE
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        p.text(
+            reset_rect.center(),
+            Align2::CENTER_CENTER,
+            "Reset",
+            FontId::proportional(9.0),
+            if over_reset {
+                Color32::WHITE
+            } else {
+                theme::TEXT_SECONDARY
+            },
+        );
+
+        // Bottom-left item display name + bottom-right orbit hint
+        let display = pretty_item_display_name(item_id);
+        let clip_l = Rect::from_min_max(
+            Pos2::new(rect.left() + 6.0, rect.bottom() - 20.0),
+            Pos2::new((rect.right() - 62.0).max(rect.left() + 40.0), rect.bottom() - 3.0),
+        );
+        p.with_clip_rect(clip_l).text(
+            Pos2::new(rect.left() + 6.0, rect.bottom() - 10.0),
+            Align2::LEFT_CENTER,
+            display,
+            FontId::proportional(10.5),
+            theme::TEXT_PRIMARY,
+        );
+        p.text(
+            Pos2::new(rect.right() - 6.0, rect.bottom() - 10.0),
+            Align2::RIGHT_CENTER,
+            "Drag 360°",
+            FontId::proportional(9.0),
+            theme::TEXT_MUTED,
+        );
+    }
+    let _ = resp.on_hover_text("Drag 360° to inspect item · Double-click to reset");
+}
+
+fn draw_equipment_category(
+    ui: &mut egui::Ui,
+    state: &mut StudioState,
+    outcome: &mut UiOutcome,
+) {
+    let selected_id = state.workbench.selected_equipment_id.clone();
+    draw_item_3d_preview(ui, state, &selected_id, WorkbenchCategory::Equipment.accent());
+
+    // Action row: 1-click Equip to Selected + Click-to-Equip Mode
+    let click_armed_here = state.auto_snap.click_armed
+        && matches!(
+            &state.auto_snap.active_payload,
+            Some(WorkbenchDragPayload::Armor { item_id, .. }) if item_id == &selected_id
+        );
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+        if theme::styled_button(ui, "Equip to Selected", theme::ButtonRole::Primary)
+            .on_hover_text("Equip selected piece directly onto the selected Actor, Mob, or Armor Stand")
+            .clicked()
+            && equip_item_to_selected(state, &selected_id, None)
+        {
+            outcome.created = true;
+        }
+        let mode_label = if click_armed_here {
+            "Click-to-Equip (Active)"
+        } else {
+            "Click-to-Equip Mode"
+        };
+        if theme::styled_button(
+            ui,
+            mode_label,
+            if click_armed_here {
+                theme::ButtonRole::Primary
+            } else {
+                theme::ButtonRole::Secondary
+            },
+        )
+        .on_hover_text("Click any Character, Mob, or Armor Stand in 3D to equip (great for trackpads!)")
+        .clicked()
+        {
+            if click_armed_here {
+                state.auto_snap.cancel();
+            } else {
+                let slot = ActorEquipmentSlot::infer_from_item_id(&selected_id);
+                state.auto_snap.begin_click_armed(WorkbenchDragPayload::Armor {
+                    item_id: selected_id.clone(),
+                    preferred_slot: slot,
+                });
+                state.status_message = format!(
+                    "Click-to-Equip: click any Character, Mob, or Armor Stand in 3D to equip {} (Esc to cancel)",
+                    pretty_item_display_name(&selected_id)
+                );
+            }
+        }
+    });
+
+    // Slot filter pills: All | Head | Chest | Legs | Feet | Shield & Body
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+        for pill in EquipmentSlotFilter::ALL {
+            let active = state.workbench.equipment_slot_filter == pill;
+            let btn = egui::Button::new(
+                RichText::new(pill.label()).size(10.0).color(if active {
+                    Color32::WHITE
+                } else {
+                    theme::TEXT_SECONDARY
+                }),
+            )
+            .fill(if active {
+                theme::ACCENT_BLUE
+            } else {
+                theme::BG_ELEVATED
+            })
+            .stroke(Stroke::new(
+                1.0,
+                if active {
+                    Color32::from_rgb(106, 148, 212)
+                } else {
+                    theme::BORDER_SUBTLE
+                },
+            ))
+            .corner_radius(CornerRadius::same(theme::CHIP_RADIUS_U8));
+            if ui.add(btn).clicked() {
+                state.workbench.equipment_slot_filter = pill;
+            }
+        }
+    });
+
+    ui.small(
+        RichText::new("Drag any armor piece onto a Character, Mob, or Armor Stand in 3D")
+            .color(theme::TEXT_MUTED),
+    );
+
+    let filter = state.workbench.equipment_slot_filter;
+    ScrollArea::vertical()
+        .id_salt("workbench_equipment_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for entry in CURATED_EQUIPMENT {
+                if filter != EquipmentSlotFilter::All && entry.filter != filter {
+                    continue;
+                }
+                let title = pretty_item_display_name(entry.id);
+                let sub = format!("{} · {}", entry.tier, entry.filter.label());
+                let is_sel = state.workbench.selected_equipment_id == entry.id;
+                let thumb = state.item_preview.thumbnails.get(entry.id).copied();
+                if thumb.is_none() {
+                    state.item_preview.request_thumbnail(entry.id);
+                }
+                let resp = draw_draggable_asset_row(
+                    ui,
+                    &title,
+                    &sub,
+                    entry.swatch,
+                    thumb,
+                    is_sel,
+                    "Drag",
+                );
+                if resp.drag_started() {
+                    state.workbench.selected_equipment_id = entry.id.to_string();
+                    state.auto_snap.begin_drag(WorkbenchDragPayload::Armor {
+                        item_id: entry.id.to_string(),
+                        preferred_slot: entry.slot,
+                    });
+                } else if resp.double_clicked() {
+                    state.workbench.selected_equipment_id = entry.id.to_string();
+                    if equip_item_to_selected(state, entry.id, entry.slot) {
+                        outcome.created = true;
+                    }
+                } else if resp.clicked() {
+                    state.workbench.selected_equipment_id = entry.id.to_string();
+                }
+            }
+        });
+}
+
+fn item_matches_category(item_id: &str, filter: ItemCategoryFilter) -> bool {
+    if filter == ItemCategoryFilter::All {
+        return true;
+    }
+    let bare = item_id
+        .rsplit_once(':')
+        .map(|(_, r)| r)
+        .unwrap_or(item_id)
+        .to_ascii_lowercase();
+    match filter {
+        ItemCategoryFilter::All => true,
+        ItemCategoryFilter::Weapons => {
+            bare.ends_with("_sword")
+                || bare.ends_with("_axe")
+                || bare == "mace"
+                || bare == "trident"
+        }
+        ItemCategoryFilter::Tools => {
+            bare.ends_with("_pickaxe")
+                || bare.ends_with("_shovel")
+                || bare.ends_with("_hoe")
+                || matches!(
+                    bare.as_str(),
+                    "shears"
+                        | "flint_and_steel"
+                        | "fishing_rod"
+                        | "spyglass"
+                        | "brush"
+                        | "compass"
+                        | "recovery_compass"
+                        | "clock"
+                        | "lead"
+                        | "name_tag"
+                )
+                || bare.ends_with("_bucket")
+                || bare == "bucket"
+        }
+        ItemCategoryFilter::Ranged => {
+            matches!(
+                bare.as_str(),
+                "bow"
+                    | "crossbow"
+                    | "arrow"
+                    | "spectral_arrow"
+                    | "tipped_arrow"
+                    | "wind_charge"
+                    | "snowball"
+                    | "ender_pearl"
+                    | "fire_charge"
+                    | "egg"
+                    | "splash_potion"
+                    | "lingering_potion"
+            )
+        }
+        ItemCategoryFilter::MagicUtility => {
+            matches!(
+                bare.as_str(),
+                "totem_of_undying"
+                    | "enchanted_book"
+                    | "book"
+                    | "writable_book"
+                    | "written_book"
+                    | "ender_eye"
+                    | "nether_star"
+                    | "end_crystal"
+                    | "experience_bottle"
+                    | "potion"
+                    | "firework_rocket"
+                    | "goat_horn"
+                    | "torch"
+                    | "soul_torch"
+                    | "redstone_torch"
+                    | "lantern"
+                    | "soul_lantern"
+                    | "emerald"
+                    | "diamond"
+                    | "amethyst_shard"
+                    | "blaze_rod"
+                    | "breeze_rod"
+                    | "heart_of_the_sea"
+            ) || bare.starts_with("music_disc_")
+                || bare.ends_with("_ingot")
+        }
+        ItemCategoryFilter::Food => matches!(
+            bare.as_str(),
+            "apple"
+                | "golden_apple"
+                | "enchanted_golden_apple"
+                | "bread"
+                | "cooked_beef"
+                | "beef"
+                | "cooked_porkchop"
+                | "porkchop"
+                | "cooked_chicken"
+                | "chicken"
+                | "cooked_mutton"
+                | "cooked_rabbit"
+                | "cooked_cod"
+                | "cooked_salmon"
+                | "salmon"
+                | "cod"
+                | "golden_carrot"
+                | "carrot"
+                | "potato"
+                | "baked_potato"
+                | "cookie"
+                | "pumpkin_pie"
+                | "cake"
+                | "sweet_berries"
+                | "glow_berries"
+                | "honey_bottle"
+                | "suspicious_stew"
+                | "mushroom_stew"
+                | "beetroot_soup"
+                | "melon_slice"
+                | "chorus_fruit"
+                | "dried_kelp"
+        ),
+    }
+}
+
+fn draw_items_category(
+    ui: &mut egui::Ui,
+    state: &mut StudioState,
+    anchor: Vec3,
+    outcome: &mut UiOutcome,
+) {
+    let selected_id = state.workbench.selected_item_id.clone();
+    draw_item_3d_preview(ui, state, &selected_id, WorkbenchCategory::Items.accent());
+
+    // 3D / Bounce / Spin toggles persisted in WorkbenchState
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.checkbox(&mut state.workbench.item_spawn_3d, "3D")
+            .on_hover_text("Extrude item pixels into crisp 3D depth when spawned as a world prop");
+        ui.checkbox(&mut state.workbench.item_spawn_bounce, "Bounce")
+            .on_hover_text("Enable Minecraft-style gentle vertical bobbing");
+        ui.checkbox(&mut state.workbench.item_spawn_spin, "Spin")
+            .on_hover_text("Enable classic floating item turntable spin");
+    });
+
+    // Quick action bar: Spawn Prop | Equip R-Hand | Equip L-Hand | Click-to-Place
+    let is_3d = state.workbench.item_spawn_3d;
+    let bounce = state.workbench.item_spawn_bounce;
+    let spin = state.workbench.item_spawn_spin;
+    let click_armed = state.auto_snap.click_armed
+        && matches!(
+            &state.auto_snap.active_payload,
+            Some(WorkbenchDragPayload::Item { item_id, .. }) if item_id == &selected_id
+        );
+
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+        if theme::styled_button(ui, "Spawn Prop", theme::ButtonRole::Primary)
+            .on_hover_text("Spawn as a 3D SceneItemProp at the spawn anchor (supports Grab with nearest hand)")
+            .clicked()
+        {
+            let idx = state.insert_item_prop_at(&selected_id, anchor + Vec3::Y * 0.35, is_3d, bounce, spin);
+            state.set_single_selection(Selection::ItemProp(idx));
+            state.sync_extensions_to_sequence();
+            state.status_message = format!(
+                "Spawned 3D Item '{}' @ ({:.1}, {:.1}, {:.1})",
+                pretty_item_display_name(&selected_id),
+                anchor.x,
+                anchor.y + 0.35,
+                anchor.z
+            );
+            outcome.record_created(format!("Spawn Item {}", pretty_item_display_name(&selected_id)));
+        }
+        if theme::styled_button(ui, "Equip Right Hand", theme::ButtonRole::Secondary)
+            .on_hover_text("Place in the selected Character or Mob's Right Hand (MainHand)")
+            .clicked()
+            && equip_item_to_selected(state, &selected_id, Some(ActorEquipmentSlot::MainHand))
+        {
+            outcome.created = true;
+        }
+        if theme::styled_button(ui, "Equip Left Hand", theme::ButtonRole::Secondary)
+            .on_hover_text("Place in the selected Character or Mob's Left Hand (OffHand)")
+            .clicked()
+            && equip_item_to_selected(state, &selected_id, Some(ActorEquipmentSlot::OffHand))
+        {
+            outcome.created = true;
+        }
+        if theme::styled_button(
+            ui,
+            if click_armed { "Place (Active)" } else { "Click-to-Place" },
+            if click_armed {
+                theme::ButtonRole::Primary
+            } else {
+                theme::ButtonRole::Secondary
+            },
+        )
+        .on_hover_text("Click any Hand, Item Frame, or Surface in 3D to auto-snap this item")
+        .clicked()
+        {
+            if click_armed {
+                state.auto_snap.cancel();
+            } else {
+                state.auto_snap.begin_click_armed(WorkbenchDragPayload::Item {
+                    item_id: selected_id.clone(),
+                    is_3d,
+                    bounce,
+                    spin,
+                });
+                state.status_message = format!(
+                    "Auto-Snap Item: click a Hand, Item Frame, or Block in 3D ({}) · Esc cancels",
+                    pretty_item_display_name(&selected_id)
+                );
+            }
+        }
+    });
+
+    // Category filter pills: All | Weapons | Tools | Ranged | Magic & Utility | Food
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+        for pill in ItemCategoryFilter::ALL {
+            let active = state.workbench.item_category_filter == pill;
+            let btn = egui::Button::new(
+                RichText::new(pill.label()).size(10.0).color(if active {
+                    Color32::WHITE
+                } else {
+                    theme::TEXT_SECONDARY
+                }),
+            )
+            .fill(if active {
+                theme::ACCENT_BLUE
+            } else {
+                theme::BG_ELEVATED
+            })
+            .stroke(Stroke::new(
+                1.0,
+                if active {
+                    Color32::from_rgb(106, 148, 212)
+                } else {
+                    theme::BORDER_SUBTLE
+                },
+            ))
+            .corner_radius(CornerRadius::same(theme::CHIP_RADIUS_U8));
+            if ui.add(btn).clicked() {
+                state.workbench.item_category_filter = pill;
+            }
+        }
+    });
+
+    theme::search_filter_bar(
+        ui,
+        &mut state.workbench.item_search,
+        &format!("Search {} MC 26.3 items...", state.item_catalog.len()),
+    );
+
+    let q_lower = state.workbench.item_search.trim().to_ascii_lowercase();
+    let cat_filter = state.workbench.item_category_filter;
+    let filtered_indices: Vec<usize> = state
+        .item_catalog
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            if !item_matches_category(&entry.id, cat_filter) {
+                return false;
+            }
+            if q_lower.is_empty() {
+                return true;
+            }
+            entry.display_name.to_ascii_lowercase().contains(&q_lower)
+                || entry.id.to_ascii_lowercase().contains(&q_lower)
+        })
+        .map(|(i, _)| i)
+        .collect();
+
+    if filtered_indices.is_empty() {
+        if theme::empty_state_card(
+            ui,
+            "No Matching Items",
+            "Try searching 'sword', 'pickaxe', 'bow', 'apple', or switch category to All.",
+            Some("Reset Filter"),
+        ) {
+            state.workbench.item_search.clear();
+            state.workbench.item_category_filter = ItemCategoryFilter::All;
+        }
+        return;
+    }
+
+    ui.small(
+        RichText::new(format!(
+            "{} items · drag onto Hand, Item Frame, or World surface",
+            filtered_indices.len()
+        ))
+        .color(theme::TEXT_MUTED),
+    );
+
+    // Virtualized `show_rows` so all 2,156 MC 26.3 items scroll smoothly at 120 FPS!
+    let row_h = 36.0f32;
+    ScrollArea::vertical()
+        .id_salt("workbench_items_virtual_scroll")
+        .auto_shrink([false, false])
+        .show_rows(ui, row_h, filtered_indices.len(), |ui, row_range| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            for visible_i in row_range {
+                let idx = filtered_indices[visible_i];
+                let entry_id = state.item_catalog[idx].id.clone();
+                let entry_name = state.item_catalog[idx].display_name.clone();
+                let is_sel = state.workbench.selected_item_id == entry_id;
+                let thumb = state.item_preview.thumbnails.get(&entry_id).copied();
+                if thumb.is_none() {
+                    state.item_preview.request_thumbnail(&entry_id);
+                }
+                let resp = draw_draggable_asset_row(
+                    ui,
+                    &entry_name,
+                    &entry_id,
+                    WorkbenchCategory::Items.accent(),
+                    thumb,
+                    is_sel,
+                    "Drag",
+                );
+                if resp.drag_started() {
+                    state.workbench.selected_item_id = entry_id.clone();
+                    state.auto_snap.begin_drag(WorkbenchDragPayload::Item {
+                        item_id: entry_id,
+                        is_3d,
+                        bounce,
+                        spin,
+                    });
+                } else if resp.double_clicked() {
+                    state.workbench.selected_item_id = entry_id.clone();
+                    let prop_idx = state.insert_item_prop_at(
+                        &entry_id,
+                        anchor + Vec3::Y * 0.35,
+                        is_3d,
+                        bounce,
+                        spin,
+                    );
+                    state.set_single_selection(Selection::ItemProp(prop_idx));
+                    state.sync_extensions_to_sequence();
+                    outcome.record_created(format!("Spawn Item {entry_name}"));
+                } else if resp.clicked() {
+                    state.workbench.selected_item_id = entry_id;
+                }
+            }
+        });
+}
+
+fn draw_decor_category(
+    ui: &mut egui::Ui,
+    state: &mut StudioState,
+    anchor: Vec3,
+    outcome: &mut UiOutcome,
+) {
+    // Sub-tabs: Paintings | Frames & Stand | Wall & Ceiling
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+        for tab in DecorSubTab::ALL {
+            let active = state.workbench.decor_tab == tab;
+            let btn = egui::Button::new(
+                RichText::new(tab.label()).size(10.5).color(if active {
+                    Color32::WHITE
+                } else {
+                    theme::TEXT_SECONDARY
+                }),
+            )
+            .fill(if active {
+                theme::ACCENT_BLUE
+            } else {
+                theme::BG_ELEVATED
+            })
+            .stroke(Stroke::new(
+                1.0,
+                if active {
+                    Color32::from_rgb(106, 148, 212)
+                } else {
+                    theme::BORDER_SUBTLE
+                },
+            ))
+            .corner_radius(CornerRadius::same(theme::CHIP_RADIUS_U8));
+            if ui.add(btn).clicked() {
+                state.workbench.decor_tab = tab;
+            }
+        }
+    });
+
+    match state.workbench.decor_tab {
+        DecorSubTab::Paintings => {
+            ui.small(
+                RichText::new("Drag any Painting motive onto a vertical wall (or click to arm placement)")
+                    .color(theme::TEXT_MUTED),
+            );
+            let variants = state.painting_variants.clone();
+            ScrollArea::vertical()
+                .id_salt("workbench_decor_paintings_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    for v in &variants {
+                        let title = v.display_name();
+                        let dims = v.dims_label();
+                        let sub = if v.id.contains(':') {
+                            format!("{dims} blocks · {}", v.id)
+                        } else {
+                            format!("{dims} blocks · minecraft:{}", v.id)
+                        };
+                        let is_sel = state.workbench.selected_painting_variant == v.id;
+                        let resp = draw_draggable_asset_row(
+                            ui,
+                            &title,
+                            &sub,
+                            Color32::from_rgb(214, 152, 74),
+                            None,
+                            is_sel,
+                            &dims,
+                        );
+                        let payload = WorkbenchDragPayload::Painting {
+                            variant_id: v.id.clone(),
+                            width: v.width,
+                            height: v.height,
+                        };
+                        if resp.drag_started() {
+                            state.workbench.selected_painting_variant = v.id.clone();
+                            state.auto_snap.begin_drag(payload);
+                        } else if resp.clicked() {
+                            state.workbench.selected_painting_variant = v.id.clone();
+                            state.auto_snap.begin_click_armed(payload);
+                            state.status_message = format!(
+                                "Painting [{title} {dims}]: click any vertical wall in 3D to hang (Esc to cancel)"
+                            );
+                        }
+                    }
+                });
+        }
+        DecorSubTab::FramesAndStand => {
+            ui.small(
+                RichText::new("Drag onto walls, floors, or ceilings — then drag any Item onto Item Frames or Armor Stands!")
+                    .color(theme::TEXT_MUTED),
+            );
+            ScrollArea::vertical()
+                .id_salt("workbench_decor_frames_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 5.0;
+
+                    let frame_resp = draw_draggable_asset_row(
+                        ui,
+                        "Item Frame",
+                        "Snaps to walls, floors & ceilings · drop items inside",
+                        Color32::from_rgb(186, 140, 88),
+                        None,
+                        matches!(
+                            state.auto_snap.active_payload,
+                            Some(WorkbenchDragPayload::ItemFrame { glowing: false, .. })
+                        ),
+                        "Place",
+                    );
+                    let frame_payload = WorkbenchDragPayload::ItemFrame {
+                        glowing: false,
+                        item_id: None,
+                    };
+                    if frame_resp.drag_started() {
+                        state.auto_snap.begin_drag(frame_payload);
+                    } else if frame_resp.clicked() {
+                        state.auto_snap.begin_click_armed(frame_payload);
+                        state.status_message =
+                            "Item Frame: click any wall, floor, or ceiling face in 3D (Esc to cancel)"
+                                .to_string();
+                    }
+
+                    let glow_resp = draw_draggable_asset_row(
+                        ui,
+                        "Glow Item Frame",
+                        "Luminous full-bright item frame for walls, floors & ceilings",
+                        Color32::from_rgb(76, 224, 218),
+                        None,
+                        matches!(
+                            state.auto_snap.active_payload,
+                            Some(WorkbenchDragPayload::ItemFrame { glowing: true, .. })
+                        ),
+                        "Place",
+                    );
+                    let glow_payload = WorkbenchDragPayload::ItemFrame {
+                        glowing: true,
+                        item_id: None,
+                    };
+                    if glow_resp.drag_started() {
+                        state.auto_snap.begin_drag(glow_payload);
+                    } else if glow_resp.clicked() {
+                        state.auto_snap.begin_click_armed(glow_payload);
+                        state.status_message =
+                            "Glow Item Frame: click any wall, floor, or ceiling face in 3D (Esc to cancel)"
+                                .to_string();
+                    }
+
+                    let stand_resp = draw_draggable_asset_row(
+                        ui,
+                        "Armor Stand",
+                        "Drag anywhere on floor — then drag armor & weapons directly onto it",
+                        Color32::from_rgb(206, 174, 126),
+                        None,
+                        matches!(
+                            state.auto_snap.active_payload,
+                            Some(WorkbenchDragPayload::ArmorStand)
+                        ),
+                        "Drag",
+                    );
+                    if stand_resp.drag_started() {
+                        state.auto_snap.begin_drag(WorkbenchDragPayload::ArmorStand);
+                    } else if stand_resp.double_clicked() {
+                        state.pending_commands.push(StudioCommand::SummonArmorStand {
+                            pos: anchor,
+                            yaw: 0.0,
+                        });
+                        state.status_message = format!(
+                            "Summoned Armor Stand @ ({:.1}, {:.1}, {:.1})",
+                            anchor.x, anchor.y, anchor.z
+                        );
+                        outcome.created = true;
+                    } else if stand_resp.clicked() {
+                        state
+                            .auto_snap
+                            .begin_click_armed(WorkbenchDragPayload::ArmorStand);
+                        state.status_message =
+                            "Armor Stand: click anywhere in 3D to place (Esc to cancel)"
+                                .to_string();
+                    }
+                });
+        }
+        DecorSubTab::WallDecor => {
+            ui.small(
+                RichText::new("Auto-orients to Floor, Wall, or Ceiling normals (torches, hanging lanterns, signs, ladders, levers)")
+                    .color(theme::TEXT_MUTED),
+            );
+            ScrollArea::vertical()
+                .id_salt("workbench_decor_wall_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    for kind in WallDecorKind::ALL {
+                        let is_active = matches!(
+                            state.auto_snap.active_payload,
+                            Some(WorkbenchDragPayload::WallDecorBlock { kind: k }) if k == kind
+                        );
+                        let resp = draw_draggable_asset_row(
+                            ui,
+                            kind.label(),
+                            kind.subtitle(),
+                            kind.swatch(),
+                            None,
+                            is_active,
+                            "Place",
+                        );
+                        let payload = WorkbenchDragPayload::WallDecorBlock { kind };
+                        if resp.drag_started() {
+                            state.auto_snap.begin_drag(payload);
+                        } else if resp.clicked() {
+                            state.auto_snap.begin_click_armed(payload);
+                            state.status_message = format!(
+                                "{}: click any valid wall/floor/ceiling in 3D to auto-orient (Esc to cancel)",
+                                kind.label()
+                            );
+                        }
+                    }
+                });
+        }
+    }
+}
+
+/// Draggable asset card used by Equipment, Items, and Special Decor categories.
+fn draw_draggable_asset_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    subtitle: &str,
+    swatch: Color32,
+    thumb_tex: Option<egui::TextureId>,
+    selected: bool,
+    badge: &str,
+) -> egui::Response {
+    let row_w = ui.available_width().max(130.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 36.0), Sense::click_and_drag());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let hovered = resp.hovered();
+        let (fill, stroke) = if selected {
+            (theme::ACCENT_BLUE_FILL, Stroke::new(1.0, theme::ACCENT_BLUE))
+        } else if hovered {
+            (theme::BG_HOVER, Stroke::new(1.0, theme::BORDER_STRONG))
+        } else {
+            (theme::BG_SURFACE, Stroke::new(1.0, theme::BORDER_SUBTLE))
+        };
+        p.rect(
+            rect,
+            CornerRadius::same(theme::CORNER_RADIUS_U8),
+            fill,
+            stroke,
+            StrokeKind::Inside,
+        );
+
+        let icon_rect = Rect::from_min_size(
+            Pos2::new(rect.left() + 5.0, rect.center().y - 12.0),
+            Vec2::splat(24.0),
+        );
+        if let Some(tex) = thumb_tex {
+            p.rect(
+                icon_rect,
+                CornerRadius::same(3),
+                Color32::from_rgb(24, 26, 32),
+                Stroke::new(1.0, theme::BORDER_SUBTLE),
+                StrokeKind::Inside,
+            );
+            p.image(
+                tex,
+                icon_rect.shrink(1.0),
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            let bar = Rect::from_min_max(
+                Pos2::new(rect.left() + 6.0, rect.top() + 7.0),
+                Pos2::new(rect.left() + 10.0, rect.bottom() - 7.0),
+            );
+            p.rect_filled(bar, CornerRadius::same(2), swatch);
+        }
+
+        let chip_w = 44.0f32;
+        let chip_rect = Rect::from_min_size(
+            Pos2::new(rect.right() - chip_w - 6.0, rect.center().y - 9.0),
+            Vec2::new(chip_w, 18.0),
+        );
+        p.rect(
+            chip_rect,
+            CornerRadius::same(theme::CHIP_RADIUS_U8),
+            if hovered || selected {
+                theme::ACCENT_BLUE
+            } else {
+                theme::BG_ELEVATED
+            },
+            Stroke::new(1.0, theme::BORDER_SUBTLE),
+            StrokeKind::Inside,
+        );
+        p.text(
+            chip_rect.center(),
+            Align2::CENTER_CENTER,
+            badge,
+            FontId::proportional(9.5),
+            if hovered || selected {
+                Color32::WHITE
+            } else {
+                theme::TEXT_SECONDARY
+            },
+        );
+
+        let text_left = if thumb_tex.is_some() {
+            icon_rect.right() + 7.0
+        } else {
+            rect.left() + 18.0
+        };
+        let text_right = (chip_rect.left() - 6.0).max(text_left + 20.0);
+        let clip = Rect::from_min_max(
+            Pos2::new(text_left, rect.top() + 2.0),
+            Pos2::new(text_right, rect.bottom() - 2.0),
+        );
+        let cp = p.with_clip_rect(clip);
+        cp.text(
+            Pos2::new(text_left, rect.top() + 12.0),
+            Align2::LEFT_CENTER,
+            title,
+            FontId::proportional(11.0),
+            if hovered || selected {
+                Color32::WHITE
+            } else {
+                theme::TEXT_PRIMARY
+            },
+        );
+        cp.text(
+            Pos2::new(text_left, rect.bottom() - 9.0),
+            Align2::LEFT_CENTER,
+            subtitle,
+            FontId::proportional(9.2),
+            theme::TEXT_MUTED,
+        );
+    }
+    resp
 }
 
 fn draw_props_category(
@@ -1224,6 +2460,12 @@ fn draw_physics_category(
 
 enum SearchHitAction {
     PickBlock(String),
+    EquipArmor(String, Option<ActorEquipmentSlot>),
+    SpawnItem(String),
+    ArmPainting(String, i32, i32),
+    ArmItemFrame(bool),
+    ArmArmorStand,
+    ArmWallDecor(WallDecorKind),
     SpawnEntityIndex(usize),
     SelectSchematic(usize),
     SpawnProp(BuiltinPropKind),
@@ -1408,6 +2650,101 @@ fn draw_cross_category_search_results(
         }
     }
 
+    // 9b. Equipment & Armor (cap at 12)
+    let mut eq_hits = 0usize;
+    for entry in CURATED_EQUIPMENT {
+        if eq_hits >= 12 {
+            break;
+        }
+        let title = pretty_item_display_name(entry.id);
+        if matches_tokens(
+            &q,
+            &title,
+            &format!("equipment armor {} {}", entry.tier, entry.id),
+        ) {
+            hits.push(SearchHit {
+                category: WorkbenchCategory::Equipment,
+                title,
+                subtitle: format!("{} · {} (equip / arm)", entry.tier, entry.filter.label()),
+                action: SearchHitAction::EquipArmor(entry.id.to_string(), entry.slot),
+            });
+            eq_hits += 1;
+        }
+    }
+
+    // 9c. Items & Weapons (cap at 14)
+    let mut item_hits = 0usize;
+    for entry in &state.item_catalog {
+        if item_hits >= 14 {
+            break;
+        }
+        if matches_tokens(&q, &entry.display_name, &format!("item weapon tool {}", entry.id)) {
+            hits.push(SearchHit {
+                category: WorkbenchCategory::Items,
+                title: entry.display_name.clone(),
+                subtitle: format!("{} (spawn 3D item prop)", entry.id),
+                action: SearchHitAction::SpawnItem(entry.id.clone()),
+            });
+            item_hits += 1;
+        }
+    }
+
+    // 9d. Special Blocks & Decor (Paintings, Item Frames, Armor Stand, Wall Decor)
+    if matches_tokens(&q, "Item Frame", "decor frame wall display") {
+        hits.push(SearchHit {
+            category: WorkbenchCategory::Decor,
+            title: "Item Frame".to_string(),
+            subtitle: "Place on any wall, floor, or ceiling".to_string(),
+            action: SearchHitAction::ArmItemFrame(false),
+        });
+    }
+    if matches_tokens(&q, "Glow Item Frame", "decor glow frame wall display") {
+        hits.push(SearchHit {
+            category: WorkbenchCategory::Decor,
+            title: "Glow Item Frame".to_string(),
+            subtitle: "Glowing item frame for any surface".to_string(),
+            action: SearchHitAction::ArmItemFrame(true),
+        });
+    }
+    if matches_tokens(&q, "Armor Stand", "decor armor stand mannequin equip") {
+        hits.push(SearchHit {
+            category: WorkbenchCategory::Decor,
+            title: "Armor Stand".to_string(),
+            subtitle: "Place live Armor Stand in 3D".to_string(),
+            action: SearchHitAction::ArmArmorStand,
+        });
+    }
+    let mut paint_hits = 0usize;
+    for v in &state.painting_variants {
+        if paint_hits >= 8 {
+            break;
+        }
+        let title = v.display_name();
+        if matches_tokens(&q, &title, &format!("painting art decor wall {}", v.id)) {
+            hits.push(SearchHit {
+                category: WorkbenchCategory::Decor,
+                title: format!("Painting: {title}"),
+                subtitle: format!("{} wall painting", v.dims_label()),
+                action: SearchHitAction::ArmPainting(v.id.clone(), v.width, v.height),
+            });
+            paint_hits += 1;
+        }
+    }
+    for kind in WallDecorKind::ALL {
+        if matches_tokens(
+            &q,
+            kind.label(),
+            &format!("decor wall ceiling floor {}", kind.item_id()),
+        ) {
+            hits.push(SearchHit {
+                category: WorkbenchCategory::Decor,
+                title: kind.label().to_string(),
+                subtitle: kind.subtitle().to_string(),
+                action: SearchHitAction::ArmWallDecor(kind),
+            });
+        }
+    }
+
     // 10. Audio quick jump
     if matches_tokens(&q, "Audio & MC Sounds", "audio sound sfx music voice wav ogg mp3") {
         hits.push(SearchHit {
@@ -1541,6 +2878,57 @@ fn draw_cross_category_search_results(
                 state.voxel.tool = VoxelEditTool::Place;
                 state.status_message = format!("Active Block: {block_id}");
                 outcome.created = true;
+            }
+            SearchHitAction::EquipArmor(item_id, slot) => {
+                state.workbench.selected_equipment_id = item_id.clone();
+                if !equip_item_to_selected(state, &item_id, slot) {
+                    state.auto_snap.begin_click_armed(WorkbenchDragPayload::Armor {
+                        item_id,
+                        preferred_slot: slot,
+                    });
+                }
+                outcome.created = true;
+            }
+            SearchHitAction::SpawnItem(item_id) => {
+                state.workbench.selected_item_id = item_id.clone();
+                let is_3d = state.workbench.item_spawn_3d;
+                let bounce = state.workbench.item_spawn_bounce;
+                let spin = state.workbench.item_spawn_spin;
+                let idx = state.insert_item_prop_at(&item_id, anchor + Vec3::Y * 0.35, is_3d, bounce, spin);
+                state.set_single_selection(Selection::ItemProp(idx));
+                state.sync_extensions_to_sequence();
+                outcome.record_created(format!("Spawn Item {}", pretty_item_display_name(&item_id)));
+            }
+            SearchHitAction::ArmPainting(variant_id, width, height) => {
+                state.workbench.selected_painting_variant = variant_id.clone();
+                state.auto_snap.begin_click_armed(WorkbenchDragPayload::Painting {
+                    variant_id: variant_id.clone(),
+                    width,
+                    height,
+                });
+                state.status_message = format!(
+                    "Painting [{} {width}×{height}]: click a vertical wall in 3D",
+                    pretty_item_display_name(&variant_id)
+                );
+                outcome.request_close();
+            }
+            SearchHitAction::ArmItemFrame(glowing) => {
+                state.auto_snap.begin_click_armed(WorkbenchDragPayload::ItemFrame {
+                    glowing,
+                    item_id: None,
+                });
+                state.status_message = "Click any wall, floor, or ceiling face in 3D to place Item Frame".to_string();
+                outcome.request_close();
+            }
+            SearchHitAction::ArmArmorStand => {
+                state.auto_snap.begin_click_armed(WorkbenchDragPayload::ArmorStand);
+                state.status_message = "Click anywhere in 3D to place Armor Stand".to_string();
+                outcome.request_close();
+            }
+            SearchHitAction::ArmWallDecor(kind) => {
+                state.auto_snap.begin_click_armed(WorkbenchDragPayload::WallDecorBlock { kind });
+                state.status_message = format!("Click a valid surface in 3D to place {}", kind.label());
+                outcome.request_close();
             }
             SearchHitAction::SpawnEntityIndex(idx) => {
                 if let Some(entry) = ENTITY_LIBRARY.get(idx) {
@@ -1812,6 +3200,8 @@ fn import_bbmodel_from_input(state: &mut StudioState, anchor: Vec3, outcome: &mu
                     position: anchor,
                     rotation_deg: Vec3::ZERO,
                     texture_slot: None,
+                    parent_track: studio_timeline::ParentConstraintTrack::default(),
+                    transform_track: studio_timeline::ObjectTransformTrack::default(),
                 });
                 if has_tex {
                     state
@@ -1970,6 +3360,61 @@ fn paint_category_icon(
             painter.line_segment([bot_r, right], stroke);
             painter.line_segment([mid, bot], stroke);
         }
+        WorkbenchCategory::Decor => {
+            // Framed wall painting with inner horizon mountain peak
+            let frame = Rect::from_center_size(c, Vec2::new(r * 1.9, r * 1.5));
+            painter.rect_stroke(frame, CornerRadius::same(1), stroke, StrokeKind::Inside);
+            painter.line_segment(
+                [
+                    Pos2::new(frame.left() + 2.0, frame.bottom() - 3.0),
+                    Pos2::new(c.x - r * 0.2, c.y - r * 0.15),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - r * 0.2, c.y - r * 0.15),
+                    Pos2::new(c.x + r * 0.25, c.y + r * 0.25),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x + r * 0.25, c.y + r * 0.25),
+                    Pos2::new(frame.right() - 2.0, frame.bottom() - 3.0),
+                ],
+                stroke,
+            );
+            painter.circle_filled(Pos2::new(frame.right() - 4.0, frame.top() + 4.0), 1.4, col);
+        }
+        WorkbenchCategory::Equipment => {
+            // Heraldic shield / chestplate outline
+            let top_l = Pos2::new(c.x - r * 0.78, c.y - r * 0.75);
+            let top_r = Pos2::new(c.x + r * 0.78, c.y - r * 0.75);
+            let mid_l = Pos2::new(c.x - r * 0.78, c.y + r * 0.10);
+            let mid_r = Pos2::new(c.x + r * 0.78, c.y + r * 0.10);
+            let bot = Pos2::new(c.x, c.y + r * 0.96);
+            painter.line_segment([top_l, top_r], stroke);
+            painter.line_segment([top_r, mid_r], stroke);
+            painter.line_segment([mid_r, bot], stroke);
+            painter.line_segment([bot, mid_l], stroke);
+            painter.line_segment([mid_l, top_l], stroke);
+            painter.line_segment(
+                [Pos2::new(c.x, c.y - r * 0.45), Pos2::new(c.x, c.y + r * 0.45)],
+                stroke,
+            );
+        }
+        WorkbenchCategory::Items => {
+            // Diagonal Minecraft sword (blade + crossguard + hilt)
+            let tip = Pos2::new(c.x + r * 0.88, c.y - r * 0.88);
+            let guard_c = Pos2::new(c.x - r * 0.22, c.y + r * 0.22);
+            let pommel = Pos2::new(c.x - r * 0.85, c.y + r * 0.85);
+            let guard_a = Pos2::new(guard_c.x - r * 0.42, guard_c.y - r * 0.42);
+            let guard_b = Pos2::new(guard_c.x + r * 0.42, guard_c.y + r * 0.42);
+            painter.line_segment([tip, guard_c], Stroke::new(1.8, col));
+            painter.line_segment([guard_a, guard_b], stroke);
+            painter.line_segment([guard_c, pommel], stroke);
+        }
         WorkbenchCategory::Characters => {
             // Stylized Minecraft character head + torso silhouette
             let head = Rect::from_center_size(
@@ -2091,7 +3536,7 @@ mod tests {
         assert!(!state.workbench.drawer_open);
         assert!(!state.workbench.drawer_pinned);
         assert!(state.workbench.drawer_anchor.is_none());
-        assert_eq!(WorkbenchCategory::ALL.len(), 10);
+        assert_eq!(WorkbenchCategory::ALL.len(), 13);
 
         let anchor = Vec3::new(12.0, 64.0, -4.0);
         state.open_workbench(Some(WorkbenchCategory::Lights), Some(anchor));

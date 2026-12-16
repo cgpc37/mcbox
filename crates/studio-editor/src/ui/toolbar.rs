@@ -190,6 +190,8 @@ fn draw_file_menu(state: &mut StudioState, ui: &mut egui::Ui) {
                             position: state.default_insert_anchor(),
                             rotation_deg: Vec3::ZERO,
                             texture_slot: None,
+                            parent_track: studio_timeline::ParentConstraintTrack::default(),
+                            transform_track: studio_timeline::ObjectTransformTrack::default(),
                         });
                         if has_tex {
                             state

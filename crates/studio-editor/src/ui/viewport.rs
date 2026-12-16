@@ -13,8 +13,9 @@ use super::viewport_overlays::{OverlayInteraction, draw_viewport_overlays};
 use super::workbench::{self, UiOutcome};
 use super::workspace::{self, Workspace};
 use super::{
-    PRIMARY_VIEWPORT_ID, Selection, StudioCommand, StudioState, StudioTab,
-    ViewportCameraBinding, ViewportId, ViewportLayoutPreset,
+    AutoSnapPreview, PRIMARY_VIEWPORT_ID, Selection, StudioCommand, StudioState, StudioTab,
+    ViewportCameraBinding, ViewportId, ViewportLayoutPreset, apply_auto_snap_drop,
+    resolve_auto_snap_target,
 };
 use crate::acp_chat::AcpUiAction;
 use crate::camera::{EditorCamera, ortho_basis};
@@ -229,9 +230,12 @@ fn draw_viewport_slot_body(
     }
 
     // 5. Update hover focus & world ray for `studio-engine` input routing & raycasting
-    if response.hovered() && !overlay.hovered_overlay {
+    let raw_pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
+    let auto_snap_over_rect =
+        state.auto_snap.is_active() && raw_pointer_pos.is_some_and(|p| rect.contains(p));
+    if (response.hovered() || auto_snap_over_rect) && !overlay.hovered_overlay {
         state.active_viewport_hovered = true;
-        if let Some(hover_pos) = response.hover_pos() {
+        if let Some(hover_pos) = response.hover_pos().or(raw_pointer_pos) {
             let (ro, rd) = screen_to_world_ray(view_proj, rect, hover_pos);
             state.viewport_hover_ray = Some((vp_id, ro, rd));
         }
@@ -657,7 +661,28 @@ fn draw_viewport_slot_body(
         let popup_blocking = context_menu_open || entity_modal_open;
         let (alt_held, shift_held) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
         let is_sculpting = state.voxel.is_sculpting();
-        let allow_click_pick = !is_sculpting || alt_held;
+
+        // Smart Context-Aware Auto-Snap (Workbench drag-and-drop OR click-to-equip/place)
+        let auto_snap_consumed = if state.auto_snap.is_active()
+            && !dialogue_open
+            && !popup_blocking
+            && !overlay.consumed_pointer
+            && !overlay.hovered_overlay
+        {
+            handle_viewport_auto_snap(
+                state,
+                ui,
+                rect,
+                response,
+                view_proj,
+                raw_pointer_pos,
+                shift_held,
+            )
+        } else {
+            false
+        };
+
+        let allow_click_pick = (!is_sculpting || alt_held) && !auto_snap_consumed;
 
         // Floating 3D Trigger Labels (WorldInteractions + Narrative TriggerZone) — clickable to select in 3D
         let trigger_label_consumed = if state.overlays.show_trigger_zone {
@@ -666,6 +691,7 @@ fn draw_viewport_slot_body(
                 && !overlay.hovered_overlay
                 && !dialogue_open
                 && !popup_blocking
+                && !auto_snap_consumed
                 && state.gizmo.dragging.is_none()
                 && state.gizmo.hovered_axis.is_none();
             draw_and_interact_trigger_labels(
@@ -688,6 +714,7 @@ fn draw_viewport_slot_body(
             && !overlay.hovered_overlay
             && !dialogue_open
             && !popup_blocking
+            && !auto_snap_consumed
         {
             draw_and_interact_gizmos_with_helpers(
                 state,
@@ -716,6 +743,7 @@ fn draw_viewport_slot_body(
         if is_sculpting
             && !dialogue_open
             && !popup_blocking
+            && !auto_snap_consumed
             && !gizmo_consumed
             && !overlay.consumed_pointer
             && !overlay.hovered_overlay
@@ -731,6 +759,7 @@ fn draw_viewport_slot_body(
         if is_sculpting
             && !dialogue_open
             && !popup_blocking
+            && !auto_snap_consumed
             && !gizmo_consumed
             && !trigger_label_consumed
             && !overlay.consumed_pointer
@@ -744,6 +773,7 @@ fn draw_viewport_slot_body(
         // Blender-style Box Select (Marquee Selection) on LMB drag in Select mode
         let can_start_box_select = !is_sculpting
             && !state.first_person_camera
+            && !auto_snap_consumed
             && !gizmo_consumed
             && !trigger_label_consumed
             && !overlay.consumed_pointer
@@ -759,11 +789,17 @@ fn draw_viewport_slot_body(
             response,
             view_proj,
             can_start_box_select,
-            !is_sculpting && !state.first_person_camera && !dialogue_open && !popup_blocking && !gizmo_consumed,
+            !is_sculpting
+                && !state.first_person_camera
+                && !dialogue_open
+                && !popup_blocking
+                && !auto_snap_consumed
+                && !gizmo_consumed,
             shift_held,
         );
 
         if !gizmo_consumed
+            && !auto_snap_consumed
             && !overlay.consumed_pointer
             && !overlay.hovered_overlay
             && !dialogue_open
@@ -2828,6 +2864,143 @@ fn paint_camera_focus_icon(painter: &egui::Painter, rect: Rect, color: Color32) 
     painter.line_segment([Pos2::new(c.x + r, c.y), Pos2::new(c.x + outer, c.y)], st);
 }
 
+/// Resolves, paints the HUD Auto-Snap Pill & 3D target reticle, and executes drops for active
+/// Workbench drags or click-armed placement inside a 3D Viewport pane.
+fn handle_viewport_auto_snap(
+    state: &mut StudioState,
+    ui: &mut egui::Ui,
+    rect: Rect,
+    response: &egui::Response,
+    view_proj: Mat4,
+    raw_pointer_pos: Option<Pos2>,
+    shift_held: bool,
+) -> bool {
+    if ui.input(|i| i.key_pressed(Key::Escape)) {
+        state.auto_snap.cancel();
+        state.status_message = "Cancelled Auto-Snap placement".to_string();
+        return true;
+    }
+
+    let Some(pointer_pos) = raw_pointer_pos.filter(|p| rect.contains(*p)) else {
+        return false;
+    };
+    let Some(payload) = state.auto_snap.active_payload.clone() else {
+        return false;
+    };
+
+    let (ro, rd) = screen_to_world_ray(view_proj, rect, pointer_pos);
+    let voxel_hit = state.voxel.hovered.or(state.hovered_world_block);
+    let preview = resolve_auto_snap_target(state, &payload, ro, rd, voxel_hit);
+    state.auto_snap.preview = preview.clone();
+
+    if let Some(ref prev) = preview {
+        draw_auto_snap_hud_pill(ui.painter(), rect, view_proj, pointer_pos, prev);
+    }
+
+    let released = ui.input(|i| i.pointer.primary_released());
+    let should_drop = if state.auto_snap.click_armed {
+        response.clicked_by(PointerButton::Primary)
+    } else {
+        released
+    };
+
+    if should_drop {
+        if let Some(ref prev) = preview {
+            let applied = apply_auto_snap_drop(state, &payload, prev);
+            if !state.auto_snap.click_armed || (applied && !shift_held) {
+                state.auto_snap.cancel();
+            }
+        } else if !state.auto_snap.click_armed {
+            state.auto_snap.cancel();
+        }
+        return true;
+    }
+
+    ui.ctx().set_cursor_icon(if preview.as_ref().is_some_and(|p| p.is_valid) {
+        CursorIcon::Copy
+    } else {
+        CursorIcon::NotAllowed
+    });
+    true
+}
+
+/// Paints the projected 3D snap reticle and floating cursor HUD Auto-Snap Pill inside `rect`.
+fn draw_auto_snap_hud_pill(
+    painter: &egui::Painter,
+    rect: Rect,
+    view_proj: Mat4,
+    cursor_pos: Pos2,
+    preview: &AutoSnapPreview,
+) {
+    let accent = if preview.is_valid {
+        Color32::from_rgb(76, 224, 178)
+    } else {
+        Color32::from_rgb(245, 168, 64)
+    };
+
+    // Projected 3D target reticle at the exact snap world point
+    if let Some(sp) = project_world_to_screen(view_proj, rect, preview.world_pos) {
+        painter.circle_stroke(sp, 9.0, Stroke::new(1.8, accent));
+        painter.circle_filled(sp, 3.0, accent);
+    }
+
+    let text_galley = painter.layout_no_wrap(
+        preview.badge_text.clone(),
+        FontId::proportional(11.0),
+        Color32::WHITE,
+    );
+    let hint_galley = painter.layout_no_wrap(
+        "Esc to cancel".to_string(),
+        FontId::proportional(9.5),
+        theme::TEXT_MUTED,
+    );
+
+    let pad_x = 9.0f32;
+    let pad_y = 5.0f32;
+    let dot_space = 14.0f32;
+    let gap = 10.0f32;
+    let pill_w = (pad_x * 2.0 + dot_space + text_galley.size().x + gap + hint_galley.size().x)
+        .min((rect.width() - 16.0).max(120.0));
+    let pill_h = text_galley.size().y.max(hint_galley.size().y) + pad_y * 2.0;
+
+    let desired_x = cursor_pos.x + 16.0;
+    let desired_y = cursor_pos.y - pill_h - 10.0;
+    let clamped_x = desired_x.clamp(rect.left() + 8.0, (rect.right() - pill_w - 8.0).max(rect.left() + 8.0));
+    let clamped_y = desired_y.clamp(rect.top() + 8.0, (rect.bottom() - pill_h - 8.0).max(rect.top() + 8.0));
+    let pill_rect = Rect::from_min_size(Pos2::new(clamped_x, clamped_y), Vec2::new(pill_w, pill_h));
+
+    painter.rect(
+        pill_rect,
+        CornerRadius::same(theme::CORNER_RADIUS_U8),
+        Color32::from_rgba_unmultiplied(20, 24, 30, 236),
+        Stroke::new(1.2, accent),
+        StrokeKind::Inside,
+    );
+
+    // Hexagon-style snap indicator dot
+    let dot_center = Pos2::new(pill_rect.left() + pad_x + 4.0, pill_rect.center().y);
+    painter.circle_filled(dot_center, 4.0, accent);
+
+    let text_x = pill_rect.left() + pad_x + dot_space;
+    let hint_x = pill_rect.right() - pad_x - hint_galley.size().x;
+    let text_clip = Rect::from_min_max(
+        Pos2::new(text_x, pill_rect.top()),
+        Pos2::new((hint_x - 6.0).max(text_x + 24.0), pill_rect.bottom()),
+    );
+    painter.with_clip_rect(text_clip).galley(
+        Pos2::new(text_x, pill_rect.center().y - text_galley.size().y * 0.5),
+        text_galley,
+        Color32::WHITE,
+    );
+    if hint_x > text_x + 24.0 {
+        painter.galley(
+            Pos2::new(hint_x, pill_rect.center().y - hint_galley.size().y * 0.5),
+            hint_galley,
+            theme::TEXT_MUTED,
+        );
+    }
+}
+
 /// Resolves the world-space focus target for the current selection (if any).
 fn selected_focus_world_pos(state: &StudioState) -> Option<Vec3> {
     let t = state.sequence.current_time;
@@ -2839,7 +3012,12 @@ fn selected_focus_world_pos(state: &StudioState) -> Option<Vec3> {
             .actors
             .get(actor)
             .map(|a| a.root_position.sample(t, Vec3::ZERO) + Vec3::Y * 1.1),
-        Selection::CustomModel(idx) => state.custom_models.get(idx).map(|m| m.position),
+        Selection::CustomModel(idx) => state
+            .evaluate_custom_model_world_pose(idx, t as f32)
+            .map(|(p, _)| p),
+        Selection::ItemProp(idx) => state
+            .evaluate_item_prop_world_pose(idx, t as f32)
+            .map(|(p, _)| p),
         Selection::TriggerZone => Some(state.sequence.trigger.center),
         Selection::LiveEntity(id) => state
             .telemetry
@@ -2848,17 +3026,11 @@ fn selected_focus_world_pos(state: &StudioState) -> Option<Vec3> {
             .find(|e| e.id == id)
             .map(|e| e.pos + Vec3::Y * 1.0),
         Selection::SceneLight(idx) => state
-            .cinematics
-            .lighting
-            .lights
-            .get(idx)
-            .map(|l| l.position),
+            .evaluate_light_world_pose(idx, t as f32)
+            .map(|(p, _)| p),
         Selection::ParticleEmitter(idx) => state
-            .cinematics
-            .lighting
-            .emitters
-            .get(idx)
-            .map(|e| e.position),
+            .evaluate_particle_world_pose(idx, t as f32)
+            .map(|(p, _)| p),
         Selection::Interaction(idx) => state
             .npc_world
             .interactions
@@ -3482,9 +3654,20 @@ pub fn apply_box_select(
     }
 
     // 5. CustomModels
-    for (idx, model) in state.custom_models.iter().enumerate() {
-        if in_marquee(model.position) {
+    for idx in 0..state.custom_models.len() {
+        if let Some((pos, _)) = state.evaluate_custom_model_world_pose(idx, t as f32)
+            && in_marquee(pos)
+        {
             hits.push(Selection::CustomModel(idx));
+        }
+    }
+
+    // 5b. 3D Item Props
+    for idx in 0..state.item_props.len() {
+        if let Some((pos, _)) = state.evaluate_item_prop_world_pose(idx, t as f32)
+            && in_marquee(pos)
+        {
+            hits.push(Selection::ItemProp(idx));
         }
     }
 

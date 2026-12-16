@@ -11,7 +11,9 @@
 
 use super::theme::{self, ButtonRole, PillTone};
 use super::viewport_overlays::{block_display_name, deterministic_block_rgb, draw_block_icon};
-use super::{StudioCommand, StudioState};
+use super::{
+    StudioCommand, StudioState, schematic_preview_key, schematic_thumb_key,
+};
 use crate::voxel_edit::VoxelEditTool;
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout, Margin, Pos2,
@@ -22,11 +24,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use studio_world::{Schematic, SchematicScope};
 
-/// Maximum voxels painted per frame in the interactive 3D turntable preview so huge schematics
-/// stay silky-smooth at 120 FPS.
+/// Maximum voxels painted per frame in the software fallback turntable preview so huge schematics
+/// stay silky-smooth at 120 FPS when headless.
 const MAX_PREVIEW_VOXELS: usize = 1500;
-const DEFAULT_ORBIT_YAW: f32 = 0.65;
-const DEFAULT_ORBIT_PITCH: f32 = 0.48;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum SchematicFileFormat {
@@ -117,8 +117,6 @@ fn scope_badge_meta(scope: SchematicScope) -> (&'static str, Color32, Color32) {
 
 #[derive(Clone, Debug)]
 struct SchematicsPanelUiState {
-    orbit_yaw: f32,
-    orbit_pitch: f32,
     capture_name: String,
     io_path: String,
     io_format: SchematicFileFormat,
@@ -134,8 +132,6 @@ struct SchematicsPanelUiState {
 impl Default for SchematicsPanelUiState {
     fn default() -> Self {
         Self {
-            orbit_yaw: DEFAULT_ORBIT_YAW,
-            orbit_pitch: DEFAULT_ORBIT_PITCH,
             capture_name: String::new(),
             io_path: ".local/schematics/stone_archway.schem".to_string(),
             io_format: SchematicFileFormat::SpongeSchem,
@@ -661,45 +657,276 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
                 });
             });
 
-            // 1. Live 3D Isometric Turntable Preview (148px matte #1F1F1F canvas)
+            // 1. Real GPU MC 26.3 Structure Preview (~188px studio turntable stage with 360° orbit & zoom)
             let preview_w = ui.available_width().max(140.0);
+            let preview_h = 188.0f32;
             let (preview_rect, preview_resp) =
-                ui.allocate_exact_size(Vec2::new(preview_w, 148.0), Sense::click_and_drag());
+                ui.allocate_exact_size(Vec2::new(preview_w, preview_h), Sense::click_and_drag());
 
-            if preview_resp.dragged() {
+            // Top-right overlaid Reset orbit button rect inside the preview frame
+            let reset_btn_rect = Rect::from_min_size(
+                Pos2::new(preview_rect.right() - 48.0, preview_rect.top() + 6.0),
+                Vec2::new(42.0, 18.0),
+            );
+            let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
+            let over_reset = pointer_pos.is_some_and(|pt| reset_btn_rect.contains(pt));
+
+            if over_reset && preview_resp.clicked() {
+                state.schematic_preview.reset_camera();
+            } else if preview_resp.dragged() && !over_reset {
                 let delta = ui.input(|i| i.pointer.delta());
-                panel_ui.orbit_yaw += delta.x * 0.012;
-                panel_ui.orbit_pitch = (panel_ui.orbit_pitch + delta.y * 0.010).clamp(-0.85, 1.25);
+                if delta.length_sq() > 0.0 {
+                    state.schematic_preview.orbit_yaw =
+                        (state.schematic_preview.orbit_yaw + delta.x * 0.012)
+                            .rem_euclid(std::f32::consts::TAU);
+                    state.schematic_preview.orbit_pitch = (state.schematic_preview.orbit_pitch
+                        + delta.y * 0.010)
+                        .clamp(-0.95, 1.35);
+                    state.schematic_preview.needs_render = true;
+                }
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-            } else if preview_resp.hovered() {
+            } else if preview_resp.hovered() && !over_reset {
                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
             }
-            if preview_resp.double_clicked() {
-                panel_ui.orbit_yaw = DEFAULT_ORBIT_YAW;
-                panel_ui.orbit_pitch = DEFAULT_ORBIT_PITCH;
+
+            if preview_resp.hovered() {
+                let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+                if scroll_y.abs() > 0.01 {
+                    let factor = 1.0 + (scroll_y * 0.0025).clamp(-0.25, 0.25);
+                    state.schematic_preview.zoom =
+                        (state.schematic_preview.zoom * factor).clamp(0.45, 2.8);
+                    state.schematic_preview.needs_render = true;
+                }
+            }
+
+            if preview_resp.double_clicked() && !over_reset {
+                state.schematic_preview.reset_camera();
+            }
+
+            // Sync deterministic preview cache key so switching/rotating/flipping triggers instant GPU re-render
+            let rot_steps = state.voxel.schematic_rotation % 4;
+            let flip_x = state.voxel.schematic_flip_x;
+            let flip_z = state.voxel.schematic_flip_z;
+            if let Some(selected_schem) = state.schematics.selected_schematic() {
+                let key = schematic_preview_key(selected_schem, rot_steps, flip_x, flip_z);
+                state.schematic_preview.sync_active_key(key);
+            } else if state.schematic_preview.active_key.is_some() {
+                state.schematic_preview.active_key = None;
             }
 
             if ui.is_rect_visible(preview_rect) {
+                let stage_bg = Color32::from_rgb(29, 31, 36);
+                let border_col = if preview_resp.dragged() && !over_reset {
+                    theme::ACCENT_BLUE
+                } else if preview_resp.hovered() {
+                    theme::BORDER_STRONG
+                } else {
+                    theme::BORDER_SUBTLE
+                };
+
                 if let Some(selected_schem) = state.schematics.selected_schematic() {
-                    let preview_schem = selected_schem.transformed(
-                        state.voxel.schematic_rotation,
-                        state.voxel.schematic_flip_x,
-                        state.voxel.schematic_flip_z,
+                    let [sx_u, sy_u, sz_u] = selected_schem.size;
+                    let block_count = selected_schem.block_count();
+                    let p = ui.painter();
+
+                    if let Some(tex_id) = state.schematic_preview.primary_texture_id {
+                        p.rect_filled(
+                            preview_rect,
+                            CornerRadius::same(theme::CORNER_RADIUS_U8),
+                            stage_bg,
+                        );
+                        let inner = preview_rect.shrink(1.0);
+                        // Preserve crisp 4:3 aspect of SchematicPreviewPass (320×240) cleanly inside frame
+                        let target_aspect = 4.0 / 3.0;
+                        let avail_aspect = (inner.width() / inner.height().max(1.0)).max(0.1);
+                        let img_size = if avail_aspect > target_aspect {
+                            Vec2::new(inner.height() * target_aspect, inner.height())
+                        } else {
+                            Vec2::new(inner.width(), inner.width() / target_aspect)
+                        };
+                        let img_rect = Rect::from_center_size(inner.center(), img_size);
+                        p.image(
+                            tex_id,
+                            img_rect,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        p.rect_stroke(
+                            preview_rect,
+                            CornerRadius::same(theme::CORNER_RADIUS_U8),
+                            Stroke::new(1.0, border_col),
+                            StrokeKind::Inside,
+                        );
+                    } else {
+                        // Graceful software painter fallback ONLY when GPU texture is None (headless tests)
+                        let preview_schem = selected_schem.transformed(rot_steps, flip_x, flip_z);
+                        paint_schematic_turntable(
+                            p,
+                            preview_rect,
+                            &preview_schem,
+                            state.schematic_preview.orbit_yaw,
+                            state.schematic_preview.orbit_pitch,
+                            preview_resp.hovered() || preview_resp.dragged(),
+                        );
+                    }
+
+                    // Top-left emerald/cyan badge: MC 26.3 Real Blocks
+                    let badge_label = if state.schematic_preview.primary_texture_id.is_some() {
+                        "MC 26.3 Real Blocks"
+                    } else {
+                        "MC 26.3 Structure"
+                    };
+                    let badge_col = if state.schematic_preview.primary_texture_id.is_some() {
+                        theme::ACCENT_GREEN_BRIGHT
+                    } else {
+                        theme::CYAN
+                    };
+                    let tag_galley = p.layout_no_wrap(
+                        badge_label.to_string(),
+                        FontId::proportional(9.5),
+                        badge_col,
                     );
-                    paint_schematic_turntable(
-                        ui.painter(),
-                        preview_rect,
-                        &preview_schem,
-                        panel_ui.orbit_yaw,
-                        panel_ui.orbit_pitch,
-                        preview_resp.hovered() || preview_resp.dragged(),
+                    let tag_size = tag_galley.size() + Vec2::new(10.0, 5.0);
+                    let tag_rect = Rect::from_min_size(
+                        Pos2::new(preview_rect.left() + 6.0, preview_rect.top() + 6.0),
+                        tag_size,
                     );
+                    if tag_rect.right() < reset_btn_rect.left() - 4.0 {
+                        p.rect(
+                            tag_rect,
+                            CornerRadius::same(theme::CHIP_RADIUS_U8),
+                            Color32::from_rgba_unmultiplied(20, 24, 28, 218),
+                            Stroke::new(1.0, badge_col.gamma_multiply(0.45)),
+                            StrokeKind::Inside,
+                        );
+                        p.galley(tag_rect.min + Vec2::new(5.0, 2.5), tag_galley, badge_col);
+                    }
+
+                    // Top-right overlaid Reset orbit button
+                    p.rect(
+                        reset_btn_rect,
+                        CornerRadius::same(theme::CHIP_RADIUS_U8),
+                        if over_reset {
+                            theme::BG_HOVER
+                        } else {
+                            Color32::from_rgba_unmultiplied(32, 34, 40, 218)
+                        },
+                        Stroke::new(
+                            1.0,
+                            if over_reset {
+                                theme::ACCENT_BLUE
+                            } else {
+                                theme::BORDER_SUBTLE
+                            },
+                        ),
+                        StrokeKind::Inside,
+                    );
+                    p.text(
+                        reset_btn_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "Reset",
+                        FontId::proportional(9.5),
+                        if over_reset {
+                            Color32::WHITE
+                        } else {
+                            theme::TEXT_SECONDARY
+                        },
+                    );
+
+                    // Bottom-left metadata overlay (`7×6×3 · 42 blk` + active transform badge)
+                    let mut xform_parts: Vec<String> = Vec::new();
+                    if rot_steps != 0 {
+                        xform_parts.push(format!("Rot {}°", u32::from(rot_steps) * 90));
+                    }
+                    if flip_x {
+                        xform_parts.push("Flip X".to_string());
+                    }
+                    if flip_z {
+                        xform_parts.push("Flip Z".to_string());
+                    }
+                    let meta_text = format!("{sx_u}×{sy_u}×{sz_u} · {block_count} blk");
+                    let meta_galley = p.layout_no_wrap(
+                        meta_text,
+                        FontId::monospace(9.5),
+                        theme::TEXT_PRIMARY,
+                    );
+                    let meta_size = meta_galley.size() + Vec2::new(10.0, 5.0);
+                    let meta_rect = Rect::from_min_size(
+                        Pos2::new(
+                            preview_rect.left() + 6.0,
+                            preview_rect.bottom() - meta_size.y - 6.0,
+                        ),
+                        meta_size,
+                    );
+                    p.rect(
+                        meta_rect,
+                        CornerRadius::same(theme::CHIP_RADIUS_U8),
+                        Color32::from_rgba_unmultiplied(20, 22, 26, 220),
+                        Stroke::new(1.0, theme::BORDER_SUBTLE),
+                        StrokeKind::Inside,
+                    );
+                    p.galley(
+                        meta_rect.min + Vec2::new(5.0, 2.5),
+                        meta_galley,
+                        theme::TEXT_PRIMARY,
+                    );
+
+                    if !xform_parts.is_empty() {
+                        let xf_text = xform_parts.join(" · ");
+                        let xf_galley = p.layout_no_wrap(
+                            xf_text,
+                            FontId::proportional(9.2),
+                            Color32::from_rgb(166, 206, 255),
+                        );
+                        let xf_size = xf_galley.size() + Vec2::new(8.0, 5.0);
+                        let xf_rect = Rect::from_min_size(
+                            Pos2::new(meta_rect.right() + 4.0, meta_rect.top()),
+                            xf_size,
+                        );
+                        if xf_rect.right() < preview_rect.right() - 6.0 {
+                            p.rect(
+                                xf_rect,
+                                CornerRadius::same(theme::CHIP_RADIUS_U8),
+                                Color32::from_rgba_unmultiplied(36, 56, 86, 224),
+                                Stroke::new(1.0, theme::ACCENT_BLUE),
+                                StrokeKind::Inside,
+                            );
+                            p.galley(
+                                xf_rect.min + Vec2::new(4.0, 2.5),
+                                xf_galley,
+                                Color32::from_rgb(166, 206, 255),
+                            );
+                        }
+                    }
+
+                    // Bottom-right hint: Drag 360° · Scroll Zoom
+                    let show_hint = preview_rect.width() >= 250.0;
+                    if show_hint {
+                        let hint = if preview_resp.dragged() && !over_reset {
+                            let deg = state.schematic_preview.orbit_yaw.to_degrees().rem_euclid(360.0);
+                            format!("{deg:.0}° · {:.0}%", state.schematic_preview.zoom * 100.0)
+                        } else {
+                            "Drag 360° · Scroll Zoom".to_string()
+                        };
+                        let hint_galley = p.layout_no_wrap(
+                            hint,
+                            FontId::proportional(9.0),
+                            theme::TEXT_MUTED,
+                        );
+                        let hint_pos = Pos2::new(
+                            preview_rect.right() - hint_galley.size().x - 7.0,
+                            preview_rect.bottom() - hint_galley.size().y - 7.5,
+                        );
+                        if hint_pos.x > meta_rect.right() + 6.0 {
+                            p.galley(hint_pos, hint_galley, theme::TEXT_MUTED);
+                        }
+                    }
                 } else {
                     let p = ui.painter();
                     p.rect(
                         preview_rect,
                         CornerRadius::same(theme::CORNER_RADIUS_U8),
-                        Color32::from_rgb(31, 31, 31),
+                        stage_bg,
                         Stroke::new(1.0, theme::BORDER_SUBTLE),
                         StrokeKind::Inside,
                     );
@@ -712,8 +939,9 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
                     );
                 }
             }
-            let _ = preview_resp
-                .on_hover_text("Drag to orbit 360° · Double-click to reset turntable angle");
+            let _ = preview_resp.on_hover_text(
+                "Drag 360° to orbit · Scroll wheel to zoom · Double-click or Reset to re-center",
+            );
 
             // 2. Paste Controls (1-Click Stamp into World 3D)
             let paste_active =
@@ -769,9 +997,14 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
                     .clicked()
                 {
                     state.voxel.schematic_rotation = (state.voxel.schematic_rotation + 1) % 4;
+                    state.schematic_preview.needs_render = true;
                 }
-                ui.checkbox(&mut state.voxel.schematic_flip_x, "Flip X");
-                ui.checkbox(&mut state.voxel.schematic_flip_z, "Flip Z");
+                if ui.checkbox(&mut state.voxel.schematic_flip_x, "Flip X").changed() {
+                    state.schematic_preview.needs_render = true;
+                }
+                if ui.checkbox(&mut state.voxel.schematic_flip_z, "Flip Z").changed() {
+                    state.schematic_preview.needs_render = true;
+                }
                 ui.checkbox(&mut state.voxel.schematic_skip_air, "Skip Air")
                     .on_hover_text("Keep existing world blocks where the schematic has air");
             });
@@ -1227,10 +1460,10 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
 
                     ScrollArea::vertical()
                         .id_salt("schematics_library_list")
-                        .max_height(172.0)
+                        .max_height(220.0)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.spacing_mut().item_spacing.y = 4.0;
                             let row_w = ui.available_width().max(130.0);
 
                             for idx in filtered_indices {
@@ -1240,9 +1473,15 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
                                 let is_selected = state.schematics.selected == Some(idx);
                                 let [sx, sy, sz] = schem.size;
                                 let meta = format!("{}×{}×{} · {} blk", sx, sy, sz, schem.block_count());
+                                let thumb_key = schematic_thumb_key(schem);
+                                let thumb_tex = state
+                                    .schematic_preview
+                                    .thumbnails
+                                    .get(&thumb_key)
+                                    .copied();
 
                                 let (row_rect, row_resp) = ui.allocate_exact_size(
-                                    Vec2::new(row_w, 28.0),
+                                    Vec2::new(row_w, 48.0),
                                     Sense::click(),
                                 );
 
@@ -1257,6 +1496,10 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
                                 );
 
                                 if ui.is_rect_visible(row_rect) {
+                                    if thumb_tex.is_none() {
+                                        state.schematic_preview.request_thumbnail(thumb_key);
+                                    }
+
                                     let hovered = row_resp.hovered() && !del_resp.hovered();
                                     let (fill, stroke) = if is_selected {
                                         (
@@ -1276,6 +1519,37 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
                                         stroke,
                                         StrokeKind::Inside,
                                     );
+
+                                    // Left 40×40 real GPU 3D thumbnail frame (falls back to schematic glyph until GPU renders)
+                                    let thumb_rect = Rect::from_min_size(
+                                        Pos2::new(row_rect.left() + 4.0, row_rect.top() + 4.0),
+                                        Vec2::splat(40.0),
+                                    );
+                                    p.rect(
+                                        thumb_rect,
+                                        CornerRadius::same(theme::CHIP_RADIUS_U8),
+                                        Color32::from_rgb(26, 28, 34),
+                                        Stroke::new(1.0, theme::BORDER_SUBTLE),
+                                        StrokeKind::Inside,
+                                    );
+                                    if let Some(tex_id) = thumb_tex {
+                                        p.image(
+                                            tex_id,
+                                            thumb_rect.shrink(1.0),
+                                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                            Color32::WHITE,
+                                        );
+                                    } else {
+                                        theme::paint_schematic(
+                                            p,
+                                            thumb_rect.shrink(9.0),
+                                            if is_selected {
+                                                Color32::WHITE
+                                            } else {
+                                                theme::ACCENT_BLUE
+                                            },
+                                        );
+                                    }
 
                                     // Compact scope badge immediately left of the delete X
                                     let badge_w = 46.0f32;
@@ -1298,13 +1572,14 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
                                         badge_fg,
                                     );
 
-                                    let text_right = (badge_rect.left() - 6.0).max(row_rect.left() + 40.0);
+                                    let text_left = thumb_rect.right() + 7.0;
+                                    let text_right = (badge_rect.left() - 6.0).max(text_left + 32.0);
                                     let text_clip = Rect::from_min_max(
-                                        Pos2::new(row_rect.left() + 7.0, row_rect.top()),
-                                        Pos2::new(text_right, row_rect.bottom()),
+                                        Pos2::new(text_left, row_rect.top() + 3.0),
+                                        Pos2::new(text_right, row_rect.bottom() - 3.0),
                                     );
                                     p.with_clip_rect(text_clip).text(
-                                        Pos2::new(row_rect.left() + 7.0, row_rect.top() + 8.5),
+                                        Pos2::new(text_left, row_rect.top() + 16.0),
                                         Align2::LEFT_CENTER,
                                         &schem.name,
                                         FontId::proportional(11.5),
@@ -1315,7 +1590,7 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
                                         },
                                     );
                                     p.with_clip_rect(text_clip).text(
-                                        Pos2::new(row_rect.left() + 7.0, row_rect.bottom() - 7.5),
+                                        Pos2::new(text_left, row_rect.bottom() - 14.0),
                                         Align2::LEFT_CENTER,
                                         meta,
                                         FontId::monospace(9.5),
@@ -1343,6 +1618,7 @@ pub fn draw_schematics_panel(state: &mut StudioState, ui: &mut egui::Ui) {
                                     next_selected = Some(idx);
                                     panel_ui.io_path_custom = false;
                                     panel_ui.renaming = false;
+                                    state.schematic_preview.needs_render = true;
                                 }
                             }
                         });

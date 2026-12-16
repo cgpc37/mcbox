@@ -835,7 +835,11 @@ fn draw_scene_handles(
 
     // 2. Dynamic Lights (diamond bulb + spotlight direction beam)
     for (idx, light) in state.cinematics.lighting.lights.iter().enumerate() {
-        let Some(sp) = project_world_to_screen(view_proj, rect, light.position) else {
+        let light_pos = state
+            .evaluate_light_world_pose(idx, t as f32)
+            .map(|(p, _)| p)
+            .unwrap_or(light.position);
+        let Some(sp) = project_world_to_screen(view_proj, rect, light_pos) else {
             continue;
         };
         let is_sel = state.selection == Selection::SceneLight(idx);
@@ -858,7 +862,7 @@ fn draw_scene_handles(
         draw_diamond(painter, sp, rad, fill, stroke);
 
         if let Some(dir) = light.kind.normalized_direction() {
-            let tip = light.position + dir * 2.2;
+            let tip = light_pos + dir * 2.2;
             if let Some(tip_sp) = project_world_to_screen(view_proj, rect, tip) {
                 let beam_col = if is_sel {
                     Color32::from_rgba_unmultiplied(255, 235, 90, 220)
@@ -882,7 +886,11 @@ fn draw_scene_handles(
 
     // 3. Particle Emitters (4-point spark / circle marker)
     for (idx, emitter) in state.cinematics.lighting.emitters.iter().enumerate() {
-        let Some(sp) = project_world_to_screen(view_proj, rect, emitter.position) else {
+        let emitter_pos = state
+            .evaluate_particle_world_pose(idx, t as f32)
+            .map(|(p, _)| p)
+            .unwrap_or(emitter.position);
+        let Some(sp) = project_world_to_screen(view_proj, rect, emitter_pos) else {
             continue;
         };
         let is_sel = state.selection == Selection::ParticleEmitter(idx);
@@ -917,6 +925,39 @@ fn draw_scene_handles(
                 format!("[FX] {}", emitter.name),
                 egui::FontId::monospace(10.5),
                 Color32::from_rgb(255, 220, 145),
+            );
+        }
+    }
+
+    // 3b. 3D Minecraft Item Props (cyan-emerald square/diamond handle + active label)
+    for (idx, prop) in state.item_props.iter().enumerate() {
+        let prop_pos = state
+            .evaluate_item_prop_world_pose(idx, t as f32)
+            .map(|(p, _)| p)
+            .unwrap_or(prop.position);
+        let Some(sp) = project_world_to_screen(view_proj, rect, prop_pos) else {
+            continue;
+        };
+        let is_sel = state.selection == Selection::ItemProp(idx);
+        let attached = prop.parent_track.is_attached_at(t as f32);
+        let fill = if attached {
+            Color32::from_rgb(76, 224, 198)
+        } else {
+            Color32::from_rgb(92, 188, 248)
+        };
+        let stroke = if is_sel {
+            Stroke::new(2.0, Color32::from_rgb(255, 235, 90))
+        } else {
+            Stroke::new(1.3, Color32::from_rgb(22, 24, 30))
+        };
+        draw_diamond(painter, sp, if is_sel { 7.5 } else { 5.0 }, fill, stroke);
+        if is_sel {
+            painter.text(
+                sp + Vec2::new(10.0, -8.0),
+                egui::Align2::LEFT_CENTER,
+                format!("[ITEM] {}", prop.name),
+                egui::FontId::monospace(10.5),
+                Color32::from_rgb(176, 236, 255),
             );
         }
     }
@@ -1035,6 +1076,7 @@ fn selection_half_height(selection: Selection) -> f32 {
     match selection {
         Selection::SceneLight(_) => 0.5,
         Selection::ParticleEmitter(_) => 0.35,
+        Selection::ItemProp(_) => 0.25,
         _ => 0.0,
     }
 }
@@ -1042,16 +1084,12 @@ fn selection_half_height(selection: Selection) -> f32 {
 fn selection_local_rotation(state: &StudioState, t: f64) -> Quat {
     match state.selection {
         Selection::CustomModel(idx) => state
-            .custom_models
-            .get(idx)
-            .map(|m| {
-                Quat::from_euler(
-                    glam::EulerRot::ZYX,
-                    m.rotation_deg.z.to_radians(),
-                    m.rotation_deg.y.to_radians(),
-                    m.rotation_deg.x.to_radians(),
-                )
-            })
+            .evaluate_custom_model_world_pose(idx, t as f32)
+            .map(|(_, rot)| studio_timeline::euler_deg_to_quat(rot))
+            .unwrap_or(Quat::IDENTITY),
+        Selection::ItemProp(idx) => state
+            .evaluate_item_prop_world_pose(idx, t as f32)
+            .map(|(_, rot)| studio_timeline::euler_deg_to_quat(rot))
             .unwrap_or(Quat::IDENTITY),
         Selection::ActorBone { actor, bone } => state
             .sequence
@@ -1149,6 +1187,11 @@ fn gizmo_drag_label(state: &StudioState, mode: GizmoMode) -> String {
             .map(|c| format!("Audio {}", c.name))
             .unwrap_or_else(|| format!("Audio #{id}")),
         Selection::AudioTrack(id) => format!("Audio Track #{id}"),
+        Selection::ItemProp(idx) => state
+            .item_props
+            .get(idx)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| format!("Item Prop #{idx}")),
     };
     format!("{verb} {target}")
 }
@@ -1334,7 +1377,11 @@ pub fn pick_in_viewport(
     let mut best_hit: Option<(f32, Selection, String)> = None;
 
     for (idx, light) in state.cinematics.lighting.lights.iter().enumerate() {
-        let mat = Mat4::from_translation(light.position);
+        let light_pos = state
+            .evaluate_light_world_pose(idx, t as f32)
+            .map(|(p, _)| p)
+            .unwrap_or(light.position);
+        let mat = Mat4::from_translation(light_pos);
         if let Some(dist) = intersect_ray_obb(ro, rd, mat, Vec3::splat(0.85))
             && best_hit.as_ref().is_none_or(|(d, _, _)| dist < *d)
         {
@@ -1347,7 +1394,11 @@ pub fn pick_in_viewport(
     }
 
     for (idx, emitter) in state.cinematics.lighting.emitters.iter().enumerate() {
-        let mat = Mat4::from_translation(emitter.position);
+        let emitter_pos = state
+            .evaluate_particle_world_pose(idx, t as f32)
+            .map(|(p, _)| p)
+            .unwrap_or(emitter.position);
+        let mat = Mat4::from_translation(emitter_pos);
         if let Some(dist) = intersect_ray_obb(ro, rd, mat, Vec3::splat(0.8))
             && best_hit.as_ref().is_none_or(|(d, _, _)| dist < *d)
         {
@@ -1355,6 +1406,22 @@ pub fn pick_in_viewport(
                 dist,
                 Selection::ParticleEmitter(idx),
                 format!("Emitter :: {}", emitter.name),
+            ));
+        }
+    }
+
+    for (idx, prop) in state.item_props.iter().enumerate() {
+        let (prop_pos, _) = state
+            .evaluate_item_prop_world_pose(idx, t as f32)
+            .unwrap_or((prop.position, prop.rotation_deg));
+        let ext = Vec3::splat((0.65 * prop.scale).clamp(0.45, 2.5));
+        if let Some(dist) = intersect_ray_obb(ro, rd, Mat4::from_translation(prop_pos), ext)
+            && best_hit.as_ref().is_none_or(|(d, _, _)| dist < *d)
+        {
+            best_hit = Some((
+                dist,
+                Selection::ItemProp(idx),
+                format!("Item Prop :: {}", prop.name),
             ));
         }
     }
@@ -1418,10 +1485,10 @@ pub fn pick_in_viewport(
 
     let no_ov = BTreeMap::new();
     for (idx, placed) in state.custom_models.iter().enumerate() {
-        for cube in placed
-            .model
-            .evaluate(placed.position, placed.rotation_deg, &no_ov)
-        {
+        let (model_pos, model_rot) = state
+            .evaluate_custom_model_world_pose(idx, t as f32)
+            .unwrap_or((placed.position, placed.rotation_deg));
+        for cube in placed.model.evaluate(model_pos, model_rot, &no_ov) {
             if let Some(dist) = intersect_ray_obb(ro, rd, cube.world_matrix, cube.size * 1.08)
                 && best_hit.as_ref().is_none_or(|(d, _, _)| dist < *d)
             {
@@ -1569,6 +1636,7 @@ pub fn allowed_modes_for_selection(state: &StudioState) -> (bool, bool, bool) {
             rotate: false,
             scale: false,
         },
+        Selection::ItemProp(_) => AllowedModes::ALL,
     };
     (modes.translate, modes.rotate, modes.scale)
 }
@@ -1655,22 +1723,30 @@ fn active_gizmo_target(
         }
         Selection::SceneLight(idx) => {
             let light = state.cinematics.lighting.lights.get(idx)?;
+            let pos = state
+                .evaluate_light_world_pose(idx, t as f32)
+                .map(|(p, _)| p)
+                .unwrap_or(light.position);
             let dir = light.kind.normalized_direction().unwrap_or(-Vec3::Y);
             let val = match state.gizmo_mode {
                 GizmoMode::Rotate => dir,
                 GizmoMode::Scale => Vec3::splat(light.range),
-                GizmoMode::Translate => light.position,
+                GizmoMode::Translate => pos,
             };
-            Some((light.position, AllowedModes::ALL, val))
+            Some((pos, AllowedModes::ALL, val))
         }
         Selection::ParticleEmitter(idx) => {
             let emitter = state.cinematics.lighting.emitters.get(idx)?;
+            let pos = state
+                .evaluate_particle_world_pose(idx, t as f32)
+                .map(|(p, _)| p)
+                .unwrap_or(emitter.position);
             let val = if state.gizmo_mode == GizmoMode::Scale {
                 Vec3::splat(emitter.spread)
             } else {
-                emitter.position
+                pos
             };
-            Some((emitter.position, AllowedModes::TRANSLATE_SCALE, val))
+            Some((pos, AllowedModes::TRANSLATE_SCALE, val))
         }
         Selection::Interaction(idx) => {
             let inter = state.npc_world.interactions.get(idx)?;
@@ -1683,12 +1759,27 @@ fn active_gizmo_target(
         }
         Selection::CustomModel(idx) => {
             let m = state.custom_models.get(idx)?;
+            let (pos, rot) = state
+                .evaluate_custom_model_world_pose(idx, t as f32)
+                .unwrap_or((m.position, m.rotation_deg));
             let val = match state.gizmo_mode {
-                GizmoMode::Rotate => m.rotation_deg,
+                GizmoMode::Rotate => rot,
                 GizmoMode::Scale => custom_model_extents(&m.model),
-                GizmoMode::Translate => m.position,
+                GizmoMode::Translate => pos,
             };
-            Some((m.position, AllowedModes::ALL, val))
+            Some((pos, AllowedModes::ALL, val))
+        }
+        Selection::ItemProp(idx) => {
+            let p = state.item_props.get(idx)?;
+            let (pos, rot) = state
+                .evaluate_item_prop_world_pose(idx, t as f32)
+                .unwrap_or((p.position, p.rotation_deg));
+            let val = match state.gizmo_mode {
+                GizmoMode::Rotate => rot,
+                GizmoMode::Scale => Vec3::splat(p.scale),
+                GizmoMode::Translate => pos,
+            };
+            Some((pos, AllowedModes::ALL, val))
         }
         Selection::LiveEntity(entity_id) => {
             let ent = state
@@ -1978,6 +2069,28 @@ pub fn apply_gizmo_value(state: &mut StudioState, t: f64, mode: GizmoMode, value
                 && let Some(clip) = state.sequence.audio_clip_by_id_mut(id)
             {
                 clip.spatial_pos = Some(value.to_array());
+            }
+        }
+        Selection::ItemProp(idx) => {
+            if let Some(prop) = state.item_props.get_mut(idx) {
+                match mode {
+                    GizmoMode::Translate => {
+                        prop.position = value;
+                        if !prop.transform_track.is_empty() && !prop.parent_track.is_attached_at(t as f32) {
+                            prop.transform_track.insert_key(t as f32, value, prop.rotation_deg, interp);
+                        }
+                    }
+                    GizmoMode::Rotate => {
+                        prop.rotation_deg = value;
+                        if !prop.transform_track.is_empty() && !prop.parent_track.is_attached_at(t as f32) {
+                            prop.transform_track.insert_key(t as f32, prop.position, value, interp);
+                        }
+                    }
+                    GizmoMode::Scale => {
+                        prop.scale = extract_scalar_target(value, prop.scale).clamp(0.15, 6.0);
+                    }
+                }
+                state.sync_extensions_to_sequence();
             }
         }
         Selection::AudioTrack(_) | Selection::WorldStage => {}

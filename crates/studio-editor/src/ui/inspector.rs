@@ -5,8 +5,11 @@
 //! selection types.
 
 use super::theme;
+use super::workbench::WorkbenchCategory;
 use super::workspace::Workspace;
-use super::{PlacedModel, Selection, StudioCommand, StudioState, StudioTab};
+use super::{
+    PlacedModel, Selection, StudioCommand, StudioState, StudioTab, pretty_item_display_name,
+};
 use crate::edit_history::{EditBoundary, edit_boundary};
 use crate::gizmo::GizmoMode;
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2};
@@ -19,7 +22,7 @@ use studio_cinematics::{
 use studio_gameplay::{InteractionKind, TriggerAction};
 use studio_logic::{NodeKind, Value, node_inspector};
 use studio_rigging::CustomModel;
-use studio_timeline::{BoneId, CameraPose, Interpolation};
+use studio_timeline::{ActorEquipmentSlot, AttachmentTarget, BoneId, CameraPose, Interpolation};
 
 const POS_DRAG_SPEED: f64 = 0.05;
 const SIZE_DRAG_SPEED: f64 = 0.05;
@@ -439,6 +442,9 @@ pub fn draw_inspector_v2(state: &mut StudioState, ui: &mut egui::Ui) -> Inspecto
             }
             Selection::AudioTrack(track_id) => {
                 draw_audio_track_inspector(state, ui, track_id, &mut outcome);
+            }
+            Selection::ItemProp(idx) => {
+                draw_item_prop_inspector(state, ui, idx, &mut outcome);
             }
         });
 
@@ -1649,6 +1655,8 @@ fn draw_world_stage_inspector(
                             position: state.active_camera().target,
                             rotation_deg: Vec3::ZERO,
                             texture_slot: None,
+                            parent_track: studio_timeline::ParentConstraintTrack::default(),
+                            transform_track: studio_timeline::ObjectTransformTrack::default(),
                         });
                         if has_tex {
                             state
@@ -2006,6 +2014,11 @@ fn draw_actor_bone_inspector(
 
     ui.add_space(4.0);
 
+    // 2b. Equipment & Armor Card (all 6 slots: Head, Chest, Legs, Feet, Main Hand, Off Hand)
+    draw_actor_equipment_card(state, ui, actor, outcome);
+
+    ui.add_space(4.0);
+
     // 3. Advanced: Custom Skin, Scale & Curve (Collapsed by default)
     theme::collapsible_section(
         ui,
@@ -2140,6 +2153,9 @@ fn draw_ik_target_inspector(
     }
 
     ui.add_space(4.0);
+    draw_actor_equipment_card(state, ui, actor, outcome);
+
+    ui.add_space(4.0);
     theme::collapsible_section(ui, "insp_ik_curve", "Keyframe Curve", None, false, |ui| {
         draw_interpolation_row(ui, &mut state.active_interpolation);
     });
@@ -2241,6 +2257,705 @@ fn draw_custom_model_inspector(
             .color(theme::TEXT_SECONDARY),
         );
     });
+
+    ui.add_space(4.0);
+    draw_parenting_attachment_card(state, ui, Selection::CustomModel(idx), outcome);
+}
+
+/// Renders the `Equipment & Armor` card for a rigged timeline actor (all 6 slots + Clear + Workbench shortcut).
+fn draw_actor_equipment_card(
+    state: &mut StudioState,
+    ui: &mut egui::Ui,
+    actor: usize,
+    outcome: &mut InspectorOutcome,
+) {
+    let equipped_count = state
+        .sequence
+        .actors
+        .get(actor)
+        .map(|r| r.equipment.count())
+        .unwrap_or(0);
+    let badge = format!("{equipped_count}/6");
+    let tone = if equipped_count > 0 {
+        theme::PillTone::Success
+    } else {
+        theme::PillTone::Neutral
+    };
+
+    let mut clear_slot: Option<ActorEquipmentSlot> = None;
+    let mut open_workbench_equipment = false;
+
+    theme::collapsible_section(
+        ui,
+        ("insp_actor_equipment", actor),
+        "Equipment & Armor",
+        Some((&badge, tone)),
+        true,
+        |ui| {
+            let Some(rig) = state.sequence.actors.get(actor) else {
+                return;
+            };
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for slot in ActorEquipmentSlot::ALL {
+                let item_opt = rig.equipment.get(slot).map(ToString::to_string);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(72.0, 20.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.label(
+                                RichText::new(slot.label())
+                                    .size(10.5)
+                                    .color(theme::TEXT_SECONDARY),
+                            );
+                        },
+                    );
+                    let display = item_opt
+                        .as_deref()
+                        .map(pretty_item_display_name)
+                        .unwrap_or_else(|| "Empty".to_string());
+                    let text_col = if item_opt.is_some() {
+                        theme::TEXT_PRIMARY
+                    } else {
+                        theme::TEXT_MUTED
+                    };
+                    let clear_reserve = if item_opt.is_some() { 44.0 } else { 4.0 };
+                    let name_w = (ui.available_width() - clear_reserve).max(48.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(name_w, 20.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_max_width(name_w);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&display).size(10.5).color(text_col),
+                                )
+                                .truncate(),
+                            );
+                        },
+                    );
+                    if item_opt.is_some() {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .small_button("Clear")
+                                .on_hover_text(format!("Unequip {}", slot.label()))
+                                .clicked()
+                            {
+                                clear_slot = Some(slot);
+                            }
+                        });
+                    }
+                });
+            }
+
+            ui.add_space(4.0);
+            if theme::styled_button(
+                ui,
+                "+ Equip from Workbench",
+                theme::ButtonRole::Secondary,
+            )
+            .on_hover_text("Open Creation Workbench -> Equipment & Armor to drag or 1-click equip")
+            .clicked()
+            {
+                open_workbench_equipment = true;
+            }
+        },
+    );
+
+    if let Some(slot) = clear_slot
+        && let Some(rig) = state.sequence.actors.get_mut(actor)
+    {
+        let actor_name = rig.name.clone();
+        rig.equipment.set(slot, None);
+        state.sync_extensions_to_sequence();
+        state.status_message = format!("Cleared {} on '{actor_name}'", slot.label());
+        outcome.record_instant("Clear Actor Equipment");
+    }
+    if open_workbench_equipment {
+        let anchor = state.default_insert_anchor();
+        state.open_workbench(Some(WorkbenchCategory::Equipment), Some(anchor));
+    }
+}
+
+/// Renders the Inspector for a standalone 3D Minecraft [`super::SceneItemProp`].
+fn draw_item_prop_inspector(
+    state: &mut StudioState,
+    ui: &mut egui::Ui,
+    idx: usize,
+    outcome: &mut InspectorOutcome,
+) {
+    if idx >= state.item_props.len() {
+        theme::empty_state_card(
+            ui,
+            "Item Prop Removed",
+            "The selected 3D item prop no longer exists in the scene.",
+            None,
+        );
+        return;
+    }
+
+    let mut changed = false;
+    let mut delete_requested = false;
+    {
+        let prop = &mut state.item_props[idx];
+        let title = prop.name.clone();
+        if draw_object_header(
+            ui,
+            "ITEM",
+            theme::PillTone::Info,
+            &title,
+            Some("Reset rotation to (0, 0, 0) and scale to 1.0x"),
+        ) {
+            prop.rotation_deg = Vec3::ZERO;
+            prop.scale = 1.0;
+            changed = true;
+            outcome.record_instant("Reset Item Prop Transform");
+        }
+
+        theme::collapsible_section(
+            ui,
+            ("insp_item_prop_transform", idx),
+            "Transform & Appearance",
+            None,
+            true,
+            |ui| {
+                changed |= property_text_row(
+                    ui,
+                    "Name",
+                    &mut prop.name,
+                    "Item prop name...",
+                    outcome,
+                    "Rename Item Prop",
+                );
+                changed |= property_text_row(
+                    ui,
+                    "Item ID",
+                    &mut prop.item_id,
+                    "minecraft:diamond_sword",
+                    outcome,
+                    "Edit Item ID",
+                );
+                changed |= property_vec3(
+                    ui,
+                    "Position",
+                    &mut prop.position,
+                    ["X:", "Y:", "Z:"],
+                    POS_DRAG_SPEED,
+                    None,
+                    outcome,
+                    "Move Item Prop",
+                );
+                changed |= track_edit(
+                    &theme::property_slider(
+                        ui,
+                        "Pitch (X)",
+                        &mut prop.rotation_deg.x,
+                        -180.0..=180.0,
+                        " deg",
+                        None,
+                    ),
+                    outcome,
+                    "Rotate Item Prop",
+                );
+                changed |= track_edit(
+                    &theme::property_slider(
+                        ui,
+                        "Yaw (Y)",
+                        &mut prop.rotation_deg.y,
+                        -180.0..=180.0,
+                        " deg",
+                        None,
+                    ),
+                    outcome,
+                    "Rotate Item Prop",
+                );
+                changed |= track_edit(
+                    &theme::property_slider(
+                        ui,
+                        "Roll (Z)",
+                        &mut prop.rotation_deg.z,
+                        -180.0..=180.0,
+                        " deg",
+                        None,
+                    ),
+                    outcome,
+                    "Rotate Item Prop",
+                );
+                changed |= track_edit(
+                    &theme::property_slider(
+                        ui,
+                        "Scale",
+                        &mut prop.scale,
+                        0.15..=6.0,
+                        "x",
+                        None,
+                    ),
+                    outcome,
+                    "Scale Item Prop",
+                );
+
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    changed |= track_edit(
+                        &ui.checkbox(&mut prop.is_3d, "3D Extruded"),
+                        outcome,
+                        "Toggle Item 3D Extrusion",
+                    );
+                    changed |= track_edit(
+                        &ui.checkbox(&mut prop.bounce, "Bounce"),
+                        outcome,
+                        "Toggle Item Bounce",
+                    );
+                    changed |= track_edit(
+                        &ui.checkbox(&mut prop.spin, "Spin"),
+                        outcome,
+                        "Toggle Item Spin",
+                    );
+                });
+            },
+        );
+    }
+
+    if changed {
+        state.sync_extensions_to_sequence();
+    }
+
+    ui.add_space(4.0);
+    draw_parenting_attachment_card(state, ui, Selection::ItemProp(idx), outcome);
+
+    ui.add_space(6.0);
+    if theme::styled_button(ui, "Delete Item Prop", theme::ButtonRole::Danger).clicked() {
+        delete_requested = true;
+    }
+
+    if delete_requested && idx < state.item_props.len() {
+        let removed = state.item_props.remove(idx);
+        state.selection = if !state.item_props.is_empty() {
+            Selection::ItemProp(idx.min(state.item_props.len() - 1))
+        } else {
+            Selection::WorldStage
+        };
+        state.selection_set.set_only(state.selection);
+        state.sync_extensions_to_sequence();
+        state.status_message = format!("Deleted item prop '{}'", removed.name);
+        outcome.record_instant("Delete Item Prop");
+    }
+}
+
+/// Shared `"Parenting & Attachment"` Inspector card for `ItemProp`, `CustomModel`,
+/// `SceneLight`, and `ParticleEmitter` with 1-click `"Grab with nearest hand"` /
+/// `"Release here"`, manual Actor+Bone dropdown, local offset/rotation sliders, and
+/// keyframe timeline list.
+fn draw_parenting_attachment_card(
+    state: &mut StudioState,
+    ui: &mut egui::Ui,
+    sel: Selection,
+    outcome: &mut InspectorOutcome,
+) {
+    let time_s = state.sequence.current_time as f32;
+    let actor_names: Vec<String> = state
+        .sequence
+        .actors
+        .iter()
+        .map(|a| a.name.clone())
+        .collect();
+
+    // Snapshot active parent track state for display
+    let track_snapshot = match sel {
+        Selection::ItemProp(idx) => state.item_props.get(idx).map(|p| p.parent_track.clone()),
+        Selection::CustomModel(idx) => state.custom_models.get(idx).map(|m| m.parent_track.clone()),
+        Selection::SceneLight(idx) => state.cinematics.lighting.lights.get(idx).map(|l| {
+            let key = StudioState::object_parenting_key_for_light(l.id);
+            state
+                .object_parenting
+                .get(&key)
+                .map(|(pt, _)| pt.clone())
+                .unwrap_or_default()
+        }),
+        Selection::ParticleEmitter(idx) => {
+            state.cinematics.lighting.emitters.get(idx).map(|e| {
+                let key = StudioState::object_parenting_key_for_particle(e.id);
+                state
+                    .object_parenting
+                    .get(&key)
+                    .map(|(pt, _)| pt.clone())
+                    .unwrap_or_default()
+            })
+        }
+        _ => None,
+    };
+    let Some(track_snapshot) = track_snapshot else {
+        return;
+    };
+
+    let active_target = track_snapshot.active_target(time_s);
+    let is_attached = active_target.is_attached();
+    let status_badge = match &active_target {
+        AttachmentTarget::World => "World (Free)".to_string(),
+        AttachmentTarget::ActorBone { actor_name, bone } => {
+            format!("{actor_name} :: {}", bone.label())
+        }
+    };
+    let badge_tone = if is_attached {
+        theme::PillTone::Success
+    } else {
+        theme::PillTone::Neutral
+    };
+
+    let mut grab_nearest_clicked = false;
+    let mut release_here_clicked = false;
+    let mut reparent_request: Option<AttachmentTarget> = None;
+    let mut jump_to_time: Option<f32> = None;
+    let mut delete_key_time: Option<f32> = None;
+    let mut updated_local: Option<([f32; 3], [f32; 3])> = None;
+
+    let id_salt = match sel {
+        Selection::ItemProp(i) => ("insp_parenting_item", i),
+        Selection::CustomModel(i) => ("insp_parenting_model", i),
+        Selection::SceneLight(i) => ("insp_parenting_light", i),
+        Selection::ParticleEmitter(i) => ("insp_parenting_particle", i),
+        _ => ("insp_parenting_other", 0),
+    };
+
+    theme::collapsible_section(
+        ui,
+        id_salt,
+        "Parenting & Attachment",
+        Some((&status_badge, badge_tone)),
+        true,
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 5.0;
+
+            // Active status strip
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Active Parent:")
+                        .size(10.5)
+                        .color(theme::TEXT_SECONDARY),
+                );
+                ui.label(
+                    RichText::new(&status_badge)
+                        .size(10.5)
+                        .strong()
+                        .color(if is_attached {
+                            theme::ACCENT_GREEN_BRIGHT
+                        } else {
+                            theme::TEXT_PRIMARY
+                        }),
+                );
+            });
+
+            // Side-by-side 1-click Grab with nearest hand / Release here CTAs
+            let avail_w = ui.available_width().max(150.0);
+            let gap = 6.0f32;
+            let grab_w = ((avail_w - gap) * 0.58).max(80.0);
+            let release_w = (avail_w - gap - grab_w).max(60.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let can_grab = !actor_names.is_empty();
+                let grab_resp = ui.add_enabled(
+                    can_grab,
+                    egui::Button::new(
+                        RichText::new("Grab with nearest hand")
+                            .size(10.5)
+                            .strong()
+                            .color(if can_grab {
+                                Color32::WHITE
+                            } else {
+                                theme::TEXT_MUTED
+                            }),
+                    )
+                    .fill(if can_grab {
+                        theme::ACCENT_BLUE
+                    } else {
+                        theme::BG_ELEVATED
+                    })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if can_grab {
+                            ACCENT_BLUE_BORDER
+                        } else {
+                            theme::BORDER_SUBTLE
+                        },
+                    ))
+                    .corner_radius(CornerRadius::same(theme::CORNER_RADIUS_U8))
+                    .min_size(Vec2::new(grab_w, 24.0)),
+                );
+                if grab_resp
+                    .on_hover_text(
+                        "Attach to the closest Actor Right/Left Hand at the current playhead with zero position jump",
+                    )
+                    .clicked()
+                {
+                    grab_nearest_clicked = true;
+                }
+
+                let rel_resp = ui.add_enabled(
+                    is_attached,
+                    egui::Button::new(
+                        RichText::new("Release here")
+                            .size(10.5)
+                            .strong()
+                            .color(if is_attached {
+                                Color32::WHITE
+                            } else {
+                                theme::TEXT_MUTED
+                            }),
+                    )
+                    .fill(if is_attached {
+                        Color32::from_rgb(64, 72, 84)
+                    } else {
+                        theme::BG_ELEVATED
+                    })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if is_attached {
+                            theme::BORDER_STRONG
+                        } else {
+                            theme::BORDER_SUBTLE
+                        },
+                    ))
+                    .corner_radius(CornerRadius::same(theme::CORNER_RADIUS_U8))
+                    .min_size(Vec2::new(release_w, 24.0)),
+                );
+                if rel_resp
+                    .on_hover_text(
+                        "Detach back to World space at the exact current world position & rotation (zero jump)",
+                    )
+                    .clicked()
+                {
+                    release_here_clicked = true;
+                }
+            });
+
+            // Manual Parent Selector Dropdown (World or any Actor + BoneId)
+            theme::property_row(
+                ui,
+                "Parent",
+                Some("Manually reparent at current timeline frame while preserving world pose"),
+                |ui, control_w| {
+                    egui::ComboBox::from_id_salt((id_salt, "parent_combo"))
+                        .width((control_w - 4.0).max(96.0))
+                        .selected_text(&status_badge)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(active_target.is_world(), "World (Free)")
+                                .clicked()
+                                && !active_target.is_world()
+                            {
+                                reparent_request = Some(AttachmentTarget::World);
+                            }
+                            for actor_name in &actor_names {
+                                for bone in BoneId::ALL {
+                                    let candidate = AttachmentTarget::ActorBone {
+                                        actor_name: actor_name.clone(),
+                                        bone,
+                                    };
+                                    let is_cur = active_target == candidate;
+                                    let label = format!("{actor_name} :: {}", bone.label());
+                                    if ui.selectable_label(is_cur, label).clicked() && !is_cur {
+                                        reparent_request = Some(candidate);
+                                    }
+                                }
+                            }
+                        });
+                },
+            );
+
+            // Local Offset & Local Rotation sliders when attached at current frame
+            if is_attached
+                && let Some(active_key) = track_snapshot.active_key(time_s)
+            {
+                let mut local_off = Vec3::from_array(active_key.local_offset);
+                let mut local_rot = Vec3::from_array(active_key.local_rotation_deg);
+                let mut local_changed = false;
+                local_changed |= property_vec3(
+                    ui,
+                    "Local Offset",
+                    &mut local_off,
+                    ["X:", "Y:", "Z:"],
+                    0.02,
+                    None,
+                    outcome,
+                    "Edit Attachment Offset",
+                );
+                local_changed |= track_edit(
+                    &theme::property_slider(
+                        ui,
+                        "Local Pitch",
+                        &mut local_rot.x,
+                        -180.0..=180.0,
+                        " deg",
+                        None,
+                    ),
+                    outcome,
+                    "Edit Attachment Rotation",
+                );
+                local_changed |= track_edit(
+                    &theme::property_slider(
+                        ui,
+                        "Local Yaw",
+                        &mut local_rot.y,
+                        -180.0..=180.0,
+                        " deg",
+                        None,
+                    ),
+                    outcome,
+                    "Edit Attachment Rotation",
+                );
+                local_changed |= track_edit(
+                    &theme::property_slider(
+                        ui,
+                        "Local Roll",
+                        &mut local_rot.z,
+                        -180.0..=180.0,
+                        " deg",
+                        None,
+                    ),
+                    outcome,
+                    "Edit Attachment Rotation",
+                );
+                if local_changed {
+                    updated_local = Some((local_off.to_array(), local_rot.to_array()));
+                }
+            }
+
+            // Compact list of recorded Grab / Release keyframes
+            if !track_snapshot.keys.is_empty() {
+                ui.add_space(3.0);
+                ui.small(
+                    RichText::new(format!(
+                        "Attachment Keyframes ({})",
+                        track_snapshot.keys.len()
+                    ))
+                    .strong()
+                    .color(theme::TEXT_SECONDARY),
+                );
+                for key in &track_snapshot.keys {
+                    let is_current = (key.time_s - time_s).abs() <= 0.02;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let key_lbl = format!(
+                            "@ {:.2}s · {}",
+                            key.time_s,
+                            key.target.display_label()
+                        );
+                        if ui
+                            .selectable_label(
+                                is_current,
+                                RichText::new(key_lbl).size(10.0).monospace().color(if is_current {
+                                    Color32::WHITE
+                                } else {
+                                    theme::TEXT_SECONDARY
+                                }),
+                            )
+                            .on_hover_text("Click to jump playhead to this grab/release keyframe")
+                            .clicked()
+                        {
+                            jump_to_time = Some(key.time_s);
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .small_button("×")
+                                .on_hover_text("Delete attachment keyframe")
+                                .clicked()
+                            {
+                                delete_key_time = Some(key.time_s);
+                            }
+                        });
+                    });
+                }
+            }
+        },
+    );
+
+    if grab_nearest_clicked {
+        let _ = state.grab_selection_with_nearest_hand(sel);
+    } else if release_here_clicked {
+        let _ = state.release_selection_here(sel);
+    } else if let Some(target) = reparent_request {
+        let _ = state.reparent_selection_preserve_world(sel, target);
+    }
+
+    if let Some((off, rot)) = updated_local {
+        let applied = match sel {
+            Selection::ItemProp(idx) => state.item_props.get_mut(idx).and_then(|p| {
+                let k = p.parent_track.active_key_mut(time_s)?;
+                k.local_offset = off;
+                k.local_rotation_deg = rot;
+                Some(())
+            }),
+            Selection::CustomModel(idx) => state.custom_models.get_mut(idx).and_then(|m| {
+                let k = m.parent_track.active_key_mut(time_s)?;
+                k.local_offset = off;
+                k.local_rotation_deg = rot;
+                Some(())
+            }),
+            Selection::SceneLight(idx) => state.cinematics.lighting.lights.get(idx).and_then(|l| {
+                let key = StudioState::object_parenting_key_for_light(l.id);
+                let (pt, _) = state.object_parenting.get_mut(&key)?;
+                let k = pt.active_key_mut(time_s)?;
+                k.local_offset = off;
+                k.local_rotation_deg = rot;
+                Some(())
+            }),
+            Selection::ParticleEmitter(idx) => {
+                state.cinematics.lighting.emitters.get(idx).and_then(|e| {
+                    let key = StudioState::object_parenting_key_for_particle(e.id);
+                    let (pt, _) = state.object_parenting.get_mut(&key)?;
+                    let k = pt.active_key_mut(time_s)?;
+                    k.local_offset = off;
+                    k.local_rotation_deg = rot;
+                    Some(())
+                })
+            }
+            _ => None,
+        };
+        if applied.is_some() {
+            state.sync_extensions_to_sequence();
+        }
+    }
+
+    if let Some(kt) = jump_to_time {
+        state.sequence.current_time = f64::from(kt).clamp(0.0, state.sequence.duration);
+    }
+
+    if let Some(kt) = delete_key_time {
+        let removed = match sel {
+            Selection::ItemProp(idx) => state
+                .item_props
+                .get_mut(idx)
+                .is_some_and(|p| p.parent_track.remove_key_at(kt)),
+            Selection::CustomModel(idx) => state
+                .custom_models
+                .get_mut(idx)
+                .is_some_and(|m| m.parent_track.remove_key_at(kt)),
+            Selection::SceneLight(idx) => state.cinematics.lighting.lights.get(idx).is_some_and(|l| {
+                let key = StudioState::object_parenting_key_for_light(l.id);
+                state
+                    .object_parenting
+                    .get_mut(&key)
+                    .is_some_and(|(pt, _)| pt.remove_key_at(kt))
+            }),
+            Selection::ParticleEmitter(idx) => {
+                state.cinematics.lighting.emitters.get(idx).is_some_and(|e| {
+                    let key = StudioState::object_parenting_key_for_particle(e.id);
+                    state
+                        .object_parenting
+                        .get_mut(&key)
+                        .is_some_and(|(pt, _)| pt.remove_key_at(kt))
+                })
+            }
+            _ => false,
+        };
+        if removed {
+            state.sync_extensions_to_sequence();
+            state.status_message = format!("Deleted attachment keyframe @ {kt:.2}s");
+            outcome.record_instant("Delete Attachment Keyframe");
+        }
+    }
 }
 
 fn open_or_wire_narrative_trigger_in_logic_graph(state: &mut StudioState) {
@@ -2868,10 +3583,14 @@ fn draw_scene_light_inspector(
             },
         );
 
-        ui.add_space(6.0);
-        if theme::styled_button(ui, "Delete Light", theme::ButtonRole::Danger).clicked() {
-            delete_requested = true;
-        }
+        ui.add_space(4.0);
+    }
+
+    draw_parenting_attachment_card(state, ui, Selection::SceneLight(idx), outcome);
+
+    ui.add_space(6.0);
+    if theme::styled_button(ui, "Delete Light", theme::ButtonRole::Danger).clicked() {
+        delete_requested = true;
     }
 
     if delete_requested {
@@ -3028,10 +3747,14 @@ fn draw_particle_emitter_inspector(
             },
         );
 
-        ui.add_space(6.0);
-        if theme::styled_button(ui, "Delete Emitter", theme::ButtonRole::Danger).clicked() {
-            delete_requested = true;
-        }
+        ui.add_space(4.0);
+    }
+
+    draw_parenting_attachment_card(state, ui, Selection::ParticleEmitter(idx), outcome);
+
+    ui.add_space(6.0);
+    if theme::styled_button(ui, "Delete Emitter", theme::ButtonRole::Danger).clicked() {
+        delete_requested = true;
     }
 
     if delete_requested {

@@ -11,9 +11,11 @@ use std::path::Path;
 use studio_rigging::{skin::SkinPart, solve_two_bone_ik};
 
 pub mod cutscene;
+pub mod parenting;
 pub mod sequencer;
 
 pub use cutscene::{CutsceneFrame, CutscenePlayer, CutsceneState};
+pub use parenting::*;
 pub use sequencer::{
     CameraCut, CutsceneClipDef, EnvChannelId, EnvCurves, EnvSample, NamedCamera, ReturnCamera,
     SEQUENCER_EXTENSION_KEY, SequencerDoc, SequencerEvent, SequencerEventKind, lerp_camera_pose,
@@ -213,10 +215,21 @@ pub struct Vec3Track {
 }
 
 impl Vec3Track {
+    pub fn is_empty(&self) -> bool {
+        self.x.keys.is_empty() && self.y.keys.is_empty() && self.z.keys.is_empty()
+    }
+
     pub fn set_key(&mut self, time: f64, value: Vec3, interp: Interpolation) {
         self.x.set_key(time, value.x, interp);
         self.y.set_key(time, value.y, interp);
         self.z.set_key(time, value.z, interp);
+    }
+
+    pub fn remove_key_near(&mut self, time: f64, epsilon: f64) -> bool {
+        let rx = self.x.remove_key_near(time, epsilon);
+        let ry = self.y.remove_key_near(time, epsilon);
+        let rz = self.z.remove_key_near(time, epsilon);
+        rx || ry || rz
     }
 
     pub fn sample(&self, t: f64, default: Vec3) -> Vec3 {
@@ -403,6 +416,24 @@ impl BoneId {
             )),
         }
     }
+
+    /// Local-space attachment / hand-grip socket offset relative to this bone's pivot
+    /// in Minecraft block units (`16 px = 1.0 blk`).
+    ///
+    /// - `RightArm` / `LeftArm`: arm box spans `y = +0.125` (shoulder top) down to `y = -0.625`
+    ///   (fingertips, 12 px total); grip sits at `(0.0, -0.5625, 0.0625)` (1 px above fingertips,
+    ///   1 px forward into the palm).
+    /// - `RightLeg` / `LeftLeg`: distal foot sole at `(0.0, -0.75, 0.0)`.
+    /// - `Head`: head center `(0.0, 0.25, 0.0)`; `Body`: torso center `(0.0, 0.375, 0.0)`; `Root`: `Vec3::ZERO`.
+    pub fn hand_socket_local_offset(self) -> Vec3 {
+        match self {
+            Self::Root => Vec3::ZERO,
+            Self::Body => Vec3::new(0.0, 0.375, 0.0),
+            Self::Head => Vec3::new(0.0, 0.25, 0.0),
+            Self::RightArm | Self::LeftArm => Vec3::new(0.0, -0.5625, 0.0625),
+            Self::RightLeg | Self::LeftLeg => Vec3::new(0.0, -0.75, 0.0),
+        }
+    }
 }
 
 /// Visual color theme for a humanoid actor rig (shirt, pants, hair, skin).
@@ -462,7 +493,203 @@ fn default_skin_name() -> String {
     "steve".to_string()
 }
 
-/// Keyframed actor rig (root translation, bone rotations, bendable limbs, 2-Bone IK, and skin).
+/// Equipment slot on a rigged humanoid Minecraft actor (4 armor slots + main/off hand).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ActorEquipmentSlot {
+    Head,
+    Chest,
+    Legs,
+    Feet,
+    MainHand,
+    OffHand,
+}
+
+impl ActorEquipmentSlot {
+    pub const ALL: [Self; 6] = [
+        Self::Head,
+        Self::Chest,
+        Self::Legs,
+        Self::Feet,
+        Self::MainHand,
+        Self::OffHand,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Head => "Head",
+            Self::Chest => "Chest",
+            Self::Legs => "Legs",
+            Self::Feet => "Feet",
+            Self::MainHand => "Main Hand",
+            Self::OffHand => "Off Hand",
+        }
+    }
+
+    /// Infers the natural equipment slot for a Minecraft item ID (accepting optional
+    /// `"minecraft:"` or custom namespaces). Returns `None` for non-equipment items/blocks.
+    pub fn infer_from_item_id(item_id: &str) -> Option<Self> {
+        let normalized = item_id.trim().to_ascii_lowercase();
+        let path = normalized
+            .rsplit_once(':')
+            .map(|(_, p)| p)
+            .unwrap_or(normalized.as_str());
+        if path.is_empty() {
+            return None;
+        }
+
+        if path.ends_with("_helmet")
+            || path == "turtle_helmet"
+            || path == "carved_pumpkin"
+            || path.ends_with("_skull")
+            || (path.ends_with("_head") && path != "piston_head")
+        {
+            return Some(Self::Head);
+        }
+
+        if path.ends_with("_chestplate") || path == "elytra" || path == "leather_tunic" {
+            return Some(Self::Chest);
+        }
+
+        if path.ends_with("_leggings") {
+            return Some(Self::Legs);
+        }
+
+        if path.ends_with("_boots") {
+            return Some(Self::Feet);
+        }
+
+        if path == "shield" || path.ends_with("_shield") || path == "totem_of_undying" {
+            return Some(Self::OffHand);
+        }
+
+        if path.ends_with("_sword")
+            || path.ends_with("_axe")
+            || path.ends_with("_pickaxe")
+            || path.ends_with("_shovel")
+            || path.ends_with("_hoe")
+            || path.ends_with("_spear")
+            || path == "torch"
+            || path.ends_with("_torch")
+            || path == "lantern"
+            || (path.ends_with("_lantern") && path != "sea_lantern" && path != "jack_o_lantern")
+            || path.ends_with("_bucket")
+            || path.ends_with("_potion")
+            || path.ends_with("_candle")
+            || path.ends_with("_banner")
+            || matches!(
+                path,
+                "bow"
+                    | "crossbow"
+                    | "trident"
+                    | "mace"
+                    | "fishing_rod"
+                    | "carrot_on_a_stick"
+                    | "warped_fungus_on_a_stick"
+                    | "flint_and_steel"
+                    | "shears"
+                    | "brush"
+                    | "spyglass"
+                    | "goat_horn"
+                    | "compass"
+                    | "recovery_compass"
+                    | "clock"
+                    | "lead"
+                    | "name_tag"
+                    | "stick"
+                    | "blaze_rod"
+                    | "breeze_rod"
+                    | "bone"
+                    | "feather"
+                    | "book"
+                    | "writable_book"
+                    | "written_book"
+                    | "map"
+                    | "filled_map"
+                    | "ender_pearl"
+                    | "ender_eye"
+                    | "fire_charge"
+                    | "wind_charge"
+                    | "snowball"
+                    | "egg"
+                    | "experience_bottle"
+                    | "potion"
+                    | "bucket"
+            )
+        {
+            return Some(Self::MainHand);
+        }
+
+        None
+    }
+}
+
+/// Worn armor and held hand items attached to a rigged [`RigTrack`] actor.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ActorEquipment {
+    #[serde(default)]
+    pub head: Option<String>,
+    #[serde(default)]
+    pub chest: Option<String>,
+    #[serde(default)]
+    pub legs: Option<String>,
+    #[serde(default)]
+    pub feet: Option<String>,
+    #[serde(default)]
+    pub main_hand: Option<String>,
+    #[serde(default)]
+    pub off_hand: Option<String>,
+}
+
+impl ActorEquipment {
+    pub fn get(&self, slot: ActorEquipmentSlot) -> Option<&str> {
+        let val = match slot {
+            ActorEquipmentSlot::Head => &self.head,
+            ActorEquipmentSlot::Chest => &self.chest,
+            ActorEquipmentSlot::Legs => &self.legs,
+            ActorEquipmentSlot::Feet => &self.feet,
+            ActorEquipmentSlot::MainHand => &self.main_hand,
+            ActorEquipmentSlot::OffHand => &self.off_hand,
+        };
+        val.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    pub fn set(&mut self, slot: ActorEquipmentSlot, item_id: Option<String>) {
+        let normalized = item_id.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
+        match slot {
+            ActorEquipmentSlot::Head => self.head = normalized,
+            ActorEquipmentSlot::Chest => self.chest = normalized,
+            ActorEquipmentSlot::Legs => self.legs = normalized,
+            ActorEquipmentSlot::Feet => self.feet = normalized,
+            ActorEquipmentSlot::MainHand => self.main_hand = normalized,
+            ActorEquipmentSlot::OffHand => self.off_hand = normalized,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count() == 0
+    }
+
+    pub fn count(&self) -> usize {
+        ActorEquipmentSlot::ALL
+            .into_iter()
+            .filter(|slot| self.get(*slot).is_some())
+            .count()
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Keyframed actor rig (root translation, bone rotations, bendable limbs, 2-Bone IK, skin & equipment).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RigTrack {
     pub name: String,
@@ -480,6 +707,8 @@ pub struct RigTrack {
     pub ik_enabled: BTreeMap<BoneId, bool>,
     #[serde(default)]
     pub ik_targets: BTreeMap<BoneId, Vec3Track>,
+    #[serde(default)]
+    pub equipment: ActorEquipment,
 }
 
 impl Default for RigTrack {
@@ -494,6 +723,7 @@ impl Default for RigTrack {
             limb_bends_deg: BTreeMap::new(),
             ik_enabled: BTreeMap::new(),
             ik_targets: BTreeMap::new(),
+            equipment: ActorEquipment::default(),
         }
     }
 }
@@ -522,6 +752,32 @@ pub struct EvaluatedBone {
     pub mid_joint: Option<Vec3>,
     pub end_effector: Option<Vec3>,
     pub local_rotation_deg: Vec3,
+    /// Distal segment world transform (origin at elbow/knee) when bendable limbs or 2-bone IK are active.
+    pub lower_world_matrix: Option<Mat4>,
+}
+
+impl EvaluatedBone {
+    /// World-space transform at this bone's hand/attachment socket, preserving rotation & scale
+    /// with origin translated to the socket. Follows elbow/knee bends and 2-bone IK on limbs.
+    pub fn hand_socket_world_matrix(&self) -> Mat4 {
+        if let Some(lower) = self.lower_world_matrix
+            && lower.is_finite()
+            && lower.determinant().abs() > 1e-6
+        {
+            let distal_offset = match self.id {
+                BoneId::RightArm | BoneId::LeftArm => Vec3::new(0.0, -0.3125, 0.0625),
+                BoneId::RightLeg | BoneId::LeftLeg => Vec3::new(0.0, -0.375, 0.0),
+                _ => Vec3::ZERO,
+            };
+            return lower * Mat4::from_translation(distal_offset);
+        }
+        self.world_matrix * Mat4::from_translation(self.id.hand_socket_local_offset())
+    }
+
+    /// World-space position of this bone's hand/attachment socket.
+    pub fn hand_socket_world_pos(&self) -> Vec3 {
+        self.hand_socket_world_matrix().transform_point3(Vec3::ZERO)
+    }
 }
 
 impl RigTrack {
@@ -673,6 +929,7 @@ impl RigTrack {
 
             bone.mid_joint = Some(mid_joint);
             bone.end_effector = Some(end_effector);
+            bone.lower_world_matrix = Some(lower_mat);
 
             meshes.push(EvaluatedMeshPart {
                 bone: bone.id,
@@ -740,6 +997,7 @@ impl RigTrack {
                 mid_joint: None,
                 end_effector,
                 local_rotation_deg: rot_deg,
+                lower_world_matrix: None,
             });
 
             if let Some((size, center, _)) = bone.box_geometry() {
@@ -1806,6 +2064,75 @@ impl Sequence {
         rig.root_position.set_key(0.0, position, Interpolation::SmoothStep);
         self.actors.push(rig);
         self.actors.len() - 1
+    }
+
+    /// Evaluates a single named actor's `bone` at `time_s` (exact name match, then case-insensitive).
+    pub fn evaluate_bone(&self, actor_name: &str, bone: BoneId, time_s: f32) -> Option<EvaluatedBone> {
+        let actor = self
+            .actors
+            .iter()
+            .find(|a| a.name == actor_name)
+            .or_else(|| {
+                self.actors
+                    .iter()
+                    .find(|a| a.name.eq_ignore_ascii_case(actor_name))
+            })?;
+        actor
+            .evaluate(f64::from(time_s))
+            .into_iter()
+            .find(|b| b.id == bone)
+    }
+
+    /// Evaluates `actor_name`'s `bone` at `time_s` and returns its FK pivot `world_matrix`.
+    pub fn evaluate_bone_world_matrix(
+        &self,
+        actor_name: &str,
+        bone: BoneId,
+        time_s: f32,
+    ) -> Option<Mat4> {
+        self.evaluate_bone(actor_name, bone, time_s)
+            .map(|b| b.world_matrix)
+    }
+
+    /// Evaluates `actor_name`'s `bone` at `time_s` and returns its distal hand/attachment socket
+    /// world matrix (preserving orientation and following elbow/knee bends and 2-bone IK).
+    pub fn evaluate_hand_socket_world_matrix(
+        &self,
+        actor_name: &str,
+        bone: BoneId,
+        time_s: f32,
+    ) -> Option<Mat4> {
+        self.evaluate_bone(actor_name, bone, time_s)
+            .map(|b| b.hand_socket_world_matrix())
+    }
+
+    /// Searches every actor's `RightArm` and `LeftArm` hand sockets at `time_s` and returns
+    /// `(actor_name, bone, hand_socket_world_matrix, socket_world_pos, distance)` for the closest hand.
+    pub fn find_nearest_hand(
+        &self,
+        world_pos: Vec3,
+        time_s: f32,
+    ) -> Option<(String, BoneId, Mat4, Vec3, f32)> {
+        let t = f64::from(time_s);
+        let mut best: Option<(String, BoneId, Mat4, Vec3, f32)> = None;
+        for actor in &self.actors {
+            let bones = actor.evaluate(t);
+            for eval in bones {
+                if !matches!(eval.id, BoneId::RightArm | BoneId::LeftArm) {
+                    continue;
+                }
+                let socket_mat = eval.hand_socket_world_matrix();
+                let socket_pos = socket_mat.transform_point3(Vec3::ZERO);
+                let dist = world_pos.distance(socket_pos);
+                if !dist.is_finite() {
+                    continue;
+                }
+                if best.as_ref().is_none_or(|b| dist < b.4) {
+                    best = Some((actor.name.clone(), eval.id, socket_mat, socket_pos, dist));
+                }
+            }
+        }
+        best
     }
 
     pub fn advance(&mut self, dt_seconds: f64) {

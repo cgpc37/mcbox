@@ -22,6 +22,10 @@ const THUMBNAIL_SIZE: u32 = 64;
 const THUMBNAIL_YAW_RAD: f32 = 0.52;
 /// Canonical front-3/4 orbit pitch (radians) used for cached entity thumbnails.
 const THUMBNAIL_PITCH_RAD: f32 = 0.28;
+/// Canonical hero-angle orbit yaw (radians) used for cached 3D item thumbnails.
+const ITEM_THUMBNAIL_YAW_RAD: f32 = 0.44;
+/// Canonical hero-angle orbit pitch (radians) used for cached 3D item thumbnails.
+const ITEM_THUMBNAIL_PITCH_RAD: f32 = 0.22;
 /// Vertical field of view (degrees) for auto-framed perspective preview cameras.
 const CAMERA_FOV_DEG: f32 = 34.0;
 /// `egui_wgpu::Renderer::register_native_texture` expects gamma-encoded `Rgba8Unorm` textures.
@@ -275,6 +279,7 @@ struct FramingRig {
 pub struct EntityPreviewPass {
     primary_target: RenderTarget,
     secondary_target: RenderTarget,
+    item_primary_target: RenderTarget,
     _preview_depth_tex: wgpu::Texture,
     preview_depth_view: wgpu::TextureView,
     _thumb_depth_tex: wgpu::Texture,
@@ -304,7 +309,9 @@ pub struct EntityPreviewPass {
 
     preview_tex_id: Option<egui::TextureId>,
     secondary_tex_id: Option<egui::TextureId>,
+    item_primary_tex_id: Option<egui::TextureId>,
     thumbnails: BTreeMap<String, RenderTarget>,
+    item_thumbnails: BTreeMap<String, RenderTarget>,
 }
 
 impl EntityPreviewPass {
@@ -328,8 +335,15 @@ impl EntityPreviewPass {
             PREVIEW_SIZE,
             "studio_entity_preview_secondary",
         );
+        let item_primary_target = create_color_target(
+            device,
+            egui_renderer,
+            PREVIEW_SIZE,
+            "studio_item_preview_primary",
+        );
         let preview_tex_id = Some(primary_target.tex_id);
         let secondary_tex_id = Some(secondary_target.tex_id);
+        let item_primary_tex_id = Some(item_primary_target.tex_id);
 
         let (preview_depth_tex, preview_depth_view) =
             create_depth_target(device, PREVIEW_SIZE, "studio_entity_preview_depth");
@@ -410,6 +424,7 @@ impl EntityPreviewPass {
         Self {
             primary_target,
             secondary_target,
+            item_primary_target,
             _preview_depth_tex: preview_depth_tex,
             preview_depth_view,
             _thumb_depth_tex: thumb_depth_tex,
@@ -435,7 +450,9 @@ impl EntityPreviewPass {
             scratch_grid_bytes: Vec::with_capacity(GRID_VERTEX_COUNT * VERTEX_STRIDE_BYTES),
             preview_tex_id,
             secondary_tex_id,
+            item_primary_tex_id,
             thumbnails: BTreeMap::new(),
+            item_thumbnails: BTreeMap::new(),
         }
     }
 
@@ -461,6 +478,7 @@ impl EntityPreviewPass {
             pitch_rad,
             override_rgba,
             false,
+            false,
         );
         self.preview_tex_id
     }
@@ -485,8 +503,96 @@ impl EntityPreviewPass {
             pitch_rad,
             override_rgba,
             false,
+            false,
         );
         self.secondary_tex_id
+    }
+
+    /// Renders an interactive 3D item preview (`256×256`) into its dedicated item target without
+    /// ever colliding with Character/Entity previews, sampling Horizon's live entity/GUI atlas.
+    pub fn render_item_primary(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mesh: &EntityPreviewMesh,
+        yaw_rad: f32,
+        pitch_rad: f32,
+    ) -> Option<egui::TextureId> {
+        self.render_target_kind(
+            device,
+            queue,
+            TargetSlot::ItemPrimary,
+            mesh,
+            yaw_rad,
+            pitch_rad,
+            None,
+            false,
+            true,
+        );
+        self.item_primary_tex_id
+    }
+
+    /// Renders and caches a dedicated `64×64` 3D item thumbnail for `item_id` (kept separate
+    /// from entity thumbnails so IDs like `minecraft:armor_stand` never collide).
+    pub fn render_item_thumbnail(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        egui_renderer: &mut egui_wgpu::Renderer,
+        item_id: &str,
+        mesh: &EntityPreviewMesh,
+    ) -> Option<egui::TextureId> {
+        if let Some(existing) = self.item_thumbnails.get(item_id) {
+            return Some(existing.tex_id);
+        }
+        if mesh.verts.len() < 4 {
+            return None;
+        }
+
+        let target = create_color_target(
+            device,
+            egui_renderer,
+            THUMBNAIL_SIZE,
+            "studio_item_thumb_color",
+        );
+        let tex_id = target.tex_id;
+        let key = item_id.to_owned();
+        self.item_thumbnails.insert(key.clone(), target);
+
+        self.render_target_kind(
+            device,
+            queue,
+            TargetSlot::ItemThumbnail(&key),
+            mesh,
+            ITEM_THUMBNAIL_YAW_RAD,
+            ITEM_THUMBNAIL_PITCH_RAD,
+            None,
+            true,
+            true,
+        );
+        Some(tex_id)
+    }
+
+    /// Rebinds Horizon's shared entity/GUI atlas texture after a resource-pack reload.
+    pub fn sync_atlas(&mut self, device: &wgpu::Device, atlas_texture: &wgpu::Texture) {
+        let atlas_view = atlas_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let atlas_bind_group = create_texture_bind_group(
+            device,
+            &self.bind_group_layout,
+            &self.uniform_buffer,
+            &atlas_view,
+            &self.nearest_sampler,
+            "studio_entity_preview_atlas_bg",
+        );
+        self._atlas_view = atlas_view;
+        self.atlas_bind_group = atlas_bind_group;
+    }
+
+    /// Cleanly frees all cached 3D item thumbnail textures from `egui_renderer` and GPU memory.
+    pub fn clear_item_thumbnails(&mut self, egui_renderer: &mut egui_wgpu::Renderer) {
+        for (_, target) in std::mem::take(&mut self.item_thumbnails) {
+            egui_renderer.free_texture(&target.tex_id);
+        }
     }
 
     /// Renders and caches a square 3D thumbnail for `entity_id` and returns its `egui::TextureId`.
@@ -525,6 +631,7 @@ impl EntityPreviewPass {
             THUMBNAIL_PITCH_RAD,
             override_rgba,
             true,
+            false,
         );
         Some(tex_id)
     }
@@ -539,9 +646,19 @@ impl EntityPreviewPass {
         self.secondary_tex_id
     }
 
+    /// Returns the registered `egui::TextureId` for the dedicated `256×256` 3D item preview.
+    pub fn item_primary_texture_id(&self) -> Option<egui::TextureId> {
+        self.item_primary_tex_id
+    }
+
     /// Looks up a previously rendered entity thumbnail `egui::TextureId` by canonical entity ID.
     pub fn thumbnail_texture_id(&self, entity_id: &str) -> Option<egui::TextureId> {
         self.thumbnails.get(entity_id).map(|t| t.tex_id)
+    }
+
+    /// Looks up a previously rendered 3D item thumbnail `egui::TextureId` by canonical item ID.
+    pub fn item_thumbnail_texture_id(&self, item_id: &str) -> Option<egui::TextureId> {
+        self.item_thumbnails.get(item_id).map(|t| t.tex_id)
     }
 
     /// Uploads override RGBA pixels into the reusable scratch texture, recreating it only when
@@ -627,6 +744,7 @@ impl EntityPreviewPass {
 
     /// Packs `mesh` quads, uploads uniforms/vertices/floor grid, and executes the hardware-depth
     /// offscreen render pass into the selected color & depth targets.
+    #[allow(clippy::too_many_arguments)]
     fn render_target_kind(
         &mut self,
         device: &wgpu::Device,
@@ -637,11 +755,12 @@ impl EntityPreviewPass {
         pitch_rad: f32,
         override_rgba: Option<(&[u8], u32, u32)>,
         is_thumbnail: bool,
+        is_item: bool,
     ) {
         let use_override = self.prepare_override_texture(device, queue, override_rgba);
 
         let quad_count = pack_entity_mesh_vertices(&mesh.verts, &mut self.scratch_vertex_bytes);
-        let rig = build_framing_rig(mesh, yaw_rad, pitch_rad, is_thumbnail);
+        let rig = build_framing_rig(mesh, yaw_rad, pitch_rad, is_thumbnail, is_item);
 
         queue.write_buffer(&self.uniform_buffer, 0, &rig.uniforms.to_le_bytes());
 
@@ -677,8 +796,15 @@ impl EntityPreviewPass {
         let (color_view, depth_view) = match slot {
             TargetSlot::Primary => (&self.primary_target.view, &self.preview_depth_view),
             TargetSlot::Secondary => (&self.secondary_target.view, &self.preview_depth_view),
+            TargetSlot::ItemPrimary => (&self.item_primary_target.view, &self.preview_depth_view),
             TargetSlot::Thumbnail(key) => {
                 let Some(thumb) = self.thumbnails.get(key) else {
+                    return;
+                };
+                (&thumb.view, &self.thumb_depth_view)
+            }
+            TargetSlot::ItemThumbnail(key) => {
+                let Some(thumb) = self.item_thumbnails.get(key) else {
                     return;
                 };
                 (&thumb.view, &self.thumb_depth_view)
@@ -757,7 +883,9 @@ impl EntityPreviewPass {
 enum TargetSlot<'a> {
     Primary,
     Secondary,
+    ItemPrimary,
     Thumbnail(&'a str),
+    ItemThumbnail(&'a str),
 }
 
 /// Unpacks Horizon's little-endian `RGBA8` (`0xAA_BB_GG_RR`) `u32` vertex color into `[r, g, b, a]`.
@@ -886,11 +1014,13 @@ fn build_framing_rig(
     yaw_rad: f32,
     pitch_rad: f32,
     is_thumbnail: bool,
+    is_item: bool,
 ) -> FramingRig {
     let (min_v, max_v) = sanitized_bounds(mesh);
     let center = (min_v + max_v) * 0.5;
     let extents = (max_v - min_v).max(Vec3::splat(0.05));
-    let radius = (extents.length() * 0.5).max(0.35);
+    let min_radius = if is_item { 0.16 } else { 0.35 };
+    let radius = (extents.length() * 0.5).max(min_radius);
 
     let yaw = if yaw_rad.is_finite() { yaw_rad } else { 0.55 };
     let pitch = if pitch_rad.is_finite() {
@@ -900,14 +1030,19 @@ fn build_framing_rig(
     };
 
     let half_fov = (CAMERA_FOV_DEG * 0.5).to_radians();
-    let dist = (radius / half_fov.sin()) * 1.12;
+    let pad_mul = if is_item {
+        if is_thumbnail { 1.02 } else { 1.06 }
+    } else {
+        1.12
+    };
+    let dist = (radius / half_fov.sin()) * pad_mul;
 
     let cos_p = pitch.cos();
     let eye_dir = Vec3::new(yaw.sin() * cos_p, pitch.sin(), yaw.cos() * cos_p).normalize_or(Vec3::Z);
     let eye = center + eye_dir * dist;
 
     let view = Mat4::look_at_rh(eye, center, Vec3::Y);
-    let proj = Mat4::perspective_rh(CAMERA_FOV_DEG.to_radians(), 1.0, 0.05, dist * 4.0 + 20.0);
+    let proj = Mat4::perspective_rh(CAMERA_FOV_DEG.to_radians(), 1.0, 0.02, dist * 4.0 + 20.0);
     let mvp = proj * view;
 
     // Derive camera-basis vectors so warm key & cool fill lighting stay sculptural at every orbit angle.
@@ -918,10 +1053,22 @@ fn build_framing_rig(
     let key_dir = (cam_right * 0.48 + cam_up * 0.78 + cam_to_eye * 0.62).normalize_or(Vec3::Y);
     let fill_dir = (-cam_right * 0.65 + cam_up * 0.35 - cam_to_eye * 0.45).normalize_or(Vec3::Y);
 
-    let grid_half_extent = (extents.x.max(extents.z) * 0.90)
-        .max(radius * 0.72)
-        .clamp(0.45, 18.0);
-    let grid_alpha = if is_thumbnail { 0.34 } else { 0.72 };
+    let grid_half_extent = if is_item {
+        (extents.x.max(extents.z) * 0.95)
+            .max(radius * 0.76)
+            .clamp(0.28, 4.0)
+    } else {
+        (extents.x.max(extents.z) * 0.90)
+            .max(radius * 0.72)
+            .clamp(0.45, 18.0)
+    };
+    let grid_alpha = if is_thumbnail {
+        if is_item { 0.18 } else { 0.34 }
+    } else if is_item {
+        0.52
+    } else {
+        0.72
+    };
 
     let uniforms = PreviewUniforms {
         mvp: mvp.to_cols_array(),
@@ -934,7 +1081,7 @@ fn build_framing_rig(
 
     FramingRig {
         uniforms,
-        floor_y: min_v.y - 0.002,
+        floor_y: min_v.y - if is_item { 0.015 } else { 0.002 },
         center_xz: [center.x, center.z],
         grid_half_extent,
     }

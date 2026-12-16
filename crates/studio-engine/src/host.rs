@@ -25,31 +25,35 @@ use crate::hooks::{StudioEventQueue, StudioHooks, drain_events};
 use crate::mc_sound_prepare::McSoundImporter;
 use crate::mod_native_assets::{NativeModAssetsCache, push_animated_tv_screen_quads};
 use crate::overlay_geometry::{
-    build_skinned_actor_vertices, pack_rgba8, push_agent_health_bar, push_bbmodel_shaded_cubes,
-    push_bbmodel_viewspace_hand_cubes, push_camera_frustum, push_camera_path,
-    push_cave_fall_set_and_vfx, push_dashed_line, push_doom_pickup, push_doom_projectile,
-    push_dungeons_articulated_hero, push_dungeons_chest, push_dungeons_click_marker,
-    push_dungeons_enchanted_aura, push_dungeons_ground_ring, push_dungeons_impact_spark,
-    push_dungeons_lightning_bolt, push_dungeons_loot_drop, push_dungeons_projectile,
-    push_dungeons_slash_arc, push_dynamic_light_bulb, push_entity_box_uv,
+    build_actor_armor_vertices, build_skinned_actor_vertices, head_mounted_item_world_matrix,
+    held_item_local_matrix, is_non_helmet_head_item, pack_rgba8, push_agent_health_bar,
+    push_auto_snap_reticle, push_bbmodel_shaded_cubes, push_bbmodel_viewspace_hand_cubes,
+    push_camera_frustum, push_camera_path, push_cave_fall_set_and_vfx, push_dashed_line,
+    push_doom_pickup, push_doom_projectile, push_dungeons_articulated_hero, push_dungeons_chest,
+    push_dungeons_click_marker, push_dungeons_enchanted_aura, push_dungeons_ground_ring,
+    push_dungeons_impact_spark, push_dungeons_lightning_bolt, push_dungeons_loot_drop,
+    push_dungeons_projectile, push_dungeons_slash_arc, push_dynamic_light_bulb, push_entity_box_uv,
     push_fishing_rod_and_line, push_glitched_anomaly_bbmodel, push_horror_drop_zone_marker,
-    push_line, push_named_camera_gizmos,
-    push_onion_skin_ghost, push_particle_emitter_quads, push_physics_block, push_portal_gizmo,
-    push_posed_cubes, push_ragdoll_body, push_rpg_agent_and_health_bar, push_scene_light_gizmos,
+    push_line, push_named_camera_gizmos, push_onion_skin_ghost, push_particle_emitter_quads,
+    push_physics_block, push_portal_gizmo, push_posed_cubes, push_ragdoll_body,
+    push_rpg_agent_and_health_bar, push_scene_light_gizmos, push_schematic_paste_ghost,
     push_seated_fishing_angler, push_skeleton_gizmos, push_spawn_point_gizmo, push_spawner_gizmo,
-    push_spinning_golden_coin, push_textured_timeline_actor, push_trigger_box_gizmo,
-    push_trigger_zone_gizmo, push_volumetric_spot_cone, push_voxel_fish, push_wire_box,
-    push_wooden_fishing_boat, push_world_grid,
+    push_spinning_golden_coin, push_textured_timeline_actor, push_transformed_item_mesh,
+    push_trigger_box_gizmo, push_trigger_zone_gizmo, push_volumetric_spot_cone, push_voxel_fish,
+    push_wire_box, push_wooden_fishing_boat, push_world_grid,
 };
 use crate::postfx_pass::{PostFxGpuParams, PostFxPool};
+use crate::schematic_preview_pass::{
+    SchematicPreviewMesh, SchematicPreviewPass, build_schematic_preview_mesh,
+};
 use crate::standalone_export::{export_standalone_bundle, export_world_standalone_bundle};
 use crate::world_project::{
     load_world_studio_project, save_world_studio_project, schematics_dir_for_world,
 };
-use glam::{DVec3, IVec3, Mat4, Vec2, Vec3};
+use glam::{DVec3, IVec3, Mat4, Quat, Vec2, Vec3};
 use horizon_client::studio_host::{
-    StudioCameraOverride, StudioFirstPersonArmPose, StudioFirstPersonMode, StudioFrameInject,
-    StudioGameBridge, StudioHost, StudioSpotlight, StudioWorldProjectInfo,
+    StudioCameraOverride, StudioEquipmentSlot, StudioFirstPersonArmPose, StudioFirstPersonMode,
+    StudioFrameInject, StudioGameBridge, StudioHost, StudioSpotlight, StudioWorldProjectInfo,
     StudioWorldProjectRequest, StudioWorldTemplate,
 };
 use horizon_client_render::dynamic_light;
@@ -78,10 +82,12 @@ use studio_editor::ui::mod_overlays::{
     ModOverlayItemView, ModSmartDeviceView, ModSubsystemPlanView, ModSubsystemRowView,
 };
 use studio_editor::ui::{
-    BuiltinPropKind, ImportedModSummary, LiveEntityEntry, PRIMARY_VIEWPORT_ID, Selection,
-    StudioCommand, StudioRuntimeMode, StudioShowcaseKind, StudioState, StudioTab,
-    ViewportCameraBinding, ViewportId, ViewportLayoutPreset, ViewportSlot, WorkbenchCategory,
-    Workspace, apply_theme, build_builtin_prop_model, rig_palette_for_skin,
+    AutoSnapTargetKind, BuiltinPropKind, CatalogItemEntry, ImportedModSummary, LiveEntityEntry,
+    PRIMARY_VIEWPORT_ID, PaintingVariantEntry, Selection, StudioCommand, StudioRuntimeMode,
+    StudioShowcaseKind, StudioState, StudioTab, ViewportCameraBinding, ViewportId,
+    ViewportLayoutPreset, ViewportSlot, WorkbenchCategory, Workspace, apply_theme,
+    build_builtin_prop_model, normalize_item_id, rig_palette_for_skin, schematic_preview_key,
+    schematic_thumb_key,
 };
 use studio_editor::voxel_edit::{
     ExtrudeMode, VoxelDelta, VoxelEditTool, VoxelHit, VoxelTransaction, compute_coplanar_region,
@@ -121,7 +127,7 @@ use studio_logic::{LogicEffect, LogicEvent, NodeKind};
 use studio_rigging::skin::SkinAtlas;
 use studio_timeline::{
     AudioBus, AudioSource, AudioTrackClip, BoneId, CameraPose, Interpolation, RigTrack, Sequence,
-    SequencerEventKind,
+    SequencerEventKind, euler_deg_to_quat,
 };
 use studio_world::{
     Schematic, SchematicLibrary, SchematicScope, WorldProject, WorldTemplate, sanitize_folder_name,
@@ -441,12 +447,30 @@ fn reload_project_schematics(library: &mut SchematicLibrary, world_dir: Option<&
     }
 }
 
-/// Maps a CLI `--workbench-category` slug to its [`WorkbenchCategory`].
+/// Maps a protocol equipment slot ordinal (`0..=7`) to Horizon's [`StudioEquipmentSlot`].
+fn equipment_slot_from_ordinal(ordinal: u8) -> StudioEquipmentSlot {
+    match ordinal {
+        0 => StudioEquipmentSlot::MainHand,
+        1 => StudioEquipmentSlot::OffHand,
+        2 => StudioEquipmentSlot::Feet,
+        3 => StudioEquipmentSlot::Legs,
+        4 => StudioEquipmentSlot::Chest,
+        5 => StudioEquipmentSlot::Head,
+        6 => StudioEquipmentSlot::Body,
+        7 => StudioEquipmentSlot::Saddle,
+        _ => StudioEquipmentSlot::MainHand,
+    }
+}
+
+/// Maps a CLI `--workbench-category` / `--workbench-tab` slug to its [`WorkbenchCategory`].
 fn parse_workbench_category(raw: &str) -> Option<WorkbenchCategory> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "blocks" => Some(WorkbenchCategory::Blocks),
-        "characters" => Some(WorkbenchCategory::Characters),
-        "schematics" => Some(WorkbenchCategory::Schematics),
+        "decor" | "special" | "special_blocks" => Some(WorkbenchCategory::Decor),
+        "characters" | "mobs" | "entities" => Some(WorkbenchCategory::Characters),
+        "equipment" | "armor" | "gear" => Some(WorkbenchCategory::Equipment),
+        "items" | "weapons" | "tools" => Some(WorkbenchCategory::Items),
+        "schematics" | "structures" => Some(WorkbenchCategory::Schematics),
         "props" => Some(WorkbenchCategory::Props),
         "lights" => Some(WorkbenchCategory::Lights),
         "particles" => Some(WorkbenchCategory::Particles),
@@ -506,6 +530,8 @@ pub struct StudioLaunchConfig {
     pub open_command_palette_on_settle: bool,
     pub open_world_hub_on_settle: bool,
     pub workbench_category: Option<String>,
+    pub schematic_index: Option<usize>,
+    pub phase2_verify_demo: bool,
     pub open_workbench_drawer_on_settle: bool,
     pub demo_bw_transition: bool,
     pub demo_physics: bool,
@@ -557,6 +583,8 @@ impl Default for StudioLaunchConfig {
             open_command_palette_on_settle: false,
             open_world_hub_on_settle: false,
             workbench_category: None,
+            schematic_index: None,
+            phase2_verify_demo: false,
             open_workbench_drawer_on_settle: false,
             demo_bw_transition: false,
             demo_physics: false,
@@ -601,6 +629,8 @@ impl StudioLaunchConfig {
             && !self.open_command_palette_on_settle
             && !self.open_world_hub_on_settle
             && self.workbench_category.is_none()
+            && self.schematic_index.is_none()
+            && !self.phase2_verify_demo
             && !self.open_workbench_drawer_on_settle
             && !self.demo_bw_transition
             && !self.demo_physics
@@ -669,6 +699,8 @@ struct GpuUiRuntime {
     egui_renderer: egui_wgpu::Renderer,
     postfx_pool: PostFxPool,
     entity_preview: Option<EntityPreviewPass>,
+    schematic_preview: Option<SchematicPreviewPass>,
+    schematic_sprite_gen: u64,
     viewport_textures: BTreeMap<ViewportId, egui::TextureId>,
     /// Keep the baked block icon atlas alive inside egui's texture manager.
     _block_icon_handle: Option<egui::TextureHandle>,
@@ -684,6 +716,10 @@ pub struct McRustStudioHost {
     gpu: Option<GpuUiRuntime>,
     skin_atlas: SkinAtlas,
     entity_preview_mesh_cache: BTreeMap<String, Option<EntityPreviewMesh>>,
+    schematic_preview_mesh_cache: BTreeMap<String, SchematicPreviewMesh>,
+    item_preview_mesh_cache: BTreeMap<String, Option<EntityPreviewMesh>>,
+    item_catalog_synced: bool,
+    painting_variants_synced: bool,
 
     // Input & Play Mode state
     modifiers: ModifiersState,
@@ -812,6 +848,8 @@ pub struct McRustStudioHost {
     screenshot_taken: bool,
     pack_settled_frames: u32,
     auto_demo_triggered: bool,
+    schematic_index_applied: bool,
+    phase2_demo_applied: bool,
     welcome_hub_triggered: bool,
     export_job: Option<ExportJob>,
     export_status: ExportStatus,
@@ -869,6 +907,10 @@ impl McRustStudioHost {
             gpu: None,
             skin_atlas: SkinAtlas::new(),
             entity_preview_mesh_cache: BTreeMap::new(),
+            schematic_preview_mesh_cache: BTreeMap::new(),
+            item_preview_mesh_cache: BTreeMap::new(),
+            item_catalog_synced: false,
+            painting_variants_synced: false,
             modifiers: ModifiersState::empty(),
             play_cursor_captured: false,
             prev_play_modal_open: false,
@@ -1000,6 +1042,8 @@ impl McRustStudioHost {
             screenshot_taken: false,
             pack_settled_frames: 0,
             auto_demo_triggered: false,
+            schematic_index_applied: false,
+            phase2_demo_applied: false,
             welcome_hub_triggered: false,
             export_job: None,
             export_status: ExportStatus::Idle,
@@ -6140,6 +6184,447 @@ impl McRustStudioHost {
         (mesh, None)
     }
 
+    /// Populates `state.item_catalog` and `state.painting_variants` from Horizon's live MC 26.3
+    /// registries once available (and refreshes them cleanly on resource-pack reload).
+    fn refresh_phase2_catalogs(&mut self, bridge: &StudioGameBridge<'_, '_>, force: bool) {
+        if force || !self.item_catalog_synced {
+            let live_items = bridge.list_items();
+            if !live_items.is_empty() {
+                let mut entries: Vec<CatalogItemEntry> = live_items
+                    .into_iter()
+                    .map(|info| CatalogItemEntry {
+                        id: info.id,
+                        display_name: info.display_name,
+                    })
+                    .collect();
+                entries.sort_by(|a, b| a.display_name.cmp(&b.display_name).then(a.id.cmp(&b.id)));
+                self.state.item_catalog = entries;
+                self.item_catalog_synced = true;
+            }
+        }
+        if force || !self.painting_variants_synced {
+            let live_paintings = bridge.list_painting_variants();
+            if !live_paintings.is_empty() {
+                self.state.painting_variants = live_paintings
+                    .into_iter()
+                    .map(|v| PaintingVariantEntry {
+                        id: v.id,
+                        width: v.width,
+                        height: v.height,
+                    })
+                    .collect();
+                self.painting_variants_synced = true;
+            }
+        }
+    }
+
+    /// Resolves and caches a Horizon 3D `item_preview_mesh` (`EntityPreviewMesh`) for any MC 26.3
+    /// item ID, sampling Horizon's live shared entity/GUI atlas.
+    fn resolve_item_preview_mesh(
+        &mut self,
+        bridge: &StudioGameBridge<'_, '_>,
+        item_id: &str,
+    ) -> Option<EntityPreviewMesh> {
+        let normalized = normalize_item_id(item_id);
+        if normalized.is_empty() {
+            return None;
+        }
+        if let Some(cached) = self.item_preview_mesh_cache.get(&normalized) {
+            return cached.clone();
+        }
+        let mesh = bridge
+            .item_preview_mesh(&normalized)
+            .map(|(verts, bounds_min, bounds_max)| EntityPreviewMesh {
+                verts,
+                bounds_min,
+                bounds_max,
+            });
+        if bridge.renderer().is_some() {
+            self.item_preview_mesh_cache
+                .insert(normalized, mesh.clone());
+        }
+        mesh
+    }
+
+    /// Refreshes `state.telemetry.entities` immediately from Horizon's live world so newly
+    /// summoned Paintings, Item Frames, and Armor Stands appear in Outliner & picking right away.
+    fn refresh_live_entities(&mut self, bridge: &StudioGameBridge<'_, '_>) {
+        if !bridge.is_in_world() {
+            return;
+        }
+        self.state.telemetry.entities = bridge
+            .list_entities()
+            .into_iter()
+            .map(|e| LiveEntityEntry {
+                id: e.id,
+                kind: e.kind,
+                custom_name: e.custom_name,
+                pos: Vec3::new(e.position.x as f32, e.position.y as f32, e.position.z as f32),
+                yaw: e.yaw,
+                pitch: e.pitch,
+                is_mob: e.is_mob,
+            })
+            .collect();
+    }
+
+    /// Stages a deterministic Phase 2 GPU visual-verification showcase in Animation Sandbox:
+    /// - Full Diamond Armor + Netherite Sword + Shield on `Steve_Hero`
+    /// - 3D `Golden Apple` `SceneItemProp` grabbed by `Alex_Director`'s hand via real zero-jump parenting
+    /// - Live MC 26.3 Armor Stand in Gold Armor + Diamond Sword on stage
+    /// - Live MC 26.3 Sunset Painting, Glow Item Frame (Diamond Sword), Wall Torch & Hanging Lantern
+    ///   snapped onto the visible front face (`+Z`) of the polished deepslate backdrop wall (`z = -6`)!
+    fn stage_phase2_verify_demo(&mut self, bridge: &mut StudioGameBridge<'_, '_>) {
+        if self.config.seek_time_s.is_none() {
+            self.state.sequence.current_time = 1.6;
+            self.state.sequence.playing = false;
+        }
+        let eval_t = self.state.sequence.current_time as f32;
+
+        // 1. Equip Steve_Hero with full Diamond Armor + Netherite Sword (MainHand) + Shield (OffHand)
+        let steve_idx = self
+            .state
+            .sequence
+            .actors
+            .iter()
+            .position(|a| a.name.eq_ignore_ascii_case("Steve_Hero"))
+            .or_else(|| (!self.state.sequence.actors.is_empty()).then_some(0));
+        if let Some(idx) = steve_idx {
+            let eq = &mut self.state.sequence.actors[idx].equipment;
+            eq.head = Some("minecraft:diamond_helmet".to_owned());
+            eq.chest = Some("minecraft:diamond_chestplate".to_owned());
+            eq.legs = Some("minecraft:diamond_leggings".to_owned());
+            eq.feet = Some("minecraft:diamond_boots".to_owned());
+            eq.main_hand = Some("minecraft:netherite_sword".to_owned());
+            eq.off_hand = Some("minecraft:shield".to_owned());
+        }
+
+        // 2. Spawn 3D Golden Apple SceneItemProp & parent it to Alex_Director's hand via grab_with_nearest_hand
+        let alex_hand_pos = self
+            .state
+            .sequence
+            .evaluate_hand_socket_world_matrix("Alex_Director", BoneId::RightArm, eval_t)
+            .map(|m| m.transform_point3(Vec3::new(0.0, 0.04, 0.14)))
+            .unwrap_or_else(|| Vec3::new(1.8, 65.0, 0.5));
+        let prop_idx = self.state.insert_item_prop_at(
+            "minecraft:golden_apple",
+            alex_hand_pos,
+            true,
+            false,
+            false,
+        );
+        if let Some(prop) = self.state.item_props.get_mut(prop_idx) {
+            prop.scale = 0.90;
+        }
+        let _ = self
+            .state
+            .grab_selection_with_nearest_hand(Selection::ItemProp(prop_idx));
+        self.state.selection = Selection::ItemProp(prop_idx);
+        self.state.selection_set.set_only(Selection::ItemProp(prop_idx));
+
+        // 3. Summon live MC 26.3 Armor Stand with arms + Gold Armor + Diamond Sword on stage
+        let mut stand_nbt = horizon_core::nbt::Compound::new();
+        stand_nbt.insert("ShowArms".into(), horizon_core::nbt::Tag::Byte(1));
+        stand_nbt.insert(
+            "Rotation".into(),
+            horizon_core::nbt::Tag::List(vec![
+                horizon_core::nbt::Tag::Float(0.0_f32.to_bits()),
+                horizon_core::nbt::Tag::Float(0.0_f32.to_bits()),
+            ]),
+        );
+        if let Ok(stand_id) =
+            bridge.summon_entity_nbt("minecraft:armor_stand", DVec3::new(0.0, 64.0, -3.1), stand_nbt)
+        {
+            let _ = bridge.set_entity_equipment(
+                stand_id,
+                StudioEquipmentSlot::Head,
+                Some("minecraft:golden_helmet"),
+            );
+            let _ = bridge.set_entity_equipment(
+                stand_id,
+                StudioEquipmentSlot::Chest,
+                Some("minecraft:golden_chestplate"),
+            );
+            let _ = bridge.set_entity_equipment(
+                stand_id,
+                StudioEquipmentSlot::Legs,
+                Some("minecraft:golden_leggings"),
+            );
+            let _ = bridge.set_entity_equipment(
+                stand_id,
+                StudioEquipmentSlot::Feet,
+                Some("minecraft:golden_boots"),
+            );
+            let _ = bridge.set_entity_equipment(
+                stand_id,
+                StudioEquipmentSlot::MainHand,
+                Some("minecraft:diamond_sword"),
+            );
+        }
+
+        // 4. Snap live Sunset Painting (2×1) & Glow Item Frame (Diamond Sword) onto front (+Z) of z=-6 backdrop wall
+        let wall_facing = IVec3::new(0, 0, 1);
+        let _ = bridge.summon_painting(IVec3::new(-2, 65, -6), wall_facing, "minecraft:sunset");
+        let _ = bridge.summon_item_frame(
+            IVec3::new(2, 65, -6),
+            wall_facing,
+            true,
+            Some("minecraft:diamond_sword"),
+        );
+
+        // 5. Place ceiling-bracket hanging lantern & wall torch on the visible backdrop wall
+        let decor_edits = vec![
+            (
+                IVec3::new(3, 67, -5),
+                "minecraft:polished_deepslate_slab[type=top]".to_owned(),
+            ),
+            (
+                IVec3::new(3, 66, -5),
+                "minecraft:lantern[hanging=true]".to_owned(),
+            ),
+            (
+                IVec3::new(0, 66, -5),
+                "minecraft:wall_torch[facing=south]".to_owned(),
+            ),
+        ];
+        let _ = bridge.bulk_edit_blocks_fast(&decor_edits);
+
+        self.refresh_live_entities(bridge);
+        self.state.sync_extensions_to_sequence();
+
+        // 6. Frame camera cleanly onto Steve, Alex + Apple, Armor Stand, Painting, Frame & Lantern
+        for vp in &mut self.state.viewports {
+            vp.camera_binding = ViewportCameraBinding::EditorPerspective;
+            vp.editor_camera.target = Vec3::new(0.1, 65.5, -1.6);
+            vp.editor_camera.distance = 10.6;
+            vp.editor_camera.yaw = 0.24;
+            vp.editor_camera.pitch = 0.24;
+        }
+        self.state.status_message =
+            "Phase 2 Verify Demo staged: Diamond Steve, Hand-Parented Apple, Gold Armor Stand, Painting, Glow Frame & Hanging Lantern"
+                .to_owned();
+    }
+
+    /// Updates Horizon's GPU [`SchematicPreviewPass`] (`320×240` interactive turntable + lazy
+    /// `80×80` library thumbnails capped at 4/frame) and cleanly handles resource/shader pack
+    /// reloads whenever `renderer.sprite_views_generation()` changes.
+    fn update_schematic_preview_pass(
+        &mut self,
+        bridge: &StudioGameBridge<'_, '_>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) {
+        let mut reloaded_pack = false;
+        {
+            let (Some(gpu), Some(renderer)) = (&mut self.gpu, bridge.renderer()) else {
+                return;
+            };
+            let sprite_views = renderer.block_sprite_views();
+            if sprite_views.is_empty() {
+                return;
+            }
+            let sprite_gen = renderer.sprite_views_generation();
+            let split = renderer.sprite_split();
+            let sampler = renderer.block_sprite_sampler();
+
+            if gpu.schematic_preview.is_none() {
+                let pass = SchematicPreviewPass::new(
+                    device,
+                    &mut gpu.egui_renderer,
+                    sprite_views,
+                    sampler,
+                    split,
+                    sprite_gen,
+                );
+                self.state.schematic_preview.primary_texture_id = Some(pass.primary_texture_id());
+                self.state.schematic_preview.needs_render = true;
+                gpu.schematic_sprite_gen = sprite_gen;
+                gpu.schematic_preview = Some(pass);
+            } else if gpu.schematic_sprite_gen != sprite_gen {
+                if let Some(pass) = &mut gpu.schematic_preview {
+                    pass.sync_sprite_views(device, sprite_views, sampler, split, sprite_gen);
+                    pass.clear_thumbnails(&mut gpu.egui_renderer);
+                    self.state.schematic_preview.primary_texture_id =
+                        Some(pass.primary_texture_id());
+                }
+                if let (Some(ep), Some(atlas_tex)) =
+                    (&mut gpu.entity_preview, renderer.entity_atlas_texture())
+                {
+                    ep.sync_atlas(device, atlas_tex);
+                    ep.clear_item_thumbnails(&mut gpu.egui_renderer);
+                }
+                gpu.schematic_sprite_gen = sprite_gen;
+                reloaded_pack = true;
+            }
+        }
+
+        if reloaded_pack {
+            self.schematic_preview_mesh_cache.clear();
+            self.state.schematic_preview.thumbnails.clear();
+            self.state.schematic_preview.pending_thumbnails.clear();
+            self.state.schematic_preview.needs_render = true;
+
+            self.item_preview_mesh_cache.clear();
+            self.state.item_preview.thumbnails.clear();
+            self.state.item_preview.pending_thumbnails.clear();
+            self.state.item_preview.needs_render = true;
+            self.refresh_phase2_catalogs(bridge, true);
+        }
+
+        // Sync active primary schematic preview key even before the Schematics panel renders
+        let rot = self.state.voxel.schematic_rotation % 4;
+        let flip_x = self.state.voxel.schematic_flip_x;
+        let flip_z = self.state.voxel.schematic_flip_z;
+        if let Some(selected_schem) = self.state.schematics.selected_schematic() {
+            let key = schematic_preview_key(selected_schem, rot, flip_x, flip_z);
+            self.state.schematic_preview.sync_active_key(key.clone());
+
+            if self.state.schematic_preview.needs_render {
+                let registry = bridge.block_registry();
+                let (_, render_assets, tables) = bridge.assets_and_tables();
+                let mesh = self
+                    .schematic_preview_mesh_cache
+                    .entry(key)
+                    .or_insert_with(|| {
+                        build_schematic_preview_mesh(
+                            selected_schem,
+                            rot,
+                            flip_x,
+                            flip_z,
+                            registry,
+                            render_assets,
+                            tables,
+                        )
+                    });
+                if let Some(gpu) = &mut self.gpu
+                    && let Some(pass) = &mut gpu.schematic_preview
+                {
+                    pass.render_primary(
+                        device,
+                        queue,
+                        mesh,
+                        self.state.schematic_preview.orbit_yaw,
+                        self.state.schematic_preview.orbit_pitch,
+                        self.state.schematic_preview.zoom,
+                    );
+                    self.state.schematic_preview.primary_texture_id =
+                        Some(pass.primary_texture_id());
+                    self.state.schematic_preview.needs_render = false;
+                }
+            }
+        }
+
+        // Lazily render up to 4 queued 80×80 library thumbnails per frame
+        let mut thumb_budget = 0usize;
+        while thumb_budget < 4 && !self.state.schematic_preview.pending_thumbnails.is_empty() {
+            let thumb_key = self.state.schematic_preview.pending_thumbnails.remove(0);
+            if self.state.schematic_preview.thumbnails.contains_key(&thumb_key) {
+                continue;
+            }
+            let Some(schem_idx) = self
+                .state
+                .schematics
+                .items
+                .iter()
+                .position(|s| schematic_thumb_key(s) == thumb_key)
+            else {
+                continue;
+            };
+            let registry = bridge.block_registry();
+            let (_, render_assets, tables) = bridge.assets_and_tables();
+            let schem = &self.state.schematics.items[schem_idx];
+            let mesh = self
+                .schematic_preview_mesh_cache
+                .entry(thumb_key.clone())
+                .or_insert_with(|| {
+                    build_schematic_preview_mesh(
+                        schem,
+                        0,
+                        false,
+                        false,
+                        registry,
+                        render_assets,
+                        tables,
+                    )
+                });
+            if let Some(gpu) = &mut self.gpu
+                && let Some(pass) = &mut gpu.schematic_preview
+            {
+                let tid = pass.render_thumbnail(
+                    device,
+                    queue,
+                    &mut gpu.egui_renderer,
+                    &thumb_key,
+                    mesh,
+                );
+                self.state
+                    .schematic_preview
+                    .thumbnails
+                    .insert(thumb_key, tid);
+            }
+            thumb_budget += 1;
+        }
+    }
+
+    /// Updates Horizon's GPU 3D item preview (`256×256` dedicated target inside
+    /// [`EntityPreviewPass`]) and lazily renders up to 4 requested `64×64` item thumbnails/frame.
+    fn update_item_preview_pass(
+        &mut self,
+        bridge: &StudioGameBridge<'_, '_>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) {
+        if self
+            .gpu
+            .as_ref()
+            .is_none_or(|gpu| gpu.entity_preview.is_none())
+        {
+            return;
+        }
+
+        if self.state.item_preview.needs_render
+            && let Some(item_id) = self.state.item_preview.active_item_id.clone()
+        {
+            let mesh_opt = self.resolve_item_preview_mesh(bridge, &item_id);
+            if let (Some(mesh), Some(gpu)) = (mesh_opt, &mut self.gpu)
+                && let Some(pass) = &mut gpu.entity_preview
+            {
+                let tid = pass.render_item_primary(
+                    device,
+                    queue,
+                    &mesh,
+                    self.state.item_preview.orbit_yaw,
+                    self.state.item_preview.orbit_pitch,
+                );
+                self.state.item_preview.primary_texture_id = tid;
+            } else {
+                self.state.item_preview.primary_texture_id = None;
+            }
+            self.state.item_preview.needs_render = false;
+        }
+
+        let mut thumb_budget = 0usize;
+        while thumb_budget < 4 && !self.state.item_preview.pending_thumbnails.is_empty() {
+            let item_id = self.state.item_preview.pending_thumbnails.remove(0);
+            if self.state.item_preview.thumbnails.contains_key(&item_id) {
+                continue;
+            }
+            let mesh_opt = self.resolve_item_preview_mesh(bridge, &item_id);
+            if let (Some(mesh), Some(gpu)) = (mesh_opt, &mut self.gpu)
+                && let Some(pass) = &mut gpu.entity_preview
+                && let Some(tid) = pass.render_item_thumbnail(
+                    device,
+                    queue,
+                    &mut gpu.egui_renderer,
+                    &item_id,
+                    &mesh,
+                )
+            {
+                self.state.item_preview.thumbnails.insert(item_id, tid);
+            }
+            thumb_budget += 1;
+        }
+    }
+
     /// Computes the live 3/4 Isometric ARPG camera pose (with smooth campfire transition,
     /// velocity-proportional lookahead & combat screen-shake) shared identically between
     /// `build_frame_inject`, `viewport.rs`, and cursor ground-plane raycasting.
@@ -10718,6 +11203,117 @@ impl McRustStudioHost {
                         }
                     }
                 }
+                StudioCommand::EquipLiveEntity {
+                    entity_id,
+                    slot_ordinal,
+                    item_id,
+                } => {
+                    let slot = equipment_slot_from_ordinal(slot_ordinal);
+                    match bridge.set_entity_equipment(entity_id, slot, item_id.as_deref()) {
+                        Ok(()) => {
+                            self.audio.play(StudioSfx::UiClick);
+                            self.state.status_message = match item_id.as_deref() {
+                                Some(id) if !id.is_empty() => format!(
+                                    "Equipped {id} into {slot:?} on entity #{entity_id}"
+                                ),
+                                _ => format!("Cleared {slot:?} on entity #{entity_id}"),
+                            };
+                        }
+                        Err(err) => {
+                            self.state.status_message =
+                                format!("Equip entity #{entity_id} failed: {err}");
+                        }
+                    }
+                }
+                StudioCommand::SetItemFrameItem {
+                    entity_id,
+                    item_id,
+                    rotation,
+                } => match bridge.set_item_frame_item(entity_id, item_id.as_deref(), rotation) {
+                    Ok(()) => {
+                        self.audio.play(StudioSfx::UiClick);
+                        self.state.status_message = match item_id.as_deref() {
+                            Some(id) if !id.is_empty() => {
+                                format!("Placed {id} in Item Frame #{entity_id} (rot={rotation})")
+                            }
+                            _ => format!("Cleared Item Frame #{entity_id}"),
+                        };
+                    }
+                    Err(err) => {
+                        self.state.status_message =
+                            format!("Item Frame #{entity_id} update failed: {err}");
+                    }
+                },
+                StudioCommand::SummonPainting {
+                    support_cell,
+                    facing,
+                    variant,
+                } => match bridge.summon_painting(support_cell, facing, &variant) {
+                    Ok(id) => {
+                        self.refresh_live_entities(bridge);
+                        self.state.selection = Selection::LiveEntity(id);
+                        self.state.telemetry.selected_entity_id = Some(id);
+                        self.audio.play(StudioSfx::BlockPlace);
+                        self.state.status_message =
+                            format!("Hung Painting `{variant}` (#{id}) on wall");
+                    }
+                    Err(err) => {
+                        self.state.status_message = format!("Summon painting failed: {err}");
+                    }
+                },
+                StudioCommand::SummonItemFrame {
+                    support_cell,
+                    facing,
+                    glowing,
+                    item_id,
+                } => match bridge.summon_item_frame(
+                    support_cell,
+                    facing,
+                    glowing,
+                    item_id.as_deref(),
+                ) {
+                    Ok(id) => {
+                        self.refresh_live_entities(bridge);
+                        self.state.selection = Selection::LiveEntity(id);
+                        self.state.telemetry.selected_entity_id = Some(id);
+                        self.audio.play(StudioSfx::BlockPlace);
+                        let label = if glowing {
+                            "Glow Item Frame"
+                        } else {
+                            "Item Frame"
+                        };
+                        self.state.status_message = format!("Placed {label} (#{id})");
+                    }
+                    Err(err) => {
+                        self.state.status_message = format!("Summon item frame failed: {err}");
+                    }
+                },
+                StudioCommand::SummonArmorStand { pos, yaw } => {
+                    let mut nbt = horizon_core::nbt::Compound::new();
+                    nbt.insert("ShowArms".into(), horizon_core::nbt::Tag::Byte(1));
+                    nbt.insert(
+                        "Rotation".into(),
+                        horizon_core::nbt::Tag::List(vec![
+                            horizon_core::nbt::Tag::Float(yaw.to_bits()),
+                            horizon_core::nbt::Tag::Float(0.0_f32.to_bits()),
+                        ]),
+                    );
+                    match bridge.summon_entity_nbt("minecraft:armor_stand", pos.as_dvec3(), nbt) {
+                        Ok(id) => {
+                            self.refresh_live_entities(bridge);
+                            self.state.selection = Selection::LiveEntity(id);
+                            self.state.telemetry.selected_entity_id = Some(id);
+                            self.audio.play(StudioSfx::BlockPlace);
+                            self.state.status_message = format!(
+                                "Placed Armor Stand (#{id}) at ({:.1}, {:.1}, {:.1})",
+                                pos.x, pos.y, pos.z
+                            );
+                        }
+                        Err(err) => {
+                            self.state.status_message = format!("Summon armor stand failed: {err}");
+                        }
+                    }
+                }
             }
         }
     }
@@ -10827,7 +11423,34 @@ impl McRustStudioHost {
         }
     }
 
-    fn build_frame_inject(&self, bridge: &StudioGameBridge<'_, '_>) -> StudioFrameInject {
+    fn build_frame_inject(&mut self, bridge: &StudioGameBridge<'_, '_>) -> StudioFrameInject {
+        // Pre-warm Horizon 3D item preview meshes for any active actor held/head items and
+        // SceneItemProps so geometry emission below stays purely read-only with zero stalls.
+        if bridge.renderer().is_some() {
+            let mut needed_items: Vec<String> = Vec::new();
+            for actor in &self.state.sequence.actors {
+                if let Some(id) = actor.equipment.main_hand.as_deref() {
+                    needed_items.push(id.to_owned());
+                }
+                if let Some(id) = actor.equipment.off_hand.as_deref() {
+                    needed_items.push(id.to_owned());
+                }
+                if let Some(id) = actor.equipment.head.as_deref()
+                    && is_non_helmet_head_item(id)
+                {
+                    needed_items.push(id.to_owned());
+                }
+            }
+            for prop in &self.state.item_props {
+                needed_items.push(prop.item_id.clone());
+            }
+            for item_id in needed_items {
+                let norm = normalize_item_id(&item_id);
+                if !norm.is_empty() && !self.item_preview_mesh_cache.contains_key(&norm) {
+                    let _ = self.resolve_item_preview_mesh(bridge, &norm);
+                }
+            }
+        }
         let mut inject = StudioFrameInject::default();
         if !bridge.is_in_world() {
             return inject;
@@ -11194,34 +11817,58 @@ impl McRustStudioHost {
 
         let cam_pos_f32 = main_cam_pos.as_vec3();
         let white_uv = bridge.atlas_white_uv();
+        let eval_timeline_t = if let Some(frame) = &self.state.last_cutscene_frame {
+            frame.actor_time
+        } else {
+            self.state.sequence.current_time
+        };
+        let eval_time_s = eval_timeline_t as f32;
 
         // 2. Cinema 4D dynamic colored lights + glowing bulbs + volumetric spotlight cones + particles
+        //    (evaluating any active Parenting & Attachment constraints so hand-grabbed lights &
+        //    particles move seamlessly with their parent actor bone during scrubbing & playback!)
         let cinematics_active = !is_play || self.state.engine_overrides.cinematics_fx;
         let mut raw_light_sources: Vec<([f64; 3], u32, f32, f32)> = Vec::new();
+        let mut evaluated_lights_for_gizmos: Vec<studio_cinematics::SceneLight> = Vec::new();
         if cinematics_active {
             for (idx, light) in self.state.cinematics.lighting.lights.iter().enumerate() {
-                if !light.enabled {
+                let (eval_pos, eval_rot_deg) = self
+                    .state
+                    .evaluate_light_world_pose(idx, eval_time_s)
+                    .unwrap_or((light.position, Vec3::ZERO));
+                let mut eval_light = light.clone();
+                eval_light.position = eval_pos;
+                if eval_rot_deg.length_squared() > 1e-4
+                    && let LightKind::Spot { direction, .. } = &mut eval_light.kind
+                {
+                    let q = euler_deg_to_quat(eval_rot_deg);
+                    *direction = (q * *direction).normalize_or(*direction);
+                }
+                if !is_play && primary.show_gizmos {
+                    evaluated_lights_for_gizmos.push(eval_light.clone());
+                }
+                if !eval_light.enabled {
                     continue;
                 }
                 // In The Sign in the Dark (`cave_fall`), `push_cave_fall_set_and_vfx` owns the
                 // break-synchronized volumetric spotlight cone and focused dynamic light pool so
                 // the sealed cave stays pitch dark instead of washing out the cavern walls.
                 let managed_cave_spotlight =
-                    self.state.cave_fall_active && light.name == "Cave Hole Spotlight";
-                let rgb = light.effective_rgb();
+                    self.state.cave_fall_active && eval_light.name == "Cave Hole Spotlight";
+                let rgb = eval_light.effective_rgb();
                 let packed = (((rgb[0] * 255.0).round() as u32) << 16)
                     | (((rgb[1] * 255.0).round() as u32) << 8)
                     | ((rgb[2] * 255.0).round() as u32);
                 if !managed_cave_spotlight {
                     raw_light_sources.push((
                         [
-                            f64::from(light.position.x),
-                            f64::from(light.position.y),
-                            f64::from(light.position.z),
+                            f64::from(eval_light.position.x),
+                            f64::from(eval_light.position.y),
+                            f64::from(eval_light.position.z),
                         ],
                         packed,
-                        light.range.max(2.0),
-                        light.intensity.clamp(0.2, 4.0),
+                        eval_light.range.max(2.0),
+                        eval_light.intensity.clamp(0.2, 4.0),
                     ));
                 }
 
@@ -11232,7 +11879,7 @@ impl McRustStudioHost {
                     push_dynamic_light_bulb(
                         &mut inject.extra_entity_verts,
                         &mut inject.additive_verts,
-                        light,
+                        &eval_light,
                         is_sel,
                         white_uv,
                         cam_pos_f32,
@@ -11242,34 +11889,40 @@ impl McRustStudioHost {
                 }
 
                 if !managed_cave_spotlight
-                    && light.volumetric_cone
+                    && eval_light.volumetric_cone
                     && let LightKind::Spot {
                         direction,
                         outer_angle_deg,
                         ..
-                    } = light.kind
+                    } = eval_light.kind
                 {
                     push_volumetric_spot_cone(
                         &mut inject.additive_verts,
-                        light.position,
+                        eval_light.position,
                         direction,
-                        light.range,
+                        eval_light.range,
                         outer_angle_deg,
                         rgb,
-                        (light.intensity * 0.26).clamp(0.10, 0.55),
+                        (eval_light.intensity * 0.26).clamp(0.10, 0.55),
                         white_uv,
                         cam_pos_f32,
                     );
                 }
             }
 
-            for emitter in &self.state.cinematics.lighting.emitters {
+            for (idx, emitter) in self.state.cinematics.lighting.emitters.iter().enumerate() {
                 if !emitter.enabled {
                     continue;
                 }
+                let (eval_pos, _) = self
+                    .state
+                    .evaluate_particle_world_pose(idx, eval_time_s)
+                    .unwrap_or((emitter.position, Vec3::ZERO));
+                let mut eval_emitter = emitter.clone();
+                eval_emitter.position = eval_pos;
                 push_particle_emitter_quads(
                     &mut inject.additive_verts,
-                    emitter,
+                    &eval_emitter,
                     self.elapsed_time,
                     white_uv,
                     cam_pos_f32,
@@ -12496,13 +13149,9 @@ impl McRustStudioHost {
                         continue;
                     }
                 }
-                let eval_t = if let Some(frame) = &self.state.last_cutscene_frame {
-                    frame.actor_time
-                } else {
-                    self.state.sequence.current_time
-                };
-                let (mut parts, _bones) = actor.evaluate_full(eval_t);
-                // Non-destructive PIE override: shift rendered actor mesh without mutating authored keys!
+                let eval_t = eval_timeline_t;
+                let (mut parts, mut bones) = actor.evaluate_full(eval_t);
+                // Non-destructive PIE override: shift rendered actor mesh & bones without mutating authored keys!
                 if is_play && let Some(rt_pos) = self.state.runtime_actor_positions.get(&actor_idx) {
                     let base_pos = actor.root_position.sample(eval_t, Vec3::ZERO);
                     let delta = *rt_pos - base_pos;
@@ -12510,6 +13159,13 @@ impl McRustStudioHost {
                         let shift = glam::Mat4::from_translation(delta);
                         for part in &mut parts {
                             part.world_matrix = shift * part.world_matrix;
+                        }
+                        for bone in &mut bones {
+                            bone.world_matrix = shift * bone.world_matrix;
+                            bone.world_pivot += delta;
+                            if let Some(lower) = &mut bone.lower_world_matrix {
+                                *lower = shift * *lower;
+                            }
                         }
                     }
                 }
@@ -12538,6 +13194,65 @@ impl McRustStudioHost {
                     fx,
                     self.elapsed_time,
                 );
+
+                // 4b. Rigged Actor 3D Armor, Non-Helmet Head Items & Held Main/Off-Hand Items
+                if !actor.equipment.is_empty() {
+                    build_actor_armor_vertices(
+                        &mut inject.extra_entity_verts,
+                        &bones,
+                        &actor.equipment,
+                        white_uv,
+                        cam_pos_f32,
+                    );
+
+                    // Non-helmet head item (carved_pumpkin, skeleton_skull, creeper_head, etc.)
+                    if let Some(head_id) = actor.equipment.head.as_deref()
+                        && is_non_helmet_head_item(head_id)
+                        && let Some(head_bone) = bones.iter().find(|b| b.id == BoneId::Head)
+                    {
+                        let norm = normalize_item_id(head_id);
+                        if let Some(Some(mesh)) = self.item_preview_mesh_cache.get(&norm) {
+                            let head_mat = head_mounted_item_world_matrix(
+                                head_bone,
+                                mesh.bounds_min,
+                                mesh.bounds_max,
+                            );
+                            push_transformed_item_mesh(
+                                &mut inject.extra_entity_verts,
+                                &mesh.verts,
+                                head_mat,
+                                cam_pos_f32,
+                            );
+                        }
+                    }
+
+                    // Held Main Hand (RightArm) & Off Hand (LeftArm) real 3D MC 26.3 item meshes
+                    for (slot_item, bone_id, is_offhand) in [
+                        (actor.equipment.main_hand.as_deref(), BoneId::RightArm, false),
+                        (actor.equipment.off_hand.as_deref(), BoneId::LeftArm, true),
+                    ] {
+                        if let Some(item_id) = slot_item
+                            && let Some(arm_bone) = bones.iter().find(|b| b.id == bone_id)
+                        {
+                            let norm = normalize_item_id(item_id);
+                            if let Some(Some(mesh)) = self.item_preview_mesh_cache.get(&norm) {
+                                let local_mat = held_item_local_matrix(
+                                    &norm,
+                                    mesh.bounds_min,
+                                    mesh.bounds_max,
+                                    is_offhand,
+                                );
+                                let world_mat = arm_bone.hand_socket_world_matrix() * local_mat;
+                                push_transformed_item_mesh(
+                                    &mut inject.extra_entity_verts,
+                                    &mesh.verts,
+                                    world_mat,
+                                    cam_pos_f32,
+                                );
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -12826,10 +13541,14 @@ impl McRustStudioHost {
                 );
             }
         }
-        for placed in &self.state.custom_models {
+        for (idx, placed) in self.state.custom_models.iter().enumerate() {
+            let (world_pos, world_rot_deg) = self
+                .state
+                .evaluate_custom_model_world_pose(idx, eval_time_s)
+                .unwrap_or((placed.position, placed.rotation_deg));
             let cubes = placed
                 .model
-                .evaluate(placed.position, placed.rotation_deg, &empty_overrides);
+                .evaluate(world_pos, world_rot_deg, &empty_overrides);
             for cube in cubes {
                 let col = pack_rgba8(cube.color[0], cube.color[1], cube.color[2], 1.0);
                 push_entity_box_uv(
@@ -12840,6 +13559,67 @@ impl McRustStudioHost {
                     [white_uv; 6],
                     col,
                     crate::overlay_geometry::FULL_BRIGHT_LIGHT,
+                );
+            }
+        }
+
+        // 5a. Standalone 3D Minecraft Item Props (`state.item_props`) with evaluated Parenting &
+        //     Attachment, optional bounce/spin animation, 2D/3D thickness, and gold selection frame!
+        for (idx, prop) in self.state.item_props.iter().enumerate() {
+            let (eval_pos, eval_rot_deg) = self
+                .state
+                .evaluate_item_prop_world_pose(idx, eval_time_s)
+                .unwrap_or((prop.position, prop.rotation_deg));
+            let bob_y = if prop.bounce {
+                (self.elapsed_time * 3.0 + prop.id as f32 * 0.9).sin() * 0.12
+            } else {
+                0.0
+            };
+            let spin_rad = if prop.spin {
+                (self.elapsed_time * 1.35 + prop.id as f32 * 0.7).rem_euclid(std::f32::consts::TAU)
+            } else {
+                0.0
+            };
+            let world_pos = eval_pos + Vec3::new(0.0, bob_y, 0.0);
+            let rot_q = euler_deg_to_quat(eval_rot_deg) * Quat::from_rotation_y(spin_rad);
+            let base_scale = prop.scale.clamp(0.05, 20.0);
+            let scale_vec = if prop.is_3d {
+                Vec3::splat(base_scale)
+            } else {
+                Vec3::new(base_scale, base_scale, (base_scale * 0.08).max(0.01))
+            };
+            let world_mat = Mat4::from_scale_rotation_translation(scale_vec, rot_q, world_pos);
+
+            let norm = normalize_item_id(&prop.item_id);
+            if let Some(Some(mesh)) = self.item_preview_mesh_cache.get(&norm) {
+                push_transformed_item_mesh(
+                    &mut inject.extra_entity_verts,
+                    &mesh.verts,
+                    world_mat,
+                    cam_pos_f32,
+                );
+            } else {
+                // Graceful fallback tinted cube when item mesh is unavailable
+                push_entity_box_uv(
+                    &mut inject.extra_entity_verts,
+                    world_mat,
+                    Vec3::splat(0.42),
+                    cam_pos_f32,
+                    [white_uv; 6],
+                    pack_rgba8(0.96, 0.78, 0.24, 1.0),
+                    crate::overlay_geometry::FULL_BRIGHT_LIGHT,
+                );
+            }
+
+            if !is_play && self.state.selection == Selection::ItemProp(idx) {
+                let box_ext = Vec3::splat((0.68 * base_scale).clamp(0.32, 4.0));
+                push_wire_box(
+                    &mut inject.debug_lines_on_top,
+                    world_pos,
+                    box_ext,
+                    cam_pos_f32,
+                    0xFFFF_D24A,
+                    2.2,
                 );
             }
         }
@@ -12979,7 +13759,7 @@ impl McRustStudioHost {
             };
             push_scene_light_gizmos(
                 &mut inject.debug_lines,
-                &self.state.cinematics.lighting.lights,
+                &evaluated_lights_for_gizmos,
                 selected_light_idx,
                 cam_pos_f32,
             );
@@ -13345,6 +14125,19 @@ impl McRustStudioHost {
                                     0xFFFF_C845,
                                     2.4,
                                 );
+                                // Real translucent 3D structure silhouette ghost (surface voxels, capped at 600)
+                                let transformed_schem = schem.transformed(
+                                    turns,
+                                    self.state.voxel.schematic_flip_x,
+                                    self.state.voxel.schematic_flip_z,
+                                );
+                                push_schematic_paste_ghost(
+                                    &mut inject.additive_verts,
+                                    &transformed_schem,
+                                    hit.adjacent,
+                                    white_uv,
+                                    cam_pos_f32,
+                                );
                             }
                         }
                         VoxelEditTool::PlaceTrigger => {
@@ -13519,6 +14312,77 @@ impl McRustStudioHost {
                     cam_pos_f32,
                 );
             }
+
+            // 6c. 3D Smart Auto-Snap Highlight Reticle + Surface Normal Arrow
+            if let Some(preview) = &self.state.auto_snap.preview {
+                let (reticle_pos, half_ext, normal_opt) = match &preview.target {
+                    AutoSnapTargetKind::PlacePainting {
+                        support_cell,
+                        facing,
+                        ..
+                    } => {
+                        let f = facing.as_vec3();
+                        let center = (*support_cell + *facing).as_vec3() + Vec3::splat(0.5) - f * 0.42;
+                        let half = Vec3::new(
+                            if facing.x != 0 { 0.08 } else { 0.52 },
+                            0.52,
+                            if facing.z != 0 { 0.08 } else { 0.52 },
+                        );
+                        (center, half, Some(f))
+                    }
+                    AutoSnapTargetKind::PlaceItemFrame {
+                        support_cell,
+                        facing,
+                        ..
+                    } => {
+                        let f = facing.as_vec3();
+                        let center = (*support_cell + *facing).as_vec3() + Vec3::splat(0.5) - f * 0.42;
+                        let half = Vec3::new(
+                            if facing.x != 0 { 0.08 } else { 0.42 },
+                            if facing.y != 0 { 0.08 } else { 0.42 },
+                            if facing.z != 0 { 0.08 } else { 0.42 },
+                        );
+                        (center, half, Some(f))
+                    }
+                    AutoSnapTargetKind::PlaceWallDecor { cell, .. } => (
+                        cell.as_vec3() + Vec3::splat(0.5),
+                        Vec3::splat(0.51),
+                        self.state.hovered_world_block.map(|h| h.normal.as_vec3()),
+                    ),
+                    AutoSnapTargetKind::ActorEquipment { .. }
+                    | AutoSnapTargetKind::LiveEntityEquipment { .. } => {
+                        (preview.world_pos, Vec3::splat(0.45), None)
+                    }
+                    AutoSnapTargetKind::LiveItemFrame { .. } => {
+                        (preview.world_pos, Vec3::splat(0.46), None)
+                    }
+                    AutoSnapTargetKind::SpawnItemProp { world_pos, .. } => (
+                        *world_pos + Vec3::new(0.0, 0.28, 0.0),
+                        Vec3::splat(0.30),
+                        Some(Vec3::Y),
+                    ),
+                    AutoSnapTargetKind::PlaceArmorStand { world_pos, yaw } => {
+                        let rad = yaw.to_radians();
+                        let fwd = Vec3::new(-rad.sin(), 0.0, rad.cos());
+                        (
+                            *world_pos + Vec3::new(0.0, 0.95, 0.0),
+                            Vec3::new(0.36, 0.95, 0.36),
+                            Some(fwd),
+                        )
+                    }
+                    AutoSnapTargetKind::InvalidSurface { .. } => {
+                        (preview.world_pos, Vec3::splat(0.52), None)
+                    }
+                };
+                push_auto_snap_reticle(
+                    &mut inject.debug_lines_on_top,
+                    reticle_pos,
+                    half_ext,
+                    normal_opt,
+                    preview.is_valid,
+                    cam_pos_f32,
+                );
+            }
         }
 
         // 7. Multi-Viewport GPU `WorldViews` (zero chunk VRAM duplication!)
@@ -13657,6 +14521,7 @@ impl StudioHost for McRustStudioHost {
 
         self.skin_atlas.load_vanilla_skins(bridge.resources_dir());
         self.refresh_mc_sound_catalog(bridge);
+        self.refresh_phase2_catalogs(bridge, true);
         self.refresh_imported_mods_state();
         self.native_mod_assets.load_all(
             &egui_ctx,
@@ -13676,6 +14541,8 @@ impl StudioHost for McRustStudioHost {
             egui_renderer,
             postfx_pool: PostFxPool::new(),
             entity_preview: None,
+            schematic_preview: None,
+            schematic_sprite_gen: 0,
             viewport_textures: BTreeMap::new(),
             _block_icon_handle: Some(icon_handle),
             chat_snapshot_handles: Vec::new(),
@@ -14915,6 +15782,31 @@ impl StudioHost for McRustStudioHost {
             }
         }
 
+        // 1c. Apply optional `--schematic-index <N>` & `--phase2-verify-demo` independently of
+        //     `--workbench-category` / `--workbench-tab` so flags compose cleanly!
+        if !self.schematic_index_applied
+            && self.world_camera_initialized
+            && self.in_world_frames >= 10
+        {
+            self.schematic_index_applied = true;
+            if let Some(idx) = self.config.schematic_index
+                && !self.state.schematics.items.is_empty()
+            {
+                let clamped = idx.min(self.state.schematics.items.len() - 1);
+                self.state.schematics.selected = Some(clamped);
+                self.state.schematic_preview.needs_render = true;
+            }
+        }
+        if self.config.phase2_verify_demo
+            && !self.phase2_demo_applied
+            && self.world_camera_initialized
+            && self.pending_showcase.is_none()
+            && self.in_world_frames >= 25
+        {
+            self.phase2_demo_applied = true;
+            self.stage_phase2_verify_demo(bridge);
+        }
+
         // 2. Automated CLI demo triggers for GPU verification screenshots
         if !self.auto_demo_triggered
             && self.world_camera_initialized
@@ -15174,7 +16066,12 @@ impl StudioHost for McRustStudioHost {
             self.state.dispatch_live_mc_event(ev);
         }
 
-        // 4. Sync live Horizon telemetry & flush frame-budgeted streaming block queue
+        // 4. Sync live Horizon telemetry, Phase 2 catalogs & flush frame-budgeted streaming block queue
+        if (!self.item_catalog_synced || !self.painting_variants_synced)
+            && self.frame_counter.is_multiple_of(15)
+        {
+            self.refresh_phase2_catalogs(bridge, false);
+        }
         self.sync_telemetry(bridge);
         self.flush_pending_block_edits(bridge, 260);
 
@@ -15496,6 +16393,10 @@ impl StudioHost for McRustStudioHost {
                 thumb_budget += 1;
             }
         }
+
+        // 1c. Real GPU Minecraft 26.3 Structure Previews & 3D Item Previews (4 thumbs/frame)
+        self.update_schematic_preview_pass(bridge, &device, &queue);
+        self.update_item_preview_pass(bridge, &device, &queue);
 
         // 2. Run egui_dock Multi-Viewport Studio UI pass
         let (full_output, tris, screen_desc) = {
@@ -16588,18 +17489,30 @@ mod mod_device_tests {
         assert!(!cfg.is_interactive_bare_launch());
 
         cfg.workbench_category = None;
+        cfg.schematic_index = Some(2);
+        assert!(!cfg.is_interactive_bare_launch());
+
+        cfg.schematic_index = None;
+        cfg.phase2_verify_demo = true;
+        assert!(!cfg.is_interactive_bare_launch());
+
+        cfg.phase2_verify_demo = false;
         cfg.open_workbench_drawer_on_settle = true;
         assert!(!cfg.is_interactive_bare_launch());
     }
 
     #[test]
-    fn parse_workbench_category_covers_all_ten_categories() {
-        use super::parse_workbench_category;
+    fn parse_workbench_category_covers_all_thirteen_categories() {
+        use super::{equipment_slot_from_ordinal, parse_workbench_category};
+        use horizon_client::studio_host::StudioEquipmentSlot;
         use studio_editor::ui::WorkbenchCategory;
 
         let cases = [
             ("blocks", WorkbenchCategory::Blocks),
+            ("decor", WorkbenchCategory::Decor),
             ("Characters", WorkbenchCategory::Characters),
+            ("equipment", WorkbenchCategory::Equipment),
+            ("items", WorkbenchCategory::Items),
             ("SCHEMATICS", WorkbenchCategory::Schematics),
             ("props", WorkbenchCategory::Props),
             ("lights", WorkbenchCategory::Lights),
@@ -16613,6 +17526,16 @@ mod mod_device_tests {
             assert_eq!(parse_workbench_category(raw), Some(expected));
         }
         assert_eq!(parse_workbench_category("unknown"), None);
+
+        assert_eq!(equipment_slot_from_ordinal(0), StudioEquipmentSlot::MainHand);
+        assert_eq!(equipment_slot_from_ordinal(1), StudioEquipmentSlot::OffHand);
+        assert_eq!(equipment_slot_from_ordinal(2), StudioEquipmentSlot::Feet);
+        assert_eq!(equipment_slot_from_ordinal(3), StudioEquipmentSlot::Legs);
+        assert_eq!(equipment_slot_from_ordinal(4), StudioEquipmentSlot::Chest);
+        assert_eq!(equipment_slot_from_ordinal(5), StudioEquipmentSlot::Head);
+        assert_eq!(equipment_slot_from_ordinal(6), StudioEquipmentSlot::Body);
+        assert_eq!(equipment_slot_from_ordinal(7), StudioEquipmentSlot::Saddle);
+        assert_eq!(equipment_slot_from_ordinal(99), StudioEquipmentSlot::MainHand);
     }
 
     #[test]

@@ -7,14 +7,15 @@
 
 #![allow(dead_code)]
 
-use glam::{Mat3, Mat4, Quat, Vec3};
+use glam::{IVec3, Mat3, Mat4, Quat, Vec3};
 use horizon_client_render::mesher::Vertex;
 use studio_cinematics::{ActorVisualFx, LightKind, ParticleEmitter, ParticleKind, SceneLight};
 use studio_rigging::{
     PosedCube,
     skin::{SkinAtlas, SkinPart},
 };
-use studio_timeline::{BoneId, CameraPose, EvaluatedBone, EvaluatedMeshPart, Sequence};
+use studio_timeline::{ActorEquipment, BoneId, CameraPose, EvaluatedBone, EvaluatedMeshPart, Sequence};
+use studio_world::Schematic;
 
 /// Full bright lightmap value `(sky = 15, block = 15)` in Horizon's 16x fixed-point encoding.
 pub const FULL_BRIGHT_LIGHT: u32 = (15 << 4) | ((15 << 4) << 8);
@@ -9687,6 +9688,610 @@ pub fn push_cave_fall_set_and_vfx(
     }
 }
 
+/// Transforms a Horizon `item_preview_mesh` vertex slice by `world_mat` and rebases positions
+/// relative to `cam_pos`, appending ready-to-render quads directly into `extra_entity_verts`.
+///
+/// Uses the inverse-transpose normal matrix so non-uniform scales (such as flat 2D item cards)
+/// retain crisp outward lighting normals while preserving Horizon's back-face culling flag.
+pub fn push_transformed_item_mesh(
+    out: &mut Vec<Vertex>,
+    verts: &[Vertex],
+    world_mat: Mat4,
+    cam_pos: Vec3,
+) {
+    if verts.is_empty() {
+        return;
+    }
+    let m3 = Mat3::from_mat4(world_mat);
+    let normal_mat = if m3.determinant().abs() > 1e-8 {
+        m3.inverse().transpose()
+    } else {
+        m3
+    };
+    out.reserve(verts.len());
+    for v in verts {
+        let wp = world_mat.transform_point3(Vec3::from_array(v.pos));
+        if !wp.is_finite() {
+            continue;
+        }
+        let n_in = Vec3::new(
+            f32::from(v.normal[0]),
+            f32::from(v.normal[1]),
+            f32::from(v.normal[2]),
+        );
+        let packed_n = if n_in.length_squared() > 0.5 {
+            let n_out = (normal_mat * n_in).normalize_or(Vec3::Y);
+            [
+                (n_out.x * 127.0).round().clamp(-127.0, 127.0) as i8,
+                (n_out.y * 127.0).round().clamp(-127.0, 127.0) as i8,
+                (n_out.z * 127.0).round().clamp(-127.0, 127.0) as i8,
+                v.normal[3],
+            ]
+        } else {
+            v.normal
+        };
+        out.push(Vertex {
+            pos: (wp - cam_pos).to_array(),
+            uv: v.uv,
+            layer: v.layer,
+            color: v.color,
+            light: if v.light == 0 { FULL_BRIGHT_LIGHT } else { v.light },
+            normal: packed_n,
+            glint_uv: v.glint_uv,
+        });
+    }
+}
+
+/// Returns `true` when `item_id` is a handheld weapon/tool/rod whose sprite diagonal should align
+/// forward-upward in the actor's grip plane (`YZ`).
+fn is_handheld_tool_or_weapon(bare: &str) -> bool {
+    bare.ends_with("_sword")
+        || bare.ends_with("_axe")
+        || bare.ends_with("_pickaxe")
+        || bare.ends_with("_shovel")
+        || bare.ends_with("_hoe")
+        || bare.ends_with("_rod")
+        || bare.ends_with("_torch")
+        || matches!(
+            bare,
+            "trident"
+                | "mace"
+                | "bow"
+                | "crossbow"
+                | "torch"
+                | "stick"
+                | "bone"
+                | "shears"
+                | "spyglass"
+                | "brush"
+                | "flint_and_steel"
+                | "carrot_on_a_stick"
+                | "warped_fungus_on_a_stick"
+                | "lead"
+        )
+}
+
+/// Returns `true` when `item_id` mounted in the `Head` equipment slot should be rendered via its
+/// real 3D `item_preview_mesh` (e.g. `carved_pumpkin`, `skeleton_skull`, `zombie_head`, blocks)
+/// rather than synthetic layered Minecraft helmet plates.
+pub fn is_non_helmet_head_item(item_id: &str) -> bool {
+    let lower = item_id.trim().to_ascii_lowercase();
+    let bare = lower
+        .rsplit_once(':')
+        .map(|(_, r)| r)
+        .unwrap_or(lower.as_str());
+    !(bare.ends_with("_helmet") || bare.ends_with("_cap") || bare == "turtle_helmet")
+}
+
+/// Computes the canonical local-space transform for a held item mounted at
+/// `bone.hand_socket_world_matrix()` (`RightArm` main hand or `LeftArm` off hand).
+pub fn held_item_local_matrix(
+    item_id: &str,
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+    is_offhand: bool,
+) -> Mat4 {
+    let lower = item_id.trim().to_ascii_lowercase();
+    let bare = lower
+        .rsplit_once(':')
+        .map(|(_, r)| r)
+        .unwrap_or(lower.as_str());
+    let extents = (Vec3::from_array(bounds_max) - Vec3::from_array(bounds_min)).abs();
+    let max_dim = extents.max_element().max(0.15);
+
+    if bare == "shield" {
+        let side = if is_offhand { 1.0f32 } else { -1.0f32 };
+        let scale = (0.94 / max_dim).clamp(0.75, 1.85);
+        return Mat4::from_translation(Vec3::new(side * 0.14, 0.10, 0.14))
+            * Mat4::from_rotation_y(side * 0.42)
+            * Mat4::from_rotation_x(0.08)
+            * Mat4::from_scale(Vec3::splat(scale));
+    }
+
+    if is_handheld_tool_or_weapon(bare) {
+        let scale = (0.84 / max_dim).clamp(0.58, 1.65);
+        return Mat4::from_translation(Vec3::new(0.0, 0.06, 0.24))
+            * Mat4::from_rotation_x(0.36)
+            * Mat4::from_rotation_y(-std::f32::consts::FRAC_PI_2)
+            * Mat4::from_scale(Vec3::splat(scale));
+    }
+
+    let scale = (0.44 / max_dim).clamp(0.45, 1.15);
+    Mat4::from_translation(Vec3::new(0.0, 0.04, 0.14))
+        * Mat4::from_rotation_x(0.18)
+        * Mat4::from_scale(Vec3::splat(scale))
+}
+
+/// Computes the world-space transform for a non-helmet item (`carved_pumpkin`, `skeleton_skull`,
+/// `creeper_head`, etc.) mounted cleanly over a rigged actor's `BoneId::Head`.
+pub fn head_mounted_item_world_matrix(
+    head_bone: &EvaluatedBone,
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+) -> Mat4 {
+    let extents = (Vec3::from_array(bounds_max) - Vec3::from_array(bounds_min)).abs();
+    let max_dim = extents.max_element().max(0.15);
+    let scale = (0.58 / max_dim).clamp(0.45, 1.35);
+    head_bone.world_matrix
+        * Mat4::from_translation(Vec3::new(0.0, 0.26, 0.0))
+        * Mat4::from_scale(Vec3::splat(scale))
+}
+
+/// Returns `(primary_rgb, highlight_rgb, trim_rgb)` for a Minecraft armor tier ID.
+fn armor_material_colors(item_id: &str) -> ([f32; 3], [f32; 3], [f32; 3]) {
+    let lower = item_id.trim().to_ascii_lowercase();
+    let bare = lower
+        .rsplit_once(':')
+        .map(|(_, r)| r)
+        .unwrap_or(lower.as_str());
+
+    if bare.contains("netherite") {
+        ([0.29, 0.26, 0.29], [0.43, 0.39, 0.44], [0.18, 0.16, 0.19])
+    } else if bare.contains("diamond") {
+        ([0.24, 0.84, 0.82], [0.54, 0.96, 0.94], [0.14, 0.56, 0.60])
+    } else if bare.contains("gold") {
+        ([0.96, 0.80, 0.22], [1.00, 0.93, 0.52], [0.72, 0.52, 0.10])
+    } else if bare.contains("iron") {
+        ([0.82, 0.84, 0.87], [0.95, 0.96, 0.98], [0.54, 0.56, 0.60])
+    } else if bare.contains("chainmail") {
+        ([0.62, 0.65, 0.69], [0.78, 0.80, 0.84], [0.38, 0.40, 0.44])
+    } else if bare.contains("leather") {
+        ([0.60, 0.38, 0.23], [0.74, 0.50, 0.32], [0.42, 0.25, 0.14])
+    } else if bare.contains("turtle") {
+        ([0.28, 0.72, 0.36], [0.48, 0.86, 0.52], [0.17, 0.48, 0.24])
+    } else if bare.contains("copper") {
+        if bare.contains("oxidized") {
+            ([0.32, 0.66, 0.56], [0.48, 0.80, 0.70], [0.22, 0.48, 0.42])
+        } else if bare.contains("weathered") {
+            ([0.44, 0.62, 0.48], [0.58, 0.76, 0.60], [0.30, 0.44, 0.34])
+        } else {
+            ([0.82, 0.46, 0.30], [0.95, 0.62, 0.42], [0.56, 0.30, 0.19])
+        }
+    } else if bare.contains("elytra") {
+        ([0.55, 0.56, 0.64], [0.74, 0.76, 0.82], [0.32, 0.33, 0.40])
+    } else {
+        ([0.74, 0.76, 0.80], [0.88, 0.90, 0.94], [0.48, 0.50, 0.56])
+    }
+}
+
+/// Emits a directionally shaded 3D armor plate cuboid so plates read with sculptural depth.
+#[inline]
+fn push_armor_box(
+    out: &mut Vec<Vertex>,
+    transform: Mat4,
+    size: Vec3,
+    rgb: [f32; 3],
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) {
+    // 0: +Z Front, 1: -Z Back, 2: +X Left, 3: -X Right, 4: +Y Top, 5: -Y Bottom
+    const FACE_SHADE: [f32; 6] = [0.96, 0.86, 0.82, 0.82, 1.05, 0.68];
+    let face_colors = FACE_SHADE.map(|k| {
+        pack_rgba8(
+            (rgb[0] * k).min(1.0),
+            (rgb[1] * k).min(1.0),
+            (rgb[2] * k).min(1.0),
+            1.0,
+        )
+    });
+    push_entity_box_face_colors(
+        out,
+        transform,
+        size,
+        cam_pos,
+        [white_uv; 6],
+        face_colors,
+        FULL_BRIGHT_LIGHT,
+    );
+}
+
+/// Builds crisp Minecraft-proportioned layered 3D armor geometry (Helmet, Chestplate + shoulder
+/// pauldrons / twin angled Elytra wings, Leggings, and Boots) attached directly to a rigged
+/// actor's evaluated skeleton `bones`.
+///
+/// Non-helmet head items (e.g. `carved_pumpkin`, `skeleton_skull`) are intentionally skipped here
+/// so the caller can render their authentic `item_preview_mesh` via [`head_mounted_item_world_matrix`].
+pub fn build_actor_armor_vertices(
+    out: &mut Vec<Vertex>,
+    bones: &[EvaluatedBone],
+    equipment: &ActorEquipment,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) {
+    let find_bone = |id: BoneId| -> Option<&EvaluatedBone> { bones.iter().find(|b| b.id == id) };
+
+    // 1. Helmet (open-face Minecraft helm with crown, backplate, cheek guards, nose bridge & brow trim)
+    if let Some(head_id) = equipment.head.as_deref()
+        && !is_non_helmet_head_item(head_id)
+        && let Some(head) = find_bone(BoneId::Head)
+    {
+        let (primary, highlight, trim) = armor_material_colors(head_id);
+        let m = head.world_matrix;
+        // Crown cap
+        push_armor_box(
+            out,
+            m * Mat4::from_translation(Vec3::new(0.0, 0.455, 0.0)),
+            Vec3::new(0.585, 0.19, 0.585),
+            primary,
+            white_uv,
+            cam_pos,
+        );
+        // Back skull plate
+        push_armor_box(
+            out,
+            m * Mat4::from_translation(Vec3::new(0.0, 0.255, -0.25)),
+            Vec3::new(0.585, 0.54, 0.09),
+            primary,
+            white_uv,
+            cam_pos,
+        );
+        // Left & right cheek/temple guards (leave eyes & mouth cleanly visible)
+        for sign in [-1.0f32, 1.0] {
+            push_armor_box(
+                out,
+                m * Mat4::from_translation(Vec3::new(sign * 0.252, 0.255, 0.01)),
+                Vec3::new(0.088, 0.50, 0.48),
+                primary,
+                white_uv,
+                cam_pos,
+            );
+        }
+        // Center nose-bridge visor guard + brow rim
+        push_armor_box(
+            out,
+            m * Mat4::from_translation(Vec3::new(0.0, 0.34, 0.265)),
+            Vec3::new(0.105, 0.165, 0.075),
+            highlight,
+            white_uv,
+            cam_pos,
+        );
+        push_armor_box(
+            out,
+            m * Mat4::from_translation(Vec3::new(0.0, 0.385, 0.0)),
+            Vec3::new(0.60, 0.06, 0.60),
+            trim,
+            white_uv,
+            cam_pos,
+        );
+    }
+
+    // 2. Chestplate (+ shoulder pauldrons on arms) OR twin angled Elytra wings on Body
+    if let Some(chest_id) = equipment.chest.as_deref()
+        && let Some(body) = find_bone(BoneId::Body)
+    {
+        let (primary, highlight, trim) = armor_material_colors(chest_id);
+        let lower = chest_id.to_ascii_lowercase();
+        if lower.contains("elytra") {
+            for sign in [-1.0f32, 1.0] {
+                let wing_mat = body.world_matrix
+                    * Mat4::from_translation(Vec3::new(sign * 0.19, 0.66, -0.17))
+                    * Mat4::from_rotation_x(-0.24)
+                    * Mat4::from_rotation_z(sign * 0.26)
+                    * Mat4::from_translation(Vec3::new(sign * 0.08, -0.42, -0.02));
+                push_armor_box(
+                    out,
+                    wing_mat,
+                    Vec3::new(0.36, 0.90, 0.055),
+                    primary,
+                    white_uv,
+                    cam_pos,
+                );
+                push_armor_box(
+                    out,
+                    wing_mat * Mat4::from_translation(Vec3::new(sign * 0.02, 0.04, -0.025)),
+                    Vec3::new(0.24, 0.72, 0.03),
+                    highlight,
+                    white_uv,
+                    cam_pos,
+                );
+                push_armor_box(
+                    out,
+                    wing_mat * Mat4::from_translation(Vec3::new(sign * 0.165, 0.0, 0.0)),
+                    Vec3::new(0.05, 0.90, 0.065),
+                    trim,
+                    white_uv,
+                    cam_pos,
+                );
+            }
+        } else {
+            let m = body.world_matrix;
+            // Main torso cuirass
+            push_armor_box(
+                out,
+                m * Mat4::from_translation(Vec3::new(0.0, 0.39, 0.0)),
+                Vec3::new(0.575, 0.72, 0.325),
+                primary,
+                white_uv,
+                cam_pos,
+            );
+            // Front sternum crest highlight
+            push_armor_box(
+                out,
+                m * Mat4::from_translation(Vec3::new(0.0, 0.49, 0.165)),
+                Vec3::new(0.40, 0.30, 0.045),
+                highlight,
+                white_uv,
+                cam_pos,
+            );
+            // Waist strap & collar trim
+            push_armor_box(
+                out,
+                m * Mat4::from_translation(Vec3::new(0.0, 0.095, 0.0)),
+                Vec3::new(0.59, 0.105, 0.34),
+                trim,
+                white_uv,
+                cam_pos,
+            );
+            push_armor_box(
+                out,
+                m * Mat4::from_translation(Vec3::new(0.0, 0.735, 0.0)),
+                Vec3::new(0.38, 0.055, 0.34),
+                trim,
+                white_uv,
+                cam_pos,
+            );
+
+            // Shoulder pauldrons attached to RightArm & LeftArm
+            for arm_id in [BoneId::RightArm, BoneId::LeftArm] {
+                if let Some(arm) = find_bone(arm_id) {
+                    push_armor_box(
+                        out,
+                        arm.world_matrix * Mat4::from_translation(Vec3::new(0.0, -0.025, 0.0)),
+                        Vec3::new(0.315, 0.35, 0.315),
+                        primary,
+                        white_uv,
+                        cam_pos,
+                    );
+                    push_armor_box(
+                        out,
+                        arm.world_matrix * Mat4::from_translation(Vec3::new(0.0, 0.13, 0.0)),
+                        Vec3::new(0.338, 0.078, 0.338),
+                        trim,
+                        white_uv,
+                        cam_pos,
+                    );
+                }
+            }
+        }
+    }
+
+    // 3. Leggings (pelvis belt + front buckle on Body, upper thigh greaves on RightLeg / LeftLeg)
+    if let Some(legs_id) = equipment.legs.as_deref() {
+        let (primary, highlight, trim) = armor_material_colors(legs_id);
+        if let Some(body) = find_bone(BoneId::Body) {
+            push_armor_box(
+                out,
+                body.world_matrix * Mat4::from_translation(Vec3::new(0.0, 0.075, 0.0)),
+                Vec3::new(0.555, 0.21, 0.305),
+                primary,
+                white_uv,
+                cam_pos,
+            );
+            push_armor_box(
+                out,
+                body.world_matrix * Mat4::from_translation(Vec3::new(0.0, 0.095, 0.155)),
+                Vec3::new(0.13, 0.10, 0.045),
+                highlight,
+                white_uv,
+                cam_pos,
+            );
+        }
+        for leg_id in [BoneId::RightLeg, BoneId::LeftLeg] {
+            if let Some(leg) = find_bone(leg_id) {
+                push_armor_box(
+                    out,
+                    leg.world_matrix * Mat4::from_translation(Vec3::new(0.0, -0.215, 0.0)),
+                    Vec3::new(0.295, 0.43, 0.295),
+                    primary,
+                    white_uv,
+                    cam_pos,
+                );
+                push_armor_box(
+                    out,
+                    leg.world_matrix * Mat4::from_translation(Vec3::new(0.0, -0.40, 0.0)),
+                    Vec3::new(0.308, 0.06, 0.308),
+                    trim,
+                    white_uv,
+                    cam_pos,
+                );
+            }
+        }
+    }
+
+    // 4. Boots (distal shin cuff + reinforced sole/toe on RightLeg / LeftLeg, follows knee bend!)
+    if let Some(feet_id) = equipment.feet.as_deref() {
+        let (primary, _highlight, trim) = armor_material_colors(feet_id);
+        for leg_id in [BoneId::RightLeg, BoneId::LeftLeg] {
+            if let Some(leg) = find_bone(leg_id) {
+                let knee_mat = leg
+                    .lower_world_matrix
+                    .unwrap_or_else(|| leg.world_matrix * Mat4::from_translation(Vec3::new(0.0, -0.375, 0.0)));
+                push_armor_box(
+                    out,
+                    knee_mat * Mat4::from_translation(Vec3::new(0.0, -0.21, 0.0)),
+                    Vec3::new(0.32, 0.31, 0.32),
+                    primary,
+                    white_uv,
+                    cam_pos,
+                );
+                push_armor_box(
+                    out,
+                    knee_mat * Mat4::from_translation(Vec3::new(0.0, -0.065, 0.0)),
+                    Vec3::new(0.335, 0.065, 0.335),
+                    trim,
+                    white_uv,
+                    cam_pos,
+                );
+                push_armor_box(
+                    out,
+                    knee_mat * Mat4::from_translation(Vec3::new(0.0, -0.34, 0.015)),
+                    Vec3::new(0.328, 0.085, 0.35),
+                    trim,
+                    white_uv,
+                    cam_pos,
+                );
+            }
+        }
+    }
+}
+
+/// Appends a crisp 3D Smart Auto-Snap highlight wireframe box (`world_pos`, `half_extents * 2`)
+/// and optional outward surface normal tick arrow into `debug_lines_on_top`.
+pub fn push_auto_snap_reticle(
+    out: &mut Vec<[f32; 8]>,
+    world_pos: Vec3,
+    half_extents: Vec3,
+    normal: Option<Vec3>,
+    is_valid: bool,
+    cam_pos: Vec3,
+) {
+    let box_argb = if is_valid { 0xFF4C_E680 } else { 0xFFFF_5A5A };
+    let size = (half_extents * 2.0).max(Vec3::splat(0.08));
+    push_wire_box(out, world_pos, size, cam_pos, box_argb, 2.5);
+
+    if let Some(raw_n) = normal {
+        let n = raw_n.normalize_or_zero();
+        if n.length_squared() > 0.5 {
+            let arrow_argb = if is_valid { 0xFFFF_E048 } else { 0xFFFF_5A5A };
+            let tip = world_pos + n * 0.65;
+            push_line(out, world_pos, tip, cam_pos, arrow_argb, 2.6);
+            let up_hint = if n.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+            let side = n.cross(up_hint).normalize_or(Vec3::X);
+            let ortho = n.cross(side).normalize_or(Vec3::Z);
+            let head_base = tip - n * 0.16;
+            push_line(out, tip, head_base + side * 0.10, cam_pos, arrow_argb, 2.2);
+            push_line(out, tip, head_base - side * 0.10, cam_pos, arrow_argb, 2.2);
+            push_line(out, tip, head_base + ortho * 0.10, cam_pos, arrow_argb, 2.2);
+            push_line(out, tip, head_base - ortho * 0.10, cam_pos, arrow_argb, 2.2);
+        }
+    } else if !is_valid {
+        // Crossed X through invalid placement volume so rejection is unmistakable in 3D
+        let h = size * 0.45;
+        push_line(
+            out,
+            world_pos + Vec3::new(-h.x, -h.y, -h.z),
+            world_pos + Vec3::new(h.x, h.y, h.z),
+            cam_pos,
+            box_argb,
+            2.2,
+        );
+        push_line(
+            out,
+            world_pos + Vec3::new(h.x, -h.y, -h.z),
+            world_pos + Vec3::new(-h.x, h.y, h.z),
+            cam_pos,
+            box_argb,
+            2.2,
+        );
+    }
+}
+
+/// Appends translucent cyan-tinted ghost block quads for surface voxels of `schem` (capped at
+/// 600 voxels) into `additive_out` so `VoxelEditTool::SchematicPaste` displays the real 3D
+/// structure silhouette while hovering in the world.
+pub fn push_schematic_paste_ghost(
+    additive_out: &mut Vec<Vertex>,
+    schem: &Schematic,
+    anchor_cell: IVec3,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) {
+    const MAX_GHOST_VOXELS: usize = 600;
+    if schem.voxels.is_empty() {
+        return;
+    }
+
+    let occupied: std::collections::HashSet<(u16, u16, u16)> = schem
+        .voxels
+        .iter()
+        .map(|&[x, y, z, _]| (x, y, z))
+        .collect();
+
+    let mut surface: Vec<[u16; 4]> = Vec::with_capacity(schem.voxels.len().min(MAX_GHOST_VOXELS));
+    for &v in &schem.voxels {
+        let [x, y, z, _] = v;
+        let is_interior = x > 0
+            && y > 0
+            && z > 0
+            && occupied.contains(&(x - 1, y, z))
+            && occupied.contains(&(x + 1, y, z))
+            && occupied.contains(&(x, y - 1, z))
+            && occupied.contains(&(x, y + 1, z))
+            && occupied.contains(&(x, y, z - 1))
+            && occupied.contains(&(x, y, z + 1));
+        if !is_interior {
+            surface.push(v);
+        }
+    }
+
+    let total = surface.len();
+    if total == 0 {
+        return;
+    }
+    let count = total.min(MAX_GHOST_VOXELS);
+    let anchor = anchor_cell.as_vec3();
+
+    for i in 0..count {
+        let idx = if total <= MAX_GHOST_VOXELS {
+            i
+        } else {
+            (i * total) / MAX_GHOST_VOXELS
+        };
+        let [vx, vy, vz, pid] = surface[idx];
+        let block_id = schem
+            .palette
+            .get(usize::from(pid))
+            .map(String::as_str)
+            .unwrap_or("minecraft:stone");
+        let lower = block_id.to_ascii_lowercase();
+        let (r, g, b, a) = if lower.contains("lantern")
+            || lower.contains("glowstone")
+            || lower.contains("torch")
+            || lower.contains("campfire")
+        {
+            (0.98, 0.80, 0.36, 0.34)
+        } else if lower.contains("planks") || lower.contains("log") || lower.contains("wood") {
+            (0.44, 0.78, 0.94, 0.24)
+        } else if lower.contains("leaves") || lower.contains("grass") {
+            (0.36, 0.88, 0.68, 0.24)
+        } else if lower.contains("wool") || lower.contains("glass") {
+            (0.62, 0.88, 1.00, 0.26)
+        } else {
+            (0.34, 0.72, 0.96, 0.24)
+        };
+        let center = anchor + Vec3::new(f32::from(vx) + 0.5, f32::from(vy) + 0.5, f32::from(vz) + 0.5);
+        push_entity_box_uv(
+            additive_out,
+            Mat4::from_translation(center),
+            Vec3::splat(0.96),
+            cam_pos,
+            [white_uv; 6],
+            pack_rgba8(r, g, b, a),
+            FULL_BRIGHT_LIGHT,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9932,5 +10537,78 @@ mod tests {
             // Continuous UV along V with zero seam jump
             assert!((quad_a[0].uv[1] - quad_b[3].uv[1]).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn actor_armor_and_elytra_emit_valid_quads() {
+        use studio_timeline::{ActorEquipment, RigTrack};
+
+        let rig = RigTrack::default();
+        let (_, bones) = rig.evaluate_full(0.0);
+        let white_uv = [0.0f32, 0.0, 0.01, 0.01];
+
+        let full_diamond = ActorEquipment {
+            head: Some("minecraft:diamond_helmet".to_string()),
+            chest: Some("minecraft:diamond_chestplate".to_string()),
+            legs: Some("minecraft:diamond_leggings".to_string()),
+            feet: Some("minecraft:diamond_boots".to_string()),
+            main_hand: Some("minecraft:netherite_sword".to_string()),
+            off_hand: Some("minecraft:shield".to_string()),
+        };
+        let mut verts = Vec::new();
+        build_actor_armor_vertices(&mut verts, &bones, &full_diamond, white_uv, Vec3::ZERO);
+        assert!(!verts.is_empty());
+        assert_eq!(verts.len() % 4, 0);
+        assert!(verts.iter().all(|v| v.pos.iter().all(|f| f.is_finite())));
+
+        // Elytra + carved_pumpkin (head skipped here for item_preview_mesh)
+        let elytra_equip = ActorEquipment {
+            head: Some("minecraft:carved_pumpkin".to_string()),
+            chest: Some("minecraft:elytra".to_string()),
+            ..Default::default()
+        };
+        let mut elytra_verts = Vec::new();
+        build_actor_armor_vertices(&mut elytra_verts, &bones, &elytra_equip, white_uv, Vec3::ZERO);
+        // 2 wings * 3 boxes * 24 verts = 144 verts
+        assert_eq!(elytra_verts.len(), 144);
+        assert!(is_non_helmet_head_item("minecraft:carved_pumpkin"));
+        assert!(!is_non_helmet_head_item("minecraft:diamond_helmet"));
+    }
+
+    #[test]
+    fn schematic_paste_ghost_culls_interior_and_caps_at_600() {
+        let mut schem = Schematic::empty("Huge Cube", [12, 12, 12]);
+        for x in 0..12 {
+            for y in 0..12 {
+                for z in 0..12 {
+                    schem.set_voxel(x, y, z, Some("minecraft:stone_bricks"));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        push_schematic_paste_ghost(
+            &mut out,
+            &schem,
+            IVec3::new(0, 64, 0),
+            [0.0, 0.0, 0.01, 0.01],
+            Vec3::ZERO,
+        );
+        // Capped at 600 voxels * 24 vertices = 14,400 vertices
+        assert_eq!(out.len(), 600 * 24);
+    }
+
+    #[test]
+    fn auto_snap_reticle_emits_box_and_normal_arrow() {
+        let mut lines = Vec::new();
+        push_auto_snap_reticle(
+            &mut lines,
+            Vec3::new(2.0, 65.5, -5.0),
+            Vec3::splat(0.5),
+            Some(Vec3::Z),
+            true,
+            Vec3::ZERO,
+        );
+        // 12 wire box edges + 1 shaft + 4 arrowhead barbs = 17 segments
+        assert_eq!(lines.len(), 17);
     }
 }

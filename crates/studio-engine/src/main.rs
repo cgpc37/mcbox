@@ -18,6 +18,7 @@ mod mc_sound_prepare;
 mod mod_native_assets;
 mod overlay_geometry;
 mod postfx_pass;
+pub mod schematic_preview_pass;
 mod standalone_export;
 mod world_project;
 
@@ -460,20 +461,32 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
             "--open-world-hub" => {
                 cfg.open_world_hub_on_settle = true;
             }
-            "--workbench-category" => {
-                let val = next_val(&mut i, "--workbench-category")?;
+            "--workbench-category" | "--workbench-tab" => {
+                let val = next_val(&mut i, arg)?;
                 let norm = val.trim().to_ascii_lowercase();
                 match norm.as_str() {
-                    "blocks" | "characters" | "schematics" | "props" | "lights"
-                    | "particles" | "cameras" | "audio" | "triggers" | "physics" => {
+                    "blocks" | "decor" | "special" | "special_blocks" | "characters" | "mobs"
+                    | "entities" | "equipment" | "armor" | "gear" | "items" | "weapons"
+                    | "tools" | "schematics" | "structures" | "props" | "lights" | "particles"
+                    | "cameras" | "audio" | "triggers" | "physics" => {
                         cfg.workbench_category = Some(norm);
                     }
                     other => {
                         return Err(format!(
-                            "Unknown --workbench-category `{other}` (expected blocks|characters|schematics|props|lights|particles|cameras|audio|triggers|physics)"
+                            "Unknown {arg} `{other}` (expected blocks|decor|characters|equipment|items|schematics|props|lights|particles|cameras|audio|triggers|physics)"
                         ));
                     }
                 }
+            }
+            "--schematic-index" => {
+                let val = next_val(&mut i, "--schematic-index")?;
+                let idx = val
+                    .parse::<usize>()
+                    .map_err(|_| format!("Invalid --schematic-index value `{val}`"))?;
+                cfg.schematic_index = Some(idx);
+            }
+            "--phase2-verify-demo" => {
+                cfg.phase2_verify_demo = true;
             }
             "--open-workbench-drawer" => {
                 cfg.open_workbench_drawer_on_settle = true;
@@ -695,7 +708,9 @@ fn print_help() {
            --cinematics-fx            Enable Cinema 4D dynamic lights & 35mm PostFX preset\n\
            --open-command-palette     Open the Ctrl+K Command Palette once the world settles\n\
            --open-world-hub           Open the 3-tab Project & Showcase Hub once the world settles\n\
-           --workbench-category <CAT> Select Creation Workbench category on settle (blocks|characters|schematics|props|lights|particles|cameras|audio|triggers|physics)\n\
+           --workbench-category <CAT> Select Creation Workbench category on settle (blocks|decor|characters|equipment|items|schematics|props|lights|particles|cameras|audio|triggers|physics; alias --workbench-tab)\n\
+           --schematic-index <N>      Select schematic library index N at startup for GPU structure preview\n\
+           --phase2-verify-demo       Stage Phase 2 equipment, armor stand, painting, glow item frame & hand-parenting demo in-world\n\
            --open-workbench-drawer    Open the floating Shift+A Creation Workbench drawer on settle\n\
            --smoke                    Automated GPU boot + multi-viewport smoke verification\n\
            --ui-screenshot <PNG>      Capture full Studio GPU window to PNG and exit cleanly\n\

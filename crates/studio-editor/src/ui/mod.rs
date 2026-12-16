@@ -18,6 +18,7 @@ pub mod graph_editor;
 pub mod inspector;
 pub mod mod_overlays;
 pub mod outliner;
+pub mod phase2_snap;
 pub mod placeholders;
 pub mod pose_library;
 pub mod schematics_panel;
@@ -35,6 +36,17 @@ pub use crate::entity_library::{
 };
 pub use audio_browser::{AudioBrowserTab, AudioBrowserUiState, AudioPickerTarget};
 pub use dope_sheet::{DopeKeyRef, DopeSheetState, DopeTrackId, KeyClipboard, TimelineMarker};
+pub use phase2_snap::{
+    AutoSnapPreview, AutoSnapState, AutoSnapTargetKind, CatalogItemEntry,
+    DEFAULT_ITEM_ORBIT_PITCH, DEFAULT_ITEM_ORBIT_YAW, DEFAULT_SCHEMATIC_ORBIT_PITCH,
+    DEFAULT_SCHEMATIC_ORBIT_YAW, DEFAULT_SCHEMATIC_ZOOM, ItemPreviewState, PaintingVariantEntry,
+    SceneItemProp, SchematicPreviewState, WallDecorKind, WorkbenchDragPayload,
+    actor_slot_to_protocol_ordinal, apply_auto_snap_drop, default_item_catalog,
+    default_painting_variants, equip_item_to_selected, equipment_slot_label_from_ordinal,
+    equipment_slot_ordinal_for_item, horizontal_facing_from_normal, normalize_item_id,
+    pretty_item_display_name, resolve_auto_snap_target, resolve_wall_decor_block_state,
+    schematic_preview_key, schematic_thumb_key, surface_name_from_normal,
+};
 pub use pose_library::{PoseLibrary, PosePreset};
 pub use theme::apply_theme;
 pub use viewport_overlays::{AxisView, axis_snap_yaw_pitch, draw_block_icon, snap_camera_to_axis};
@@ -420,6 +432,8 @@ pub enum Selection {
     AudioClip(u64),
     /// An audio track lane selected in the Timeline Dope Sheet or Outliner (by stable track ID).
     AudioTrack(u64),
+    /// A 3D Minecraft Item Prop placed in the Studio scene (index into `StudioState::item_props`).
+    ItemProp(usize),
 }
 
 /// One-click flagship MC Rust Studio showcase experiences launchable from the top toolbar.
@@ -1198,6 +1212,36 @@ pub enum StudioCommand {
     /// Loads a user-supplied `.ttf` / `.otf` font file and activates `InGameUiFontMode::CustomTtf`.
     LoadInGameFontFile(PathBuf),
     LoadExperience(PathBuf),
+    /// Equips or clears an equipment slot (`0=MainHand..7=Saddle`) on a live MC 26.3 entity.
+    EquipLiveEntity {
+        entity_id: u32,
+        slot_ordinal: u8,
+        item_id: Option<String>,
+    },
+    /// Sets or clears the displayed item & rotation (`0..8`) on a live Item Frame / Glow Item Frame.
+    SetItemFrameItem {
+        entity_id: u32,
+        item_id: Option<String>,
+        rotation: u8,
+    },
+    /// Summons a live Minecraft 26.3 Painting onto `support_cell`'s vertical wall face `facing`.
+    SummonPainting {
+        support_cell: IVec3,
+        facing: IVec3,
+        variant: String,
+    },
+    /// Summons a live Item Frame or Glow Item Frame onto any face (`±X`, `±Y`, `±Z`) of `support_cell`.
+    SummonItemFrame {
+        support_cell: IVec3,
+        facing: IVec3,
+        glowing: bool,
+        item_id: Option<String>,
+    },
+    /// Summons a live Minecraft 26.3 Armor Stand at `pos` oriented with `yaw` degrees.
+    SummonArmorStand {
+        pos: Vec3,
+        yaw: f32,
+    },
 }
 
 /// UI summary of a locally imported Java `.jar` content mod (never redistributed by Studio).
@@ -1234,6 +1278,8 @@ pub struct PlacedModel {
     pub rotation_deg: Vec3,
     /// Optional GPU atlas slot name when the `.bbmodel` includes an embedded PNG texture.
     pub texture_slot: Option<String>,
+    pub parent_track: studio_timeline::ParentConstraintTrack,
+    pub transform_track: studio_timeline::ObjectTransformTrack,
 }
 
 /// Smooth runtime locomotion animation for `LogicEffect::MoveNpc`.
@@ -1402,6 +1448,28 @@ pub struct StudioState {
     pub entity_thumbnail_requests: Vec<String>,
     pub dungeons_hero_preview_texture: Option<egui::TextureId>,
     pub dungeons_hero_preview_request: Option<(String, f32, f32)>,
+    /// Real GPU Minecraft 26.3 Structure Preview & 40×40 Library Thumbnail bridge state.
+    pub schematic_preview: SchematicPreviewState,
+    /// Live Minecraft 26.3 item catalog (curated vanilla starter list replaced by `bridge.list_items()`).
+    pub item_catalog: Vec<CatalogItemEntry>,
+    /// Live Minecraft 26.3 painting variants (populated by `bridge.list_painting_variants()`).
+    pub painting_variants: Vec<PaintingVariantEntry>,
+    /// Real GPU 3D Item / Equipment preview bridge state.
+    pub item_preview: ItemPreviewState,
+    /// Standalone 3D Minecraft Item Props placed in the scene (supports 3D/Bounce/Spin + Parenting).
+    pub item_props: Vec<SceneItemProp>,
+    /// Monotonic ID allocator for `item_props`.
+    pub next_item_prop_id: u64,
+    /// Dynamic zero-jump parenting tracks for Lights (`"light:<id>"`) and Particles (`"particle:<id>"`).
+    pub object_parenting: BTreeMap<
+        String,
+        (
+            studio_timeline::ParentConstraintTrack,
+            studio_timeline::ObjectTransformTrack,
+        ),
+    >,
+    /// Smart Context-Aware Auto-Snap drag & click-to-place state for the 3D Viewport.
+    pub auto_snap: AutoSnapState,
     /// Configurable rigid-body block & articulated 6-limb ragdoll physics world.
     pub physics_world: PhysicsSimWorld,
     /// Visual Twine-style Dialogue Tree, editor state, live runtime, and typewriter animation clock.
@@ -1729,6 +1797,14 @@ impl Default for StudioState {
             entity_thumbnail_requests: Vec::new(),
             dungeons_hero_preview_texture: None,
             dungeons_hero_preview_request: None,
+            schematic_preview: SchematicPreviewState::default(),
+            item_catalog: default_item_catalog(),
+            painting_variants: default_painting_variants(),
+            item_preview: ItemPreviewState::default(),
+            item_props: Vec::new(),
+            next_item_prop_id: 1,
+            object_parenting: BTreeMap::new(),
+            auto_snap: AutoSnapState::default(),
             physics_world: PhysicsSimWorld::new(),
             dialogue_tree: DialogueTree::demo_twine_story(),
             dialogue_tree_editor: DialogueTreeEditorState::new(),
@@ -2493,6 +2569,14 @@ impl StudioState {
                     .unwrap_or("Audio Track");
                 format!("Sel: Track '{name}'")
             }
+            Selection::ItemProp(idx) => {
+                let name = self
+                    .item_props
+                    .get(idx)
+                    .map(|p| p.name.as_str())
+                    .unwrap_or("Item Prop");
+                format!("Sel: Item '{name}'")
+            }
         }
     }
 
@@ -3201,6 +3285,25 @@ impl StudioState {
                     self.status_message = format!("Duplicated audio clip -> #{new_id}");
                 }
             }
+            Selection::ItemProp(idx) => {
+                if let Some(mut copy) = self.item_props.get(idx).cloned() {
+                    self.begin_doc_edit("Duplicate Item Prop");
+                    let id = self.next_item_prop_id.max(1);
+                    self.next_item_prop_id = id.saturating_add(1);
+                    copy.id = id;
+                    copy.name = format!("{} Copy", copy.name);
+                    copy.position += offset;
+                    copy.parent_track.clear();
+                    copy.transform_track = studio_timeline::ObjectTransformTrack::default();
+                    let name = copy.name.clone();
+                    self.item_props.push(copy);
+                    let new_idx = self.item_props.len() - 1;
+                    self.set_single_selection(Selection::ItemProp(new_idx));
+                    self.sync_extensions_to_sequence();
+                    self.commit_doc_edit();
+                    self.status_message = format!("Duplicated item prop '{name}' (+1.5 X)");
+                }
+            }
             _ => {}
         }
     }
@@ -3304,6 +3407,15 @@ impl StudioState {
                     self.commit_doc_edit();
                     self.status_message = format!("Deleted audio track '{}'", removed.name);
                 }
+            }
+            Selection::ItemProp(idx) if idx < self.item_props.len() => {
+                self.begin_doc_edit("Delete Item Prop");
+                let removed = self.item_props.remove(idx);
+                self.selection = Selection::WorldStage;
+                self.selection_set.set_only(Selection::WorldStage);
+                self.sync_extensions_to_sequence();
+                self.commit_doc_edit();
+                self.status_message = format!("Deleted item prop '{}'", removed.name);
             }
             _ => {}
         }
@@ -3418,18 +3530,12 @@ impl StudioState {
                 (self.sequence.trigger.size.length() * 1.4).clamp(6.0, 32.0),
             ),
             Selection::SceneLight(idx) => self
-                .cinematics
-                .lighting
-                .lights
-                .get(idx)
-                .map(|l| (l.position, 8.0))
+                .evaluate_light_world_pose(idx, t as f32)
+                .map(|(p, _)| (p, 8.0))
                 .unwrap_or((self.world_spawn, 12.0)),
             Selection::ParticleEmitter(idx) => self
-                .cinematics
-                .lighting
-                .emitters
-                .get(idx)
-                .map(|e| (e.position, 7.5))
+                .evaluate_particle_world_pose(idx, t as f32)
+                .map(|(p, _)| (p, 7.5))
                 .unwrap_or((self.world_spawn, 12.0)),
             Selection::Interaction(idx) => self
                 .npc_world
@@ -3444,9 +3550,12 @@ impl StudioState {
                 })
                 .unwrap_or((self.world_spawn, 12.0)),
             Selection::CustomModel(idx) => self
-                .custom_models
-                .get(idx)
-                .map(|m| (m.position + Vec3::new(0.0, 0.8, 0.0), 6.5))
+                .evaluate_custom_model_world_pose(idx, t as f32)
+                .map(|(p, _)| (p + Vec3::new(0.0, 0.8, 0.0), 6.5))
+                .unwrap_or((self.world_spawn, 12.0)),
+            Selection::ItemProp(idx) => self
+                .evaluate_item_prop_world_pose(idx, t as f32)
+                .map(|(p, _)| (p, 4.5))
                 .unwrap_or((self.world_spawn, 12.0)),
             Selection::LiveEntity(id) => self
                 .telemetry
@@ -3909,6 +4018,8 @@ impl StudioState {
             position: world_pos,
             rotation_deg: Vec3::ZERO,
             texture_slot: template.texture_slot,
+            parent_track: studio_timeline::ParentConstraintTrack::default(),
+            transform_track: studio_timeline::ObjectTransformTrack::default(),
         });
         let idx = self.custom_models.len() - 1;
         self.selection = Selection::CustomModel(idx);
@@ -4127,6 +4238,8 @@ impl StudioState {
             position: pos,
             rotation_deg: Vec3::ZERO,
             texture_slot: None,
+            parent_track: studio_timeline::ParentConstraintTrack::default(),
+            transform_track: studio_timeline::ObjectTransformTrack::default(),
         });
         let idx = self.custom_models.len() - 1;
         self.selection = Selection::CustomModel(idx);
@@ -4137,6 +4250,467 @@ impl StudioState {
             pos.x, pos.y, pos.z
         );
         idx
+    }
+
+    /// Inserts a standalone 3D Minecraft Item Prop (`SceneItemProp`) at `pos` and returns its index.
+    pub fn insert_item_prop_at(
+        &mut self,
+        item_id: &str,
+        pos: Vec3,
+        is_3d: bool,
+        bounce: bool,
+        spin: bool,
+    ) -> usize {
+        let normalized = normalize_item_id(item_id);
+        let id = self.next_item_prop_id.max(1);
+        self.next_item_prop_id = id.saturating_add(1);
+        let name = pretty_item_display_name(&normalized);
+        self.item_props.push(SceneItemProp {
+            id,
+            name,
+            item_id: normalized,
+            position: pos,
+            rotation_deg: Vec3::ZERO,
+            scale: 1.0,
+            is_3d,
+            bounce,
+            spin,
+            parent_track: studio_timeline::ParentConstraintTrack::default(),
+            transform_track: studio_timeline::ObjectTransformTrack::default(),
+        });
+        let idx = self.item_props.len() - 1;
+        self.selection = Selection::ItemProp(idx);
+        self.selection_set.set_only(Selection::ItemProp(idx));
+        self.voxel.enabled = false;
+        self.gizmo_mode = GizmoMode::Translate;
+        idx
+    }
+
+    /// Canonical `object_parenting` key for a [`SceneLight`] (`"light:<id>"`).
+    pub fn object_parenting_key_for_light(light_id: u32) -> String {
+        format!("light:{light_id}")
+    }
+
+    /// Canonical `object_parenting` key for a [`studio_cinematics::ParticleEmitter`] (`"particle:<id>"`).
+    pub fn object_parenting_key_for_particle(emitter_id: u32) -> String {
+        format!("particle:{emitter_id}")
+    }
+
+    /// Evaluates the world-space `(position, rotation_deg)` of `item_props[idx]` at `time_s`.
+    pub fn evaluate_item_prop_world_pose(&self, idx: usize, time_s: f32) -> Option<(Vec3, Vec3)> {
+        let prop = self.item_props.get(idx)?;
+        Some(studio_timeline::evaluate_attached_transform(
+            prop.position,
+            prop.rotation_deg,
+            &prop.transform_track,
+            &prop.parent_track,
+            &self.sequence,
+            time_s,
+        ))
+    }
+
+    /// Evaluates the world-space `(position, rotation_deg)` of `custom_models[idx]` at `time_s`.
+    pub fn evaluate_custom_model_world_pose(&self, idx: usize, time_s: f32) -> Option<(Vec3, Vec3)> {
+        let model = self.custom_models.get(idx)?;
+        Some(studio_timeline::evaluate_attached_transform(
+            model.position,
+            model.rotation_deg,
+            &model.transform_track,
+            &model.parent_track,
+            &self.sequence,
+            time_s,
+        ))
+    }
+
+    /// Evaluates the world-space `(position, rotation_deg)` of `cinematics.lighting.lights[idx]` at `time_s`.
+    pub fn evaluate_light_world_pose(&self, idx: usize, time_s: f32) -> Option<(Vec3, Vec3)> {
+        let light = self.cinematics.lighting.lights.get(idx)?;
+        let key = Self::object_parenting_key_for_light(light.id);
+        if let Some((parent_track, transform_track)) = self.object_parenting.get(&key) {
+            Some(studio_timeline::evaluate_attached_transform(
+                light.position,
+                Vec3::ZERO,
+                transform_track,
+                parent_track,
+                &self.sequence,
+                time_s,
+            ))
+        } else {
+            Some((light.position, Vec3::ZERO))
+        }
+    }
+
+    /// Evaluates the world-space `(position, rotation_deg)` of `cinematics.lighting.emitters[idx]` at `time_s`.
+    pub fn evaluate_particle_world_pose(&self, idx: usize, time_s: f32) -> Option<(Vec3, Vec3)> {
+        let emitter = self.cinematics.lighting.emitters.get(idx)?;
+        let key = Self::object_parenting_key_for_particle(emitter.id);
+        if let Some((parent_track, transform_track)) = self.object_parenting.get(&key) {
+            Some(studio_timeline::evaluate_attached_transform(
+                emitter.position,
+                Vec3::ZERO,
+                transform_track,
+                parent_track,
+                &self.sequence,
+                time_s,
+            ))
+        } else {
+            Some((emitter.position, Vec3::ZERO))
+        }
+    }
+
+    /// Shared world-pose evaluator for any parentable scene object (`ItemProp`, `CustomModel`,
+    /// `SceneLight`, `ParticleEmitter`) at `time_s` so `viewport.rs`, `gizmo.rs`, and `studio-engine`
+    /// evaluate 100% identical transforms.
+    pub fn evaluate_scene_object_world_pose(
+        &self,
+        sel: Selection,
+        time_s: f32,
+    ) -> Option<(Vec3, Vec3)> {
+        match sel {
+            Selection::ItemProp(idx) => self.evaluate_item_prop_world_pose(idx, time_s),
+            Selection::CustomModel(idx) => self.evaluate_custom_model_world_pose(idx, time_s),
+            Selection::SceneLight(idx) => self.evaluate_light_world_pose(idx, time_s),
+            Selection::ParticleEmitter(idx) => self.evaluate_particle_world_pose(idx, time_s),
+            _ => None,
+        }
+    }
+
+    /// Zero-jump 1-click `"Grab with nearest hand"` at `self.sequence.current_time` for any
+    /// parentable scene object (`ItemProp`, `CustomModel`, `SceneLight`, `ParticleEmitter`).
+    pub fn grab_selection_with_nearest_hand(
+        &mut self,
+        sel: Selection,
+    ) -> Result<(String, BoneId), String> {
+        let time_s = self.sequence.current_time as f32;
+        let label = match sel {
+            Selection::ItemProp(idx) => self
+                .item_props
+                .get(idx)
+                .map(|p| p.name.clone())
+                .ok_or_else(|| "Item prop not found".to_string())?,
+            Selection::CustomModel(idx) => self
+                .custom_models
+                .get(idx)
+                .map(|m| m.model.name.clone())
+                .ok_or_else(|| "3D model not found".to_string())?,
+            Selection::SceneLight(idx) => self
+                .cinematics
+                .lighting
+                .lights
+                .get(idx)
+                .map(|l| l.name.clone())
+                .ok_or_else(|| "Light not found".to_string())?,
+            Selection::ParticleEmitter(idx) => self
+                .cinematics
+                .lighting
+                .emitters
+                .get(idx)
+                .map(|e| e.name.clone())
+                .ok_or_else(|| "Particle emitter not found".to_string())?,
+            _ => return Err("Selection does not support parenting".to_string()),
+        };
+
+        self.begin_doc_edit(format!("Grab '{label}' with nearest hand"));
+        let res = match sel {
+            Selection::ItemProp(idx) => {
+                let prop = &mut self.item_props[idx];
+                studio_timeline::grab_with_nearest_hand(
+                    prop.position,
+                    prop.rotation_deg,
+                    &mut prop.transform_track,
+                    &mut prop.parent_track,
+                    &self.sequence,
+                    time_s,
+                )
+            }
+            Selection::CustomModel(idx) => {
+                let model = &mut self.custom_models[idx];
+                studio_timeline::grab_with_nearest_hand(
+                    model.position,
+                    model.rotation_deg,
+                    &mut model.transform_track,
+                    &mut model.parent_track,
+                    &self.sequence,
+                    time_s,
+                )
+            }
+            Selection::SceneLight(idx) => {
+                let light = &self.cinematics.lighting.lights[idx];
+                let key = Self::object_parenting_key_for_light(light.id);
+                let base_pos = light.position;
+                let (parent_track, transform_track) =
+                    self.object_parenting.entry(key).or_default();
+                studio_timeline::grab_with_nearest_hand(
+                    base_pos,
+                    Vec3::ZERO,
+                    transform_track,
+                    parent_track,
+                    &self.sequence,
+                    time_s,
+                )
+            }
+            Selection::ParticleEmitter(idx) => {
+                let emitter = &self.cinematics.lighting.emitters[idx];
+                let key = Self::object_parenting_key_for_particle(emitter.id);
+                let base_pos = emitter.position;
+                let (parent_track, transform_track) =
+                    self.object_parenting.entry(key).or_default();
+                studio_timeline::grab_with_nearest_hand(
+                    base_pos,
+                    Vec3::ZERO,
+                    transform_track,
+                    parent_track,
+                    &self.sequence,
+                    time_s,
+                )
+            }
+            _ => unreachable!(),
+        };
+
+        match res {
+            Ok((actor_name, bone)) => {
+                self.sync_extensions_to_sequence();
+                self.commit_doc_edit();
+                self.status_message = format!(
+                    "Grabbed '{label}' with {actor_name} :: {} @ {time_s:.2}s",
+                    bone.label()
+                );
+                Ok((actor_name, bone))
+            }
+            Err(err) => {
+                self.status_message = format!("Grab failed: {err}");
+                Err(err)
+            }
+        }
+    }
+
+    /// Zero-jump 1-click `"Release here"` at `self.sequence.current_time` for any parentable scene object.
+    pub fn release_selection_here(&mut self, sel: Selection) -> Result<(Vec3, Vec3), String> {
+        let time_s = self.sequence.current_time as f32;
+        let label = match sel {
+            Selection::ItemProp(idx) => self
+                .item_props
+                .get(idx)
+                .map(|p| p.name.clone())
+                .ok_or_else(|| "Item prop not found".to_string())?,
+            Selection::CustomModel(idx) => self
+                .custom_models
+                .get(idx)
+                .map(|m| m.model.name.clone())
+                .ok_or_else(|| "3D model not found".to_string())?,
+            Selection::SceneLight(idx) => self
+                .cinematics
+                .lighting
+                .lights
+                .get(idx)
+                .map(|l| l.name.clone())
+                .ok_or_else(|| "Light not found".to_string())?,
+            Selection::ParticleEmitter(idx) => self
+                .cinematics
+                .lighting
+                .emitters
+                .get(idx)
+                .map(|e| e.name.clone())
+                .ok_or_else(|| "Particle emitter not found".to_string())?,
+            _ => return Err("Selection does not support parenting".to_string()),
+        };
+
+        self.begin_doc_edit(format!("Release '{label}' to World"));
+        let res = match sel {
+            Selection::ItemProp(idx) => {
+                let prop = &mut self.item_props[idx];
+                studio_timeline::release_here(
+                    &mut prop.position,
+                    &mut prop.rotation_deg,
+                    &mut prop.transform_track,
+                    &mut prop.parent_track,
+                    &self.sequence,
+                    time_s,
+                )
+            }
+            Selection::CustomModel(idx) => {
+                let model = &mut self.custom_models[idx];
+                studio_timeline::release_here(
+                    &mut model.position,
+                    &mut model.rotation_deg,
+                    &mut model.transform_track,
+                    &mut model.parent_track,
+                    &self.sequence,
+                    time_s,
+                )
+            }
+            Selection::SceneLight(idx) => {
+                let light = &mut self.cinematics.lighting.lights[idx];
+                let key = Self::object_parenting_key_for_light(light.id);
+                let mut dummy_rot = Vec3::ZERO;
+                let (parent_track, transform_track) =
+                    self.object_parenting.entry(key).or_default();
+                studio_timeline::release_here(
+                    &mut light.position,
+                    &mut dummy_rot,
+                    transform_track,
+                    parent_track,
+                    &self.sequence,
+                    time_s,
+                )
+            }
+            Selection::ParticleEmitter(idx) => {
+                let emitter = &mut self.cinematics.lighting.emitters[idx];
+                let key = Self::object_parenting_key_for_particle(emitter.id);
+                let mut dummy_rot = Vec3::ZERO;
+                let (parent_track, transform_track) =
+                    self.object_parenting.entry(key).or_default();
+                studio_timeline::release_here(
+                    &mut emitter.position,
+                    &mut dummy_rot,
+                    transform_track,
+                    parent_track,
+                    &self.sequence,
+                    time_s,
+                )
+            }
+            _ => unreachable!(),
+        };
+
+        match res {
+            Ok((pos, rot)) => {
+                self.sync_extensions_to_sequence();
+                self.commit_doc_edit();
+                self.status_message = format!(
+                    "Released '{label}' to World @ ({:.2}, {:.2}, {:.2}) ({time_s:.2}s)",
+                    pos.x, pos.y, pos.z
+                );
+                Ok((pos, rot))
+            }
+            Err(err) => {
+                self.status_message = format!("Release failed: {err}");
+                Err(err)
+            }
+        }
+    }
+
+    /// Zero-jump reparent of `sel` onto `target` (`World` or `ActorBone`) at `self.sequence.current_time`.
+    pub fn reparent_selection_preserve_world(
+        &mut self,
+        sel: Selection,
+        target: studio_timeline::AttachmentTarget,
+    ) -> Result<(Vec3, Vec3), String> {
+        let time_s = self.sequence.current_time as f32;
+        let label = match sel {
+            Selection::ItemProp(idx) => self
+                .item_props
+                .get(idx)
+                .map(|p| p.name.clone())
+                .ok_or_else(|| "Item prop not found".to_string())?,
+            Selection::CustomModel(idx) => self
+                .custom_models
+                .get(idx)
+                .map(|m| m.model.name.clone())
+                .ok_or_else(|| "3D model not found".to_string())?,
+            Selection::SceneLight(idx) => self
+                .cinematics
+                .lighting
+                .lights
+                .get(idx)
+                .map(|l| l.name.clone())
+                .ok_or_else(|| "Light not found".to_string())?,
+            Selection::ParticleEmitter(idx) => self
+                .cinematics
+                .lighting
+                .emitters
+                .get(idx)
+                .map(|e| e.name.clone())
+                .ok_or_else(|| "Particle emitter not found".to_string())?,
+            _ => return Err("Selection does not support parenting".to_string()),
+        };
+
+        let target_label = target.display_label();
+        self.begin_doc_edit(format!("Parent '{label}' -> {target_label}"));
+        let res = match sel {
+            Selection::ItemProp(idx) => {
+                let prop = &mut self.item_props[idx];
+                studio_timeline::reparent_preserve_world(
+                    &mut prop.position,
+                    &mut prop.rotation_deg,
+                    &mut prop.transform_track,
+                    &mut prop.parent_track,
+                    &self.sequence,
+                    time_s,
+                    target,
+                )
+            }
+            Selection::CustomModel(idx) => {
+                let model = &mut self.custom_models[idx];
+                studio_timeline::reparent_preserve_world(
+                    &mut model.position,
+                    &mut model.rotation_deg,
+                    &mut model.transform_track,
+                    &mut model.parent_track,
+                    &self.sequence,
+                    time_s,
+                    target,
+                )
+            }
+            Selection::SceneLight(idx) => {
+                let light = &mut self.cinematics.lighting.lights[idx];
+                let key = Self::object_parenting_key_for_light(light.id);
+                let mut dummy_rot = Vec3::ZERO;
+                let (parent_track, transform_track) =
+                    self.object_parenting.entry(key).or_default();
+                studio_timeline::reparent_preserve_world(
+                    &mut light.position,
+                    &mut dummy_rot,
+                    transform_track,
+                    parent_track,
+                    &self.sequence,
+                    time_s,
+                    target,
+                )
+            }
+            Selection::ParticleEmitter(idx) => {
+                let emitter = &mut self.cinematics.lighting.emitters[idx];
+                let key = Self::object_parenting_key_for_particle(emitter.id);
+                let mut dummy_rot = Vec3::ZERO;
+                let (parent_track, transform_track) =
+                    self.object_parenting.entry(key).or_default();
+                studio_timeline::reparent_preserve_world(
+                    &mut emitter.position,
+                    &mut dummy_rot,
+                    transform_track,
+                    parent_track,
+                    &self.sequence,
+                    time_s,
+                    target,
+                )
+            }
+            _ => unreachable!(),
+        };
+
+        match res {
+            Ok((pos, rot)) => {
+                self.sync_extensions_to_sequence();
+                self.commit_doc_edit();
+                self.status_message =
+                    format!("Parented '{label}' -> {target_label} @ {time_s:.2}s");
+                Ok((pos, rot))
+            }
+            Err(err) => {
+                self.status_message = format!("Reparent failed: {err}");
+                Err(err)
+            }
+        }
+    }
+
+    /// Returns a cloned map of all persisted Studio project extensions (syncing live state first).
+    pub fn to_project_extensions(&mut self) -> BTreeMap<String, serde_json::Value> {
+        self.sync_extensions_to_sequence();
+        self.sequence.extensions.clone()
+    }
+
+    /// Restores Studio project extensions from `exts` into `self` cleanly.
+    pub fn apply_project_extensions(&mut self, exts: &BTreeMap<String, serde_json::Value>) {
+        self.sequence.extensions = exts.clone();
+        self.sync_extensions_from_sequence();
     }
 
     /// Queues `StudioCommand::SummonEntity` for a real Minecraft 26.3 entity at `pos`.
@@ -4487,6 +5061,16 @@ impl StudioState {
                 .extensions
                 .insert("physics_config".to_string(), val);
         }
+        if let Ok(val) = serde_json::to_value(&self.item_props) {
+            self.sequence
+                .extensions
+                .insert("scene_item_props".to_string(), val);
+        }
+        if let Ok(val) = serde_json::to_value(&self.object_parenting) {
+            self.sequence
+                .extensions
+                .insert("object_parenting".to_string(), val);
+        }
         self.engine_overrides
             .save_to_extensions(&mut self.sequence.extensions);
         if self.dungeons_active || self.sequence.extensions.contains_key(DUNGEONS_EXTENSION_KEY) {
@@ -4623,6 +5207,33 @@ impl StudioState {
             self.physics_world.config = cfg;
         } else {
             self.physics_world.config = PhysicsConfig::default();
+        }
+
+        if let Some(val) = self.sequence.extensions.get("scene_item_props")
+            && let Ok(props) = serde_json::from_value::<Vec<SceneItemProp>>(val.clone())
+        {
+            let max_id = props.iter().map(|p| p.id).max().unwrap_or(0);
+            self.next_item_prop_id = max_id.saturating_add(1).max(1);
+            self.item_props = props;
+        } else {
+            self.item_props.clear();
+            self.next_item_prop_id = 1;
+        }
+
+        if let Some(val) = self.sequence.extensions.get("object_parenting")
+            && let Ok(map) = serde_json::from_value::<
+                BTreeMap<
+                    String,
+                    (
+                        studio_timeline::ParentConstraintTrack,
+                        studio_timeline::ObjectTransformTrack,
+                    ),
+                >,
+            >(val.clone())
+        {
+            self.object_parenting = map;
+        } else {
+            self.object_parenting.clear();
         }
 
         self.engine_overrides = EngineOverrides::load_from_extensions(&self.sequence.extensions);
@@ -6269,6 +6880,45 @@ impl StudioState {
         mod_overlays::draw_active_mod_overlay(self, ui.ctx());
         mod_overlays::draw_mod_subsystems_modal(self, ui.ctx());
         mod_overlays::draw_mod_overlay_toast(self, ui.ctx());
+
+        // Smart Auto-Snap global drag lifecycle: cancel on Esc or release outside viewport,
+        // and paint a compact floating cursor badge while dragging from Workbench toward 3D Viewport.
+        if self.auto_snap.is_active() {
+            let (esc, released, pointer_pos) = ui.ctx().input(|i| {
+                (
+                    i.key_pressed(Key::Escape),
+                    i.pointer.primary_released(),
+                    i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()),
+                )
+            });
+            if esc || (!self.auto_snap.click_armed && released) {
+                self.auto_snap.cancel();
+            } else if !self.active_viewport_hovered
+                && let Some(pos) = pointer_pos
+                && let Some(payload) = &self.auto_snap.active_payload
+            {
+                let label = format!("Drag to 3D Viewport: {}", payload.display_label());
+                egui::Area::new(egui::Id::unique("studio_autosnap_drag_ghost"))
+                    .order(egui::Order::Tooltip)
+                    .fixed_pos(pos + egui::vec2(14.0, 14.0))
+                    .interactable(false)
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::new()
+                            .fill(egui::Color32::from_rgba_unmultiplied(24, 28, 34, 236))
+                            .stroke(egui::Stroke::new(1.0, theme::ACCENT_BLUE))
+                            .corner_radius(egui::CornerRadius::same(theme::CORNER_RADIUS_U8))
+                            .inner_margin(Margin::symmetric(8, 4))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(label)
+                                        .size(11.0)
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                );
+                            });
+                    });
+            }
+        }
     }
 
     /// Single-viewport convenience helper wrapping [`Self::draw_ui`].

@@ -10,10 +10,11 @@ use crate::gizmo::GizmoMode;
 use crate::selection::SelectionSet;
 use egui::{Align, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use glam::Vec3;
-use studio_timeline::BoneId;
+use studio_timeline::{AttachmentTarget, BoneId};
 
 const ENTITY_PURPLE: Color32 = Color32::from_rgb(176, 128, 240);
 const MODEL_SAND: Color32 = Color32::from_rgb(206, 184, 148);
+const ITEM_PROP_CYAN: Color32 = Color32::from_rgb(84, 214, 232);
 const SOFT_BLUE_TEXT: Color32 = Color32::from_rgb(142, 180, 232);
 
 /// Type filter options for Outliner v2.
@@ -82,6 +83,7 @@ enum RenameTarget {
     Emitter(usize),
     Interaction(usize),
     CustomModel(usize),
+    ItemProp(usize),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -91,6 +93,7 @@ struct OutlinerUiState {
     renaming: Option<RenameTarget>,
     rename_buf: String,
     focus_rename_input: bool,
+    dragging_parent_child: Option<Selection>,
 }
 
 #[derive(Clone, Debug)]
@@ -230,6 +233,17 @@ pub fn draw_outliner_v2(
     let visible_order = collect_visible_order(state, filter, &query_lower);
 
     let modifiers = ui.input(|i| i.modifiers);
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
+    let pointer_released = ui.input(|i| i.pointer.primary_released());
+    let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if esc_pressed {
+        ui_state.dragging_parent_child = None;
+    }
+    let active_drag_child = ui_state.dragging_parent_child;
+    let mut started_drag_child: Option<Selection> = None;
+    let mut pending_reparent: Option<(Selection, AttachmentTarget)> = None;
+    let mut hovered_drop_label: Option<String> = None;
+
     let mut clicked_row: Option<Selection> = None;
     let mut action: Option<RowAction> = None;
     let mut reset_filters_clicked = false;
@@ -271,9 +285,18 @@ pub fn draw_outliner_v2(
                         "World & Environment",
                         selected,
                         true,
-                        "World stage environment, lighting, and scene settings",
+                        "World stage environment, lighting, and scene settings (drop an attached object here to detach to World)",
                         None,
                     );
+                    if let Some(child) = active_drag_child
+                        && pointer_pos.is_some_and(|p| resp.row.rect.contains(p))
+                    {
+                        paint_drop_target_highlight(ui.painter(), resp.row.rect);
+                        hovered_drop_label = Some("World (Detach)".to_string());
+                        if pointer_released {
+                            pending_reparent = Some((child, AttachmentTarget::World));
+                        }
+                    }
                     if resp.row.clicked() {
                         clicked_row = Some(s);
                     }
@@ -429,6 +452,27 @@ pub fn draw_outliner_v2(
                                     if resp.eye_clicked {
                                         action = Some(RowAction::ToggleActorVis(actor_idx));
                                     }
+                                    if let Some(child) = active_drag_child
+                                        && pointer_pos.is_some_and(|p| resp.row.rect.contains(p))
+                                    {
+                                        let drop_bone = if matches!(child, Selection::ItemProp(_)) {
+                                            BoneId::RightArm
+                                        } else {
+                                            BoneId::Root
+                                        };
+                                        paint_drop_target_highlight(ui.painter(), resp.row.rect);
+                                        hovered_drop_label =
+                                            Some(format!("{actor_name} :: {}", drop_bone.label()));
+                                        if pointer_released {
+                                            pending_reparent = Some((
+                                                child,
+                                                AttachmentTarget::ActorBone {
+                                                    actor_name: actor_name.clone(),
+                                                    bone: drop_bone,
+                                                },
+                                            ));
+                                        }
+                                    }
                                     if resp.row.double_clicked() {
                                         action = Some(RowAction::StartRename(
                                             target,
@@ -509,6 +553,24 @@ pub fn draw_outliner_v2(
                                                     &bone_tip,
                                                     None,
                                                 );
+                                                if let Some(child) = active_drag_child
+                                                    && pointer_pos.is_some_and(|p| resp.row.rect.contains(p))
+                                                {
+                                                    paint_drop_target_highlight(ui.painter(), resp.row.rect);
+                                                    hovered_drop_label = Some(format!(
+                                                        "{actor_name} :: {}",
+                                                        bone.label()
+                                                    ));
+                                                    if pointer_released {
+                                                        pending_reparent = Some((
+                                                            child,
+                                                            AttachmentTarget::ActorBone {
+                                                                actor_name: actor_name.clone(),
+                                                                bone,
+                                                            },
+                                                        ));
+                                                    }
+                                                }
                                                 if resp.row.clicked() {
                                                     clicked_row = Some(bone_sel);
                                                 }
@@ -573,19 +635,31 @@ pub fn draw_outliner_v2(
                                     }
                                 } else {
                                     let status = if enabled { "On" } else { "Off" };
+                                    let pkey = StudioState::object_parenting_key_for_light(light.id);
+                                    let parent_suffix = state
+                                        .object_parenting
+                                        .get(&pkey)
+                                        .map(|(pt, _)| pt.active_target(t as f32))
+                                        .filter(|tgt| tgt.is_attached())
+                                        .map(|tgt| format!(" [-> {}]", tgt.display_label()))
+                                        .unwrap_or_default();
+                                    let display_name = format!("{light_name}{parent_suffix}");
                                     let tip = format!(
-                                        "{light_name}\nType: {kind_label} Light ({status})\nPos: ({:.1}, {:.1}, {:.1})\nDouble-click to rename | Right-click for menu",
+                                        "{light_name}\nType: {kind_label} Light ({status})\nPos: ({:.1}, {:.1}, {:.1})\nDrag onto an Actor or Bone to parent · Double-click to rename",
                                         pos.x, pos.y, pos.z
                                     );
                                     let resp = draw_scene_row(
                                         ui,
                                         theme::AMBER,
-                                        &light_name,
+                                        &display_name,
                                         selected,
                                         enabled,
                                         &tip,
                                         Some((enabled, theme::AMBER, "Toggle light enabled")),
                                     );
+                                    if resp.row.drag_started() {
+                                        started_drag_child = Some(row_sel);
+                                    }
                                     if resp.eye_clicked {
                                         action = Some(RowAction::ToggleLightVis(idx));
                                     }
@@ -768,19 +842,32 @@ pub fn draw_outliner_v2(
                                     }
                                 } else {
                                     let status = if enabled { "On" } else { "Off" };
+                                    let pkey =
+                                        StudioState::object_parenting_key_for_particle(emitter.id);
+                                    let parent_suffix = state
+                                        .object_parenting
+                                        .get(&pkey)
+                                        .map(|(pt, _)| pt.active_target(t as f32))
+                                        .filter(|tgt| tgt.is_attached())
+                                        .map(|tgt| format!(" [-> {}]", tgt.display_label()))
+                                        .unwrap_or_default();
+                                    let display_name = format!("{emit_name}{parent_suffix}");
                                     let tip = format!(
-                                        "{emit_name}\nType: {kind_label} Particles ({status})\nPos: ({:.1}, {:.1}, {:.1})\nDouble-click to rename | Right-click for menu",
+                                        "{emit_name}\nType: {kind_label} Particles ({status})\nPos: ({:.1}, {:.1}, {:.1})\nDrag onto an Actor or Bone to parent · Double-click to rename",
                                         pos.x, pos.y, pos.z
                                     );
                                     let resp = draw_scene_row(
                                         ui,
                                         theme::CYAN,
-                                        &emit_name,
+                                        &display_name,
                                         selected,
                                         enabled,
                                         &tip,
                                         Some((enabled, theme::CYAN, "Toggle emitter enabled")),
                                     );
+                                    if resp.row.drag_started() {
+                                        started_drag_child = Some(row_sel);
+                                    }
                                     if resp.eye_clicked {
                                         action = Some(RowAction::ToggleEmitterVis(idx));
                                     }
@@ -854,19 +941,31 @@ pub fn draw_outliner_v2(
                                         action = Some(a);
                                     }
                                 } else {
+                                    let parent_suffix = {
+                                        let tgt = placed.parent_track.active_target(t as f32);
+                                        if tgt.is_attached() {
+                                            format!(" [-> {}]", tgt.display_label())
+                                        } else {
+                                            String::new()
+                                        }
+                                    };
+                                    let display_name = format!("{model_name}{parent_suffix}");
                                     let tip = format!(
-                                        "{model_name}\nType: 3D Model ({cube_count} cubes)\nPos: ({:.1}, {:.1}, {:.1})\nDouble-click to rename | Right-click for menu",
+                                        "{model_name}\nType: 3D Model ({cube_count} cubes)\nPos: ({:.1}, {:.1}, {:.1})\nDrag onto an Actor or Bone to parent · Double-click to rename",
                                         pos.x, pos.y, pos.z
                                     );
                                     let resp = draw_scene_row(
                                         ui,
                                         MODEL_SAND,
-                                        &model_name,
+                                        &display_name,
                                         selected,
                                         true,
                                         &tip,
                                         None,
                                     );
+                                    if resp.row.drag_started() {
+                                        started_drag_child = Some(row_sel);
+                                    }
                                     if resp.row.double_clicked() {
                                         action = Some(RowAction::StartRename(
                                             target,
@@ -880,6 +979,109 @@ pub fn draw_outliner_v2(
                                         row_sel,
                                         pos,
                                         Some((target, model_name)),
+                                        &mut action,
+                                    );
+                                }
+                            }
+                        },
+                    );
+                }
+            }
+
+            // 5b. 3D Minecraft Item Props
+            if filter.allows(OutlinerFilter::Models) {
+                let total = state.item_props.len();
+                let matched_indices: Vec<usize> = state
+                    .item_props
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| {
+                        matches_query(&p.name, &query_lower)
+                            || matches_query(&p.item_id, &query_lower)
+                            || matches_query("item prop weapon tool", &query_lower)
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+
+                if !searching || !matched_indices.is_empty() {
+                    ui.add_space(4.0);
+                    let badge = count_badge(matched_indices.len(), total, searching);
+                    let salt = (
+                        "outliner_item_props_sec",
+                        searching && !matched_indices.is_empty(),
+                    );
+                    theme::collapsible_section(
+                        ui,
+                        salt,
+                        "Item Props",
+                        Some((&badge, theme::PillTone::Info)),
+                        total > 0,
+                        |ui| {
+                            if matched_indices.is_empty() {
+                                ui.small(
+                                    RichText::new(
+                                        "Drag any item from Workbench -> Items into the 3D viewport.",
+                                    )
+                                    .color(theme::TEXT_MUTED),
+                                );
+                                return;
+                            }
+                            for idx in matched_indices {
+                                let prop = &state.item_props[idx];
+                                let row_sel = Selection::ItemProp(idx);
+                                let selected = is_row_selected(state, sel, row_sel);
+                                let target = RenameTarget::ItemProp(idx);
+                                let pos = state
+                                    .evaluate_item_prop_world_pose(idx, t as f32)
+                                    .map(|(p, _)| p)
+                                    .unwrap_or(prop.position);
+                                let prop_name = prop.name.clone();
+                                let item_id = prop.item_id.clone();
+                                let parent_suffix = {
+                                    let tgt = prop.parent_track.active_target(t as f32);
+                                    if tgt.is_attached() {
+                                        format!(" [-> {}]", tgt.display_label())
+                                    } else {
+                                        String::new()
+                                    }
+                                };
+
+                                if ui_state.renaming == Some(target) {
+                                    if let Some(a) = draw_inline_rename(ui, &mut ui_state, target) {
+                                        action = Some(a);
+                                    }
+                                } else {
+                                    let display = format!("{prop_name}{parent_suffix}");
+                                    let tip = format!(
+                                        "{prop_name}\nItem: {item_id}\nPos: ({:.1}, {:.1}, {:.1})\nDrag onto an Actor or Bone to parent · Double-click to rename",
+                                        pos.x, pos.y, pos.z
+                                    );
+                                    let resp = draw_scene_row_with_delete(
+                                        ui,
+                                        ITEM_PROP_CYAN,
+                                        &display,
+                                        selected,
+                                        true,
+                                        &tip,
+                                    );
+                                    if resp.row.drag_started() {
+                                        started_drag_child = Some(row_sel);
+                                    }
+                                    if resp.delete_clicked {
+                                        action = Some(RowAction::Delete(row_sel));
+                                    } else if resp.row.double_clicked() {
+                                        action = Some(RowAction::StartRename(
+                                            target,
+                                            prop_name.clone(),
+                                        ));
+                                    } else if resp.row.clicked() {
+                                        clicked_row = Some(row_sel);
+                                    }
+                                    draw_row_context_menu(
+                                        &resp.row,
+                                        row_sel,
+                                        pos,
+                                        Some((target, prop_name)),
                                         &mut action,
                                     );
                                 }
@@ -1047,6 +1249,47 @@ pub fn draw_outliner_v2(
             }
         });
 
+    if let Some(child) = started_drag_child {
+        ui_state.dragging_parent_child = Some(child);
+    }
+    if let Some((child, target)) = pending_reparent {
+        if state.reparent_selection_preserve_world(child, target).is_ok() {
+            state.set_single_selection(child);
+            sel.set_only(child);
+        }
+        ui_state.dragging_parent_child = None;
+    } else if pointer_released && ui_state.dragging_parent_child.is_some() {
+        ui_state.dragging_parent_child = None;
+    } else if let Some(child) = ui_state.dragging_parent_child
+        && let Some(pos) = pointer_pos
+    {
+        let child_lbl = parentable_child_label(state, child);
+        let ghost = if let Some(tgt) = hovered_drop_label {
+            format!("Parent '{child_lbl}' -> {tgt}")
+        } else {
+            format!("Drag '{child_lbl}' onto an Actor or Bone to parent")
+        };
+        egui::Area::new(egui::Id::unique("outliner_drag_parent_ghost"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(pos + Vec2::new(12.0, 12.0))
+            .interactable(false)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(22, 26, 32, 236))
+                    .stroke(Stroke::new(1.0, theme::ACCENT_GREEN_BRIGHT))
+                    .corner_radius(CornerRadius::same(theme::CORNER_RADIUS_U8))
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(ghost)
+                                .size(10.5)
+                                .strong()
+                                .color(Color32::WHITE),
+                        );
+                    });
+            });
+    }
+
     if reset_filters_clicked {
         ui_state.search.clear();
         ui_state.filter = OutlinerFilter::All;
@@ -1093,7 +1336,7 @@ impl FilterCounts {
         let lights = state.cinematics.lighting.lights.len();
         let particles = state.cinematics.lighting.emitters.len();
         let zones = state.npc_world.interactions.len() + 1; // +1 for narrative trigger zone
-        let models = state.custom_models.len();
+        let models = state.custom_models.len() + state.item_props.len();
         let live = state.telemetry.entities.len();
         let all = 2 + actors + lights + particles + zones + models + live;
         Self {
@@ -1147,7 +1390,7 @@ fn draw_scene_row(
             ui.spacing_mut().item_spacing.x = 0.0;
 
             let (main_rect, mut resp) =
-                ui.allocate_exact_size(Vec2::new(main_w, row_h), Sense::click());
+                ui.allocate_exact_size(Vec2::new(main_w, row_h), Sense::click_and_drag());
 
             if ui.is_rect_visible(main_rect) {
                 let hovered = resp.hovered();
@@ -1230,6 +1473,154 @@ fn draw_scene_row(
     SceneRowResponse {
         row: row_resp,
         eye_clicked,
+    }
+}
+
+struct ItemPropRowResponse {
+    row: egui::Response,
+    delete_clicked: bool,
+}
+
+fn draw_scene_row_with_delete(
+    ui: &mut egui::Ui,
+    dot_color: Color32,
+    label: &str,
+    selected: bool,
+    visible: bool,
+    tooltip: &str,
+) -> ItemPropRowResponse {
+    let row_h = 21.0f32;
+    let total_w = ui.available_width().max(80.0);
+    let del_w = 20.0f32;
+    let main_w = (total_w - del_w).max(48.0);
+    let mut delete_clicked = false;
+    let row = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (main_rect, mut resp) =
+                ui.allocate_exact_size(Vec2::new(main_w, row_h), Sense::click_and_drag());
+            if ui.is_rect_visible(main_rect) {
+                let full_bg_rect = Rect::from_min_size(main_rect.min, Vec2::new(total_w, row_h));
+                if selected {
+                    ui.painter().rect(
+                        full_bg_rect,
+                        CornerRadius::same(theme::CHIP_RADIUS_U8),
+                        theme::ACCENT_BLUE_FILL,
+                        Stroke::new(1.0, theme::ACCENT_BLUE),
+                        StrokeKind::Inside,
+                    );
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(
+                        full_bg_rect,
+                        CornerRadius::same(theme::CHIP_RADIUS_U8),
+                        theme::BG_HOVER,
+                    );
+                }
+                let dot_center = Pos2::new(main_rect.left() + 9.0, main_rect.center().y);
+                ui.painter().circle_filled(
+                    dot_center,
+                    3.0,
+                    if visible { dot_color } else { theme::TEXT_MUTED },
+                );
+                let text_rect = Rect::from_min_max(
+                    Pos2::new(main_rect.left() + 18.0, main_rect.top()),
+                    Pos2::new(
+                        (main_rect.right() - 4.0).max(main_rect.left() + 20.0),
+                        main_rect.bottom(),
+                    ),
+                );
+                let mut text = RichText::new(label).size(11.5).color(if selected {
+                    Color32::WHITE
+                } else {
+                    theme::TEXT_PRIMARY
+                });
+                if selected {
+                    text = text.strong();
+                }
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(text_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        ui.set_max_width(text_rect.width());
+                        ui.add(
+                            egui::Label::new(text)
+                                .truncate()
+                                .selectable(false)
+                                .sense(Sense::empty()),
+                        );
+                    },
+                );
+            }
+            if !tooltip.is_empty() {
+                resp = resp.on_hover_text(tooltip);
+            }
+            let (del_rect, del_resp) =
+                ui.allocate_exact_size(Vec2::new(del_w, row_h), Sense::click());
+            if ui.is_rect_visible(del_rect) {
+                let col = if del_resp.hovered() {
+                    theme::DANGER_RED
+                } else {
+                    theme::TEXT_MUTED
+                };
+                theme::paint_close_x(ui.painter(), del_rect.shrink(5.0), col);
+            }
+            if del_resp.on_hover_text("Delete Item Prop").clicked() {
+                delete_clicked = true;
+            }
+            resp
+        })
+        .inner;
+    ItemPropRowResponse {
+        row,
+        delete_clicked,
+    }
+}
+
+fn paint_drop_target_highlight(painter: &egui::Painter, rect: Rect) {
+    painter.rect(
+        rect,
+        CornerRadius::same(theme::CHIP_RADIUS_U8),
+        Color32::from_rgba_unmultiplied(64, 210, 148, 38),
+        Stroke::new(1.6, theme::ACCENT_GREEN_BRIGHT),
+        StrokeKind::Inside,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + 2.0, rect.bottom() - 1.0),
+            Pos2::new(rect.right() - 2.0, rect.bottom() - 1.0),
+        ],
+        Stroke::new(2.0, theme::ACCENT_GREEN_BRIGHT),
+    );
+}
+
+fn parentable_child_label(state: &StudioState, sel: Selection) -> String {
+    match sel {
+        Selection::ItemProp(idx) => state
+            .item_props
+            .get(idx)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| format!("Item Prop #{idx}")),
+        Selection::CustomModel(idx) => state
+            .custom_models
+            .get(idx)
+            .map(|m| m.model.name.clone())
+            .unwrap_or_else(|| format!("Model #{idx}")),
+        Selection::SceneLight(idx) => state
+            .cinematics
+            .lighting
+            .lights
+            .get(idx)
+            .map(|l| l.name.clone())
+            .unwrap_or_else(|| format!("Light #{idx}")),
+        Selection::ParticleEmitter(idx) => state
+            .cinematics
+            .lighting
+            .emitters
+            .get(idx)
+            .map(|e| e.name.clone())
+            .unwrap_or_else(|| format!("Emitter #{idx}")),
+        _ => "Object".to_string(),
     }
 }
 
@@ -1411,6 +1802,14 @@ fn collect_visible_order(
                 order.push(Selection::CustomModel(i));
             }
         }
+        for (i, p) in state.item_props.iter().enumerate() {
+            if matches_query(&p.name, query_lower)
+                || matches_query(&p.item_id, query_lower)
+                || matches_query("item prop weapon tool", query_lower)
+            {
+                order.push(Selection::ItemProp(i));
+            }
+        }
     }
     if filter.allows(OutlinerFilter::Live) {
         for ent in &state.telemetry.entities {
@@ -1465,7 +1864,9 @@ fn set_primary_selection(state: &mut StudioState, target: Selection) {
             state.cinematics.lighting.selected_light = Some(idx);
             state.gizmo_mode = GizmoMode::Translate;
         }
-        Selection::ParticleEmitter(_) | Selection::Interaction(_) => {
+        Selection::ParticleEmitter(_)
+        | Selection::Interaction(_)
+        | Selection::ItemProp(_) => {
             state.gizmo_mode = GizmoMode::Translate;
         }
         Selection::LiveEntity(id) => {
@@ -1561,6 +1962,16 @@ fn apply_row_action(
                         placed.model.name = trimmed.clone();
                         state.status_message = format!("Renamed model to '{trimmed}'");
                         outcome.record_instant("Rename Model");
+                    }
+                }
+                RenameTarget::ItemProp(idx) => {
+                    if let Some(prop) = state.item_props.get_mut(idx)
+                        && prop.name != trimmed
+                    {
+                        prop.name = trimmed.clone();
+                        state.sync_extensions_to_sequence();
+                        state.status_message = format!("Renamed item prop to '{trimmed}'");
+                        outcome.record_instant("Rename Item Prop");
                     }
                 }
             }
@@ -1711,6 +2122,27 @@ fn duplicate_selection(
                 outcome.record_instant("Duplicate Model");
             }
         }
+        Selection::ItemProp(idx) => {
+            if let Some(mut copy) = state.item_props.get(idx).cloned() {
+                let id = state.next_item_prop_id.max(1);
+                state.next_item_prop_id = id.saturating_add(1);
+                copy.id = id;
+                copy.name = format!("{} Copy", copy.name);
+                copy.position += Vec3::new(1.0, 0.0, 0.0);
+                copy.parent_track.clear();
+                copy.transform_track = studio_timeline::ObjectTransformTrack::default();
+                let name = copy.name.clone();
+                state.item_props.push(copy);
+                let new_idx = state.item_props.len() - 1;
+                let new_sel = Selection::ItemProp(new_idx);
+                set_primary_selection(state, new_sel);
+                sel.set_only(new_sel);
+                state.sync_extensions_to_sequence();
+                state.status_message = format!("Duplicated item prop '{name}'");
+                outcome.duplicated = true;
+                outcome.record_instant("Duplicate Item Prop");
+            }
+        }
         Selection::LiveEntity(id) => {
             if let Some(ent) = state
                 .telemetry
@@ -1857,6 +2289,22 @@ fn delete_selection(
                 state.status_message = format!("Deleted model '{}'", removed.model.name);
                 outcome.deleted = true;
                 outcome.record_instant("Delete Model");
+            }
+        }
+        Selection::ItemProp(idx) => {
+            if idx < state.item_props.len() {
+                let removed = state.item_props.remove(idx);
+                let next = if !state.item_props.is_empty() {
+                    Selection::ItemProp(idx.min(state.item_props.len() - 1))
+                } else {
+                    Selection::WorldStage
+                };
+                state.selection = next;
+                sel.set_only(next);
+                state.sync_extensions_to_sequence();
+                state.status_message = format!("Deleted item prop '{}'", removed.name);
+                outcome.deleted = true;
+                outcome.record_instant("Delete Item Prop");
             }
         }
         Selection::LiveEntity(id) => {
