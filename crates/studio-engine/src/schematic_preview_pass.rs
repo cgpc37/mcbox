@@ -40,11 +40,11 @@ const THUMBNAIL_PITCH_RAD: f32 = 0.36;
 /// Vertical field of view (degrees) for auto-framed perspective preview cameras.
 const CAMERA_FOV_DEG: f32 = 34.0;
 /// `egui_wgpu::Renderer::register_native_texture` expects gamma-encoded `Rgba8Unorm` textures.
-const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub(crate) const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Hardware 32-bit floating-point depth buffer format.
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Maximum number of Horizon GPU block sprite `texture_2d_array` views bound in `@group(0)`.
-const MAX_SPRITE_ARRAYS: usize = 8;
+pub(crate) const MAX_SPRITE_ARRAYS: usize = 8;
 /// `SchematicGpuVertex` packed byte stride:
 /// `pos(12) + normal(12) + uv(8) + color(16) + layer(4) + flags(4) = 56` bytes.
 const SCHEMATIC_VERTEX_STRIDE_BYTES: usize = 56;
@@ -347,20 +347,20 @@ impl SchematicPreviewMesh {
 /// Horizontal auto-connection category for schematic blocks whose connection states were not
 /// explicitly specified in the schematic palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NeighborConnectKind {
+pub(crate) enum NeighborConnectKind {
     None,
     Fence,
     Wall,
     PaneOrBars,
 }
 
-struct ParsedPaletteEntry {
-    base_name: String,
-    props: Vec<(String, String)>,
-    base_state_id: BlockStateId,
-    is_opaque_full_cube: bool,
-    connect_kind: NeighborConnectKind,
-    has_explicit_connections: bool,
+pub(crate) struct ParsedPaletteEntry {
+    pub(crate) base_name: String,
+    pub(crate) props: Vec<(String, String)>,
+    pub(crate) base_state_id: BlockStateId,
+    pub(crate) is_opaque_full_cube: bool,
+    pub(crate) connect_kind: NeighborConnectKind,
+    pub(crate) has_explicit_connections: bool,
 }
 
 /// Builds an authentic Minecraft 26.3 3D preview mesh from `schem` using Horizon's live
@@ -1284,7 +1284,7 @@ fn is_air_or_invisible(canonical_name: &str) -> bool {
 
 /// Resolves `(canonical_name, props)` against Horizon's [`BlockRegistry`], gracefully ignoring
 /// unknown or invalid property keys/values and falling back to `default_state` when needed.
-fn resolve_block_state(
+pub(crate) fn resolve_block_state(
     registry: &BlockRegistry,
     canonical_name: &str,
     props: &[(&str, &str)],
@@ -1298,7 +1298,7 @@ fn resolve_block_state(
 }
 
 #[inline]
-fn classify_connect_kind(base_name: &str) -> NeighborConnectKind {
+pub(crate) fn classify_connect_kind(base_name: &str) -> NeighborConnectKind {
     let short = strip_namespace(base_name);
     if short.ends_with("_fence") {
         NeighborConnectKind::Fence
@@ -1312,7 +1312,7 @@ fn classify_connect_kind(base_name: &str) -> NeighborConnectKind {
 }
 
 #[inline]
-fn has_explicit_horizontal_connections(props: &[(String, String)]) -> bool {
+pub(crate) fn has_explicit_horizontal_connections(props: &[(String, String)]) -> bool {
     props.iter().any(|(k, v)| {
         matches!(k.as_str(), "north" | "south" | "east" | "west")
             && !matches!(v.as_str(), "false" | "none")
@@ -1375,7 +1375,7 @@ pub(crate) fn should_connect_neighbor(
     }
 }
 
-fn resolve_connected_state(
+pub(crate) fn resolve_connected_state(
     pos: (i32, i32, i32),
     pidx: usize,
     entry: &ParsedPaletteEntry,
@@ -1517,7 +1517,7 @@ pub(crate) fn is_emissive_block(block_name: &str, props: &[(String, String)]) ->
 }
 
 #[inline]
-fn is_glass_like(canonical_name: &str) -> bool {
+pub(crate) fn is_glass_like(canonical_name: &str) -> bool {
     let short = strip_namespace(canonical_name);
     short == "glass"
         || short == "tinted_glass"
@@ -1528,7 +1528,7 @@ fn is_glass_like(canonical_name: &str) -> bool {
 }
 
 /// Converts a Horizon [`TintSource`] into lush Minecraft Overworld Plains `[r, g, b]` multipliers.
-fn tint_rgb(tint: Option<TintSource>) -> [f32; 3] {
+pub(crate) fn tint_rgb(tint: Option<TintSource>) -> [f32; 3] {
     match tint {
         Some(TintSource::Grass) => [0.486, 0.741, 0.420], // #7CBD6B Plains grass
         Some(TintSource::Foliage) => [0.349, 0.682, 0.188], // #59AE30 Plains foliage
@@ -1544,7 +1544,7 @@ fn tint_rgb(tint: Option<TintSource>) -> [f32; 3] {
 }
 
 #[inline]
-fn find_sprite_layer(render_assets: &RenderAssets, name: &str) -> Option<u32> {
+pub(crate) fn find_sprite_layer(render_assets: &RenderAssets, name: &str) -> Option<u32> {
     render_assets
         .sprite_layers
         .get(name)
@@ -1553,7 +1553,7 @@ fn find_sprite_layer(render_assets: &RenderAssets, name: &str) -> Option<u32> {
 }
 
 #[inline]
-fn direction_offset(dir: Direction) -> (i32, i32, i32) {
+pub(crate) fn direction_offset(dir: Direction) -> (i32, i32, i32) {
     match dir {
         Direction::Down => (0, -1, 0),
         Direction::Up => (0, 1, 0),
@@ -1565,7 +1565,7 @@ fn direction_offset(dir: Direction) -> (i32, i32, i32) {
 }
 
 #[inline]
-fn direction_normal(dir: Direction) -> Vec3 {
+pub(crate) fn direction_normal(dir: Direction) -> Vec3 {
     match dir {
         Direction::Down => Vec3::NEG_Y,
         Direction::Up => Vec3::Y,
@@ -1577,7 +1577,7 @@ fn direction_normal(dir: Direction) -> Vec3 {
 }
 
 #[inline]
-fn quad_normal_from_positions(positions: &[[f32; 3]; 4], fallback: Direction) -> Vec3 {
+pub(crate) fn quad_normal_from_positions(positions: &[[f32; 3]; 4], fallback: Direction) -> Vec3 {
     let p0 = Vec3::from_array(positions[0]);
     let p1 = Vec3::from_array(positions[1]);
     let p2 = Vec3::from_array(positions[2]);
@@ -1595,7 +1595,7 @@ fn quad_normal_from_positions(positions: &[[f32; 3]; 4], fallback: Direction) ->
 
 /// Returns clean synthetic box proportions `(from, to)` in block-local `[0..1]^3` space for
 /// block-entity-only blocks whose static `model_catalog` contains 0 baked faces.
-fn synthetic_block_entity_boxes(
+pub(crate) fn synthetic_block_entity_boxes(
     base_name: &str,
     props: &[(String, String)],
 ) -> Vec<([f32; 3], [f32; 3])> {
@@ -1654,20 +1654,14 @@ fn synthetic_block_entity_boxes(
     }
 }
 
-/// Emits one outward-facing quad of axis-aligned box `[from, to]` in block-local `[0..1]^3` space.
-#[allow(clippy::too_many_arguments)]
-fn emit_box_face(
+/// Computes outward-facing quad `(world_positions, uvs, normal)` for one face of axis-aligned
+/// box `[from, to]` in block-local `[0..1]^3` space offset by `origin`.
+pub(crate) fn box_face_quad(
     origin: Vec3,
     from: [f32; 3],
     to: [f32; 3],
     dir: Direction,
-    layer: u32,
-    color: [f32; 4],
-    flags: u32,
-    out: &mut Vec<SchematicGpuVertex>,
-    bounds_min: &mut Vec3,
-    bounds_max: &mut Vec3,
-) {
+) -> ([[f32; 3]; 4], [[f32; 2]; 4], [f32; 3]) {
     let selectors = match dir {
         Direction::Down => [[0, 0, 1], [0, 0, 0], [1, 0, 0], [1, 0, 1]],
         Direction::Up => [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]],
@@ -1686,19 +1680,39 @@ fn emit_box_face(
     };
     let uvs = [[u0, v0], [u0, v1], [u1, v1], [u1, v0]];
     let normal = direction_normal(dir).to_array();
-
+    let mut positions = [[0.0f32; 3]; 4];
     for i in 0..4 {
         let sel = selectors[i];
-        let local = [
-            if sel[0] == 0 { from[0] } else { to[0] },
-            if sel[1] == 0 { from[1] } else { to[1] },
-            if sel[2] == 0 { from[2] } else { to[2] },
+        positions[i] = [
+            origin.x + if sel[0] == 0 { from[0] } else { to[0] },
+            origin.y + if sel[1] == 0 { from[1] } else { to[1] },
+            origin.z + if sel[2] == 0 { from[2] } else { to[2] },
         ];
-        let world = Vec3::new(origin.x + local[0], origin.y + local[1], origin.z + local[2]);
+    }
+    (positions, uvs, normal)
+}
+
+/// Emits one outward-facing quad of axis-aligned box `[from, to]` in block-local `[0..1]^3` space.
+#[allow(clippy::too_many_arguments)]
+fn emit_box_face(
+    origin: Vec3,
+    from: [f32; 3],
+    to: [f32; 3],
+    dir: Direction,
+    layer: u32,
+    color: [f32; 4],
+    flags: u32,
+    out: &mut Vec<SchematicGpuVertex>,
+    bounds_min: &mut Vec3,
+    bounds_max: &mut Vec3,
+) {
+    let (positions, uvs, normal) = box_face_quad(origin, from, to, dir);
+    for i in 0..4 {
+        let world = Vec3::from_array(positions[i]);
         *bounds_min = bounds_min.min(world);
         *bounds_max = bounds_max.max(world);
         out.push(SchematicGpuVertex {
-            pos: world.to_array(),
+            pos: positions[i],
             normal,
             uv: uvs[i],
             color,
@@ -1983,7 +1997,7 @@ fn create_color_target(
     }
 }
 
-fn create_depth_target(
+pub(crate) fn create_depth_target(
     device: &wgpu::Device,
     width: u32,
     height: u32,
@@ -2007,7 +2021,9 @@ fn create_depth_target(
     (texture, view)
 }
 
-fn create_fallback_sprite_array(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) {
+pub(crate) fn create_fallback_sprite_array(
+    device: &wgpu::Device,
+) -> (wgpu::Texture, wgpu::TextureView) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("studio_schematic_preview_fallback_sprite_array"),
         size: wgpu::Extent3d {
@@ -2029,7 +2045,7 @@ fn create_fallback_sprite_array(device: &wgpu::Device) -> (wgpu::Texture, wgpu::
     (texture, view)
 }
 
-fn create_quad_index_buffer(device: &wgpu::Device, quad_count: usize) -> wgpu::Buffer {
+pub(crate) fn create_quad_index_buffer(device: &wgpu::Device, quad_count: usize) -> wgpu::Buffer {
     let index_count = quad_count * 6;
     let mut bytes = Vec::with_capacity(index_count * 4);
     for q in 0..quad_count {
@@ -2045,7 +2061,7 @@ fn create_quad_index_buffer(device: &wgpu::Device, quad_count: usize) -> wgpu::B
     })
 }
 
-fn create_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+pub(crate) fn create_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let mut entries: Vec<wgpu::BindGroupLayoutEntry> = Vec::with_capacity(MAX_SPRITE_ARRAYS + 2);
     entries.push(wgpu::BindGroupLayoutEntry {
         binding: 0,
@@ -2082,7 +2098,7 @@ fn create_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-fn create_sprite_bind_group(
+pub(crate) fn create_sprite_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     uniform_buffer: &wgpu::Buffer,
@@ -2137,7 +2153,7 @@ fn schematic_vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
 
 /// Alpha blend that preserves opaque destination alpha (`a = 1.0`) so `egui_wgpu` composites
 /// the offscreen preview cleanly while translucent glass, water, and grid lines blend smoothly.
-fn opaque_target_alpha_blend() -> wgpu::BlendState {
+pub(crate) fn opaque_target_alpha_blend() -> wgpu::BlendState {
     wgpu::BlendState {
         color: wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::SrcAlpha,

@@ -2054,6 +2054,7 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
                                         StudioTab::BlockPalette,
                                         StudioTab::EntityLibrary,
                                         StudioTab::Schematics,
+                                        StudioTab::SchematicStudio,
                                         StudioTab::AudioBrowser,
                                     ],
                                 ),

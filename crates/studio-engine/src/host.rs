@@ -46,6 +46,10 @@ use crate::postfx_pass::{PostFxGpuParams, PostFxPool};
 use crate::schematic_preview_pass::{
     SchematicPreviewMesh, SchematicPreviewPass, build_schematic_preview_mesh,
 };
+use crate::schematic_stage_pass::{
+    SchematicStagePass, SchematicStageRenderParams, StageLayerMode, StageOverlayBox,
+    clamp_stage_size,
+};
 use crate::standalone_export::{export_standalone_bundle, export_world_standalone_bundle};
 use crate::world_project::{
     load_world_studio_project, save_world_studio_project, schematics_dir_for_world,
@@ -81,13 +85,16 @@ use studio_editor::ui::mod_overlays::{
     ActiveModOverlay, CUSTOM_INGAME_FONT_FAMILY, InGameUiFontMode, ModApplianceRecipeView,
     ModOverlayItemView, ModSmartDeviceView, ModSubsystemPlanView, ModSubsystemRowView,
 };
+use studio_editor::ui::schematic_studio::{
+    resolve_active_schematic_index, sync_studio_to_selected_schematic,
+};
 use studio_editor::ui::{
-    AutoSnapTargetKind, BuiltinPropKind, CatalogItemEntry, ImportedModSummary, LiveEntityEntry,
-    PRIMARY_VIEWPORT_ID, PaintingVariantEntry, Selection, StudioCommand, StudioRuntimeMode,
-    StudioShowcaseKind, StudioState, StudioTab, ViewportCameraBinding, ViewportId,
-    ViewportLayoutPreset, ViewportSlot, WorkbenchCategory, Workspace, apply_theme,
-    build_builtin_prop_model, normalize_item_id, rig_palette_for_skin, schematic_preview_key,
-    schematic_thumb_key,
+    AutoSnapTargetKind, BlueprintLayerMode, BuiltinPropKind, CatalogItemEntry,
+    ImportedModSummary, LiveEntityEntry, PRIMARY_VIEWPORT_ID, PaintingVariantEntry, Selection,
+    StudioCommand, StudioRuntimeMode, StudioShowcaseKind, StudioState, StudioTab,
+    ViewportCameraBinding, ViewportId, ViewportLayoutPreset, ViewportSlot, WorkbenchCategory,
+    Workspace, apply_theme, build_builtin_prop_model, normalize_item_id, rig_palette_for_skin,
+    schematic_preview_key, schematic_thumb_key,
 };
 use studio_editor::voxel_edit::{
     ExtrudeMode, VoxelDelta, VoxelEditTool, VoxelHit, VoxelTransaction, compute_coplanar_region,
@@ -130,7 +137,8 @@ use studio_timeline::{
     SequencerEventKind, euler_deg_to_quat,
 };
 use studio_world::{
-    Schematic, SchematicLibrary, SchematicScope, WorldProject, WorldTemplate, sanitize_folder_name,
+    Schematic, SchematicLibrary, SchematicScope, VanillaStructureEntry, WorldProject,
+    WorldTemplate, sanitize_folder_name, scan_vanilla_structures_dir,
 };
 use winit::event::{DeviceEvent, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -482,6 +490,66 @@ fn parse_workbench_category(raw: &str) -> Option<WorkbenchCategory> {
     }
 }
 
+/// Maps a CLI `--schematic-layer-mode` slug (`all`, `upto`, `single`) to [`BlueprintLayerMode`].
+pub(crate) fn parse_schematic_layer_mode(raw: &str) -> Option<BlueprintLayerMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "all" => Some(BlueprintLayerMode::All),
+        "upto" | "up_to" | "up-to" => Some(BlueprintLayerMode::UpTo),
+        "single" => Some(BlueprintLayerMode::Single),
+        _ => None,
+    }
+}
+
+/// Parses a CLI voxel coordinate triple `"x,y,z"` into `[u32; 3]`.
+pub(crate) fn parse_voxel_coord_u32(raw: &str) -> Result<[u32; 3], String> {
+    let parts: Vec<&str> = raw.split(',').map(str::trim).collect();
+    if parts.len() != 3 {
+        return Err(format!("expected `x,y,z`, got `{raw}`"));
+    }
+    let parse_one = |s: &str| {
+        s.parse::<u32>()
+            .map_err(|_| format!("invalid unsigned voxel coordinate `{s}` in `{raw}`"))
+    };
+    Ok([parse_one(parts[0])?, parse_one(parts[1])?, parse_one(parts[2])?])
+}
+
+/// Parses a CLI 3D sub-area pair `"x0,y0,z0:x1,y1,z1"` into `([u32; 3], [u32; 3])`.
+pub(crate) fn parse_voxel_subarea_u32(raw: &str) -> Result<([u32; 3], [u32; 3]), String> {
+    let mut halves = raw.split(':');
+    let Some(a_str) = halves.next() else {
+        return Err(format!("expected `x0,y0,z0:x1,y1,z1`, got `{raw}`"));
+    };
+    let Some(b_str) = halves.next() else {
+        return Err(format!("expected `x0,y0,z0:x1,y1,z1`, got `{raw}`"));
+    };
+    if halves.next().is_some() {
+        return Err(format!("expected `x0,y0,z0:x1,y1,z1`, got `{raw}`"));
+    }
+    Ok((parse_voxel_coord_u32(a_str)?, parse_voxel_coord_u32(b_str)?))
+}
+
+/// Finds the first matching Vanilla MC 26.3 structure entry for a CLI `--load-vanilla-structure`
+/// query (exact case-insensitive `rel_id` match first, else first case-insensitive substring
+/// match on `rel_id` or `display_name`).
+pub(crate) fn find_vanilla_structure_entry<'a>(
+    entries: &'a [VanillaStructureEntry],
+    query: &str,
+) -> Option<&'a VanillaStructureEntry> {
+    let needle = query.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    entries
+        .iter()
+        .find(|e| e.rel_id.eq_ignore_ascii_case(&needle))
+        .or_else(|| {
+            entries.iter().find(|e| {
+                e.rel_id.to_ascii_lowercase().contains(&needle)
+                    || e.display_name.to_ascii_lowercase().contains(&needle)
+            })
+        })
+}
+
 /// Active player seat state when sitting on an imported mod chair, sofa, stool, toilet, or bath.
 #[derive(Clone, Debug)]
 struct ActiveModSeat {
@@ -531,6 +599,14 @@ pub struct StudioLaunchConfig {
     pub open_world_hub_on_settle: bool,
     pub workbench_category: Option<String>,
     pub schematic_index: Option<usize>,
+    pub open_schematic_studio_on_settle: bool,
+    pub schematic_layer_mode: Option<BlueprintLayerMode>,
+    pub schematic_layer: Option<u32>,
+    pub schematic_highlight: Option<String>,
+    pub schematic_all_layers: bool,
+    pub schematic_select_voxel: Option<[u32; 3]>,
+    pub schematic_subarea: Option<([u32; 3], [u32; 3])>,
+    pub load_vanilla_structure: Option<String>,
     pub phase2_verify_demo: bool,
     pub open_workbench_drawer_on_settle: bool,
     pub demo_bw_transition: bool,
@@ -584,6 +660,14 @@ impl Default for StudioLaunchConfig {
             open_world_hub_on_settle: false,
             workbench_category: None,
             schematic_index: None,
+            open_schematic_studio_on_settle: false,
+            schematic_layer_mode: None,
+            schematic_layer: None,
+            schematic_highlight: None,
+            schematic_all_layers: false,
+            schematic_select_voxel: None,
+            schematic_subarea: None,
+            load_vanilla_structure: None,
             phase2_verify_demo: false,
             open_workbench_drawer_on_settle: false,
             demo_bw_transition: false,
@@ -608,6 +692,18 @@ impl Default for StudioLaunchConfig {
 }
 
 impl StudioLaunchConfig {
+    /// Returns `true` when any Phase 3 Schematic Studio or Vanilla structure CLI flag was set.
+    pub fn has_schematic_studio_cli(&self) -> bool {
+        self.open_schematic_studio_on_settle
+            || self.schematic_layer_mode.is_some()
+            || self.schematic_layer.is_some()
+            || self.schematic_highlight.is_some()
+            || self.schematic_all_layers
+            || self.schematic_select_voxel.is_some()
+            || self.schematic_subarea.is_some()
+            || self.load_vanilla_structure.is_some()
+    }
+
     /// Returns `true` when `studio-engine` was launched interactively with no explicit
     /// world, showcase, workspace, play/standalone, demo, modal, screenshot, or smoke flags.
     pub fn is_interactive_bare_launch(&self) -> bool {
@@ -630,6 +726,7 @@ impl StudioLaunchConfig {
             && !self.open_world_hub_on_settle
             && self.workbench_category.is_none()
             && self.schematic_index.is_none()
+            && !self.has_schematic_studio_cli()
             && !self.phase2_verify_demo
             && !self.open_workbench_drawer_on_settle
             && !self.demo_bw_transition
@@ -701,6 +798,8 @@ struct GpuUiRuntime {
     entity_preview: Option<EntityPreviewPass>,
     schematic_preview: Option<SchematicPreviewPass>,
     schematic_sprite_gen: u64,
+    schematic_stage: Option<SchematicStagePass>,
+    schematic_stage_sprite_gen: u64,
     viewport_textures: BTreeMap<ViewportId, egui::TextureId>,
     /// Keep the baked block icon atlas alive inside egui's texture manager.
     _block_icon_handle: Option<egui::TextureHandle>,
@@ -717,6 +816,9 @@ pub struct McRustStudioHost {
     skin_atlas: SkinAtlas,
     entity_preview_mesh_cache: BTreeMap<String, Option<EntityPreviewMesh>>,
     schematic_preview_mesh_cache: BTreeMap<String, SchematicPreviewMesh>,
+    schematic_stage_revision: u64,
+    schematic_stage_active_id: Option<String>,
+    vanilla_structures_scanned: bool,
     item_preview_mesh_cache: BTreeMap<String, Option<EntityPreviewMesh>>,
     item_catalog_synced: bool,
     painting_variants_synced: bool,
@@ -849,6 +951,8 @@ pub struct McRustStudioHost {
     pack_settled_frames: u32,
     auto_demo_triggered: bool,
     schematic_index_applied: bool,
+    schematic_studio_cli_applied: bool,
+    schematic_studio_settled_frames: u32,
     phase2_demo_applied: bool,
     welcome_hub_triggered: bool,
     export_job: Option<ExportJob>,
@@ -908,6 +1012,9 @@ impl McRustStudioHost {
             skin_atlas: SkinAtlas::new(),
             entity_preview_mesh_cache: BTreeMap::new(),
             schematic_preview_mesh_cache: BTreeMap::new(),
+            schematic_stage_revision: u64::MAX,
+            schematic_stage_active_id: None,
+            vanilla_structures_scanned: false,
             item_preview_mesh_cache: BTreeMap::new(),
             item_catalog_synced: false,
             painting_variants_synced: false,
@@ -1043,6 +1150,8 @@ impl McRustStudioHost {
             pack_settled_frames: 0,
             auto_demo_triggered: false,
             schematic_index_applied: false,
+            schematic_studio_cli_applied: false,
+            schematic_studio_settled_frames: 0,
             phase2_demo_applied: false,
             welcome_hub_triggered: false,
             export_job: None,
@@ -6565,6 +6674,289 @@ impl McRustStudioHost {
         }
     }
 
+    /// Lazily scans `<resources_dir>/data/minecraft/structure/**/*.nbt` once (filenames only,
+    /// zero `.nbt` bytes read at scan time) so the Vanilla MC 26.3 structure browser is populated.
+    fn ensure_vanilla_structures_scanned(&mut self, bridge: &StudioGameBridge<'_, '_>) {
+        if self.vanilla_structures_scanned {
+            return;
+        }
+        self.state.schematic_studio.vanilla_structures =
+            scan_vanilla_structures_dir(bridge.resources_dir());
+        self.vanilla_structures_scanned = true;
+    }
+
+    /// Imports a Vanilla Minecraft 26.3 `.nbt` structure from `path`, selects it in
+    /// `state.schematics`, syncs `SchematicStudio`, and optionally opens & focuses
+    /// `StudioTab::SchematicStudio`.
+    fn load_vanilla_structure_from_path(&mut self, path: &Path, open_in_studio: bool) -> bool {
+        match Schematic::import_from_path(path) {
+            Ok(schem) => {
+                let name = schem.name.clone();
+                let id = schem.id.clone();
+                let [sx, sy, sz] = schem.size;
+                let blocks = schem.block_count();
+                let idx = self
+                    .state
+                    .schematics
+                    .add_or_replace_with_scope(schem, SchematicScope::VanillaStructure);
+                self.state.schematics.selected = Some(idx);
+
+                let prefix = format!("{id}|");
+                self.schematic_preview_mesh_cache
+                    .retain(|k, _| !k.starts_with(&prefix));
+                self.state
+                    .schematic_preview
+                    .thumbnails
+                    .retain(|k, _| !k.starts_with(&prefix));
+                self.state
+                    .schematic_preview
+                    .pending_thumbnails
+                    .retain(|k| !k.starts_with(&prefix));
+                self.state.schematic_preview.needs_render = true;
+
+                let was_same_active =
+                    self.state.schematic_studio.active_schematic_id.as_deref() == Some(id.as_str());
+                sync_studio_to_selected_schematic(&mut self.state);
+                if was_same_active {
+                    self.state.schematic_studio.mark_full_rebuild();
+                } else {
+                    self.state.schematic_studio.needs_render = true;
+                }
+                if open_in_studio {
+                    self.state.pending_open_schematic_studio = true;
+                }
+                self.audio.play(StudioSfx::TriggerChime);
+                self.state.status_message = format!(
+                    "Loaded Vanilla structure '{name}' ({sx}×{sy}×{sz}, {blocks} blocks)"
+                );
+                true
+            }
+            Err(err) => {
+                eprintln!(
+                    "[studio-engine] Failed to load vanilla structure {}: {err}",
+                    path.display()
+                );
+                self.state.status_message = format!(
+                    "Failed to load vanilla structure {}: {err}",
+                    path.display()
+                );
+                false
+            }
+        }
+    }
+
+    /// Updates Horizon's dedicated resizable GPU [`SchematicStagePass`] for
+    /// `StudioTab::SchematicStudio` with incremental `16×16×16` sub-chunk meshing,
+    /// pack-reload synchronization, and Workbench thumbnail cache invalidation.
+    fn update_schematic_stage_pass(
+        &mut self,
+        bridge: &StudioGameBridge<'_, '_>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) {
+        {
+            let (Some(gpu), Some(renderer)) = (&mut self.gpu, bridge.renderer()) else {
+                return;
+            };
+            let sprite_views = renderer.block_sprite_views();
+            if sprite_views.is_empty() {
+                return;
+            }
+            let sprite_gen = renderer.sprite_views_generation();
+            let split = renderer.sprite_split();
+            let sampler = renderer.block_sprite_sampler();
+
+            if gpu.schematic_stage.is_none() {
+                let stage = SchematicStagePass::new(
+                    device,
+                    &mut gpu.egui_renderer,
+                    sprite_views,
+                    sampler,
+                    split,
+                    sprite_gen,
+                );
+                self.state.schematic_studio.texture_id = Some(stage.texture_id());
+                self.state.schematic_studio.needs_render = true;
+                gpu.schematic_stage_sprite_gen = sprite_gen;
+                self.schematic_stage_revision = u64::MAX;
+                gpu.schematic_stage = Some(stage);
+            } else if gpu.schematic_stage_sprite_gen != sprite_gen {
+                if let Some(stage) = &mut gpu.schematic_stage {
+                    stage.sync_sprite_views(device, sprite_views, sampler, split, sprite_gen);
+                    self.state.schematic_studio.texture_id = Some(stage.texture_id());
+                }
+                gpu.schematic_stage_sprite_gen = sprite_gen;
+                self.schematic_stage_revision = u64::MAX;
+                self.state.schematic_studio.dirty_subchunks.clear();
+                self.state.schematic_studio.needs_render = true;
+            }
+        }
+
+        let is_visible = self.state.schematic_studio.is_visible_this_frame;
+        let opening_now = self.state.pending_open_schematic_studio;
+        if !is_visible && !opening_now && !self.state.schematic_studio.needs_render {
+            return;
+        }
+
+        let [req_w, req_h] = self.state.schematic_studio.viewport_px;
+        let clamped_size = clamp_stage_size(req_w, req_h);
+        if let Some(gpu) = &mut self.gpu
+            && let Some(stage) = &mut gpu.schematic_stage
+        {
+            if stage.size() != clamped_size {
+                stage.ensure_size(
+                    device,
+                    &mut gpu.egui_renderer,
+                    clamped_size[0],
+                    clamped_size[1],
+                );
+                self.state.schematic_studio.needs_render = true;
+            }
+            self.state.schematic_studio.texture_id = Some(stage.texture_id());
+        }
+
+        let active_idx = resolve_active_schematic_index(&mut self.state);
+        if let Some(idx) = active_idx {
+            let active_id = self.state.schematics.items[idx].id.clone();
+            let active_changed =
+                self.schematic_stage_active_id.as_deref() != Some(active_id.as_str());
+            let rev_changed = self.state.schematic_studio.revision != self.schematic_stage_revision;
+
+            if active_changed || rev_changed {
+                let was_edit_of_current =
+                    !active_changed && self.schematic_stage_revision != u64::MAX;
+                let force_full = active_changed
+                    || self.schematic_stage_revision == u64::MAX
+                    || self.state.schematic_studio.dirty_subchunks.is_empty();
+                let dirty_chunks = if force_full {
+                    self.state.schematic_studio.dirty_subchunks.clear();
+                    None
+                } else {
+                    Some(std::mem::take(
+                        &mut self.state.schematic_studio.dirty_subchunks,
+                    ))
+                };
+
+                let registry = bridge.block_registry();
+                let (_, render_assets, tables) = bridge.assets_and_tables();
+                let schem = &self.state.schematics.items[idx];
+                if let Some(gpu) = &mut self.gpu
+                    && let Some(stage) = &mut gpu.schematic_stage
+                {
+                    if let Some(dirty) = dirty_chunks {
+                        stage.rebuild_dirty_subchunks(
+                            device,
+                            schem,
+                            &dirty,
+                            registry,
+                            render_assets,
+                            tables,
+                        );
+                    } else {
+                        stage.rebuild_all(device, schem, registry, render_assets, tables);
+                    }
+                    let (blocks, tris) = stage.stats();
+                    self.state.schematic_studio.stats_blocks = blocks;
+                    self.state.schematic_studio.stats_triangles = tris;
+                }
+
+                self.schematic_stage_revision = self.state.schematic_studio.revision;
+                self.schematic_stage_active_id = Some(active_id.clone());
+                self.state.schematic_studio.needs_render = true;
+
+                if was_edit_of_current {
+                    let prefix = format!("{active_id}|");
+                    self.schematic_preview_mesh_cache
+                        .retain(|k, _| !k.starts_with(&prefix));
+                    self.state
+                        .schematic_preview
+                        .thumbnails
+                        .retain(|k, _| !k.starts_with(&prefix));
+                    self.state
+                        .schematic_preview
+                        .pending_thumbnails
+                        .retain(|k| !k.starts_with(&prefix));
+                    self.state.schematic_preview.needs_render = true;
+                }
+            }
+        } else if let Some(gpu) = &mut self.gpu
+            && let Some(stage) = &mut gpu.schematic_stage
+            && (self.schematic_stage_active_id.is_some() || stage.subchunk_count() > 0)
+        {
+            stage.clear_geometry();
+            self.schematic_stage_active_id = None;
+            self.schematic_stage_revision = self.state.schematic_studio.revision;
+            self.state.schematic_studio.stats_blocks = 0;
+            self.state.schematic_studio.stats_triangles = 0;
+            self.state.schematic_studio.needs_render = true;
+        }
+
+        let highlight_hash = self.state.schematic_studio.highlight_material_hash();
+        let should_render = (is_visible || opening_now)
+            && (self.state.schematic_studio.needs_render || highlight_hash != 0);
+        if should_render {
+            let layer_mode = match self.state.schematic_studio.layer_mode {
+                BlueprintLayerMode::All => StageLayerMode::All,
+                BlueprintLayerMode::UpTo => StageLayerMode::UpTo,
+                BlueprintLayerMode::Single => StageLayerMode::Single,
+            };
+            let active_schem = active_idx.and_then(|i| self.state.schematics.items.get(i));
+            let overlay_boxes: Vec<StageOverlayBox> = self
+                .state
+                .schematic_studio
+                .overlay_boxes(active_schem)
+                .into_iter()
+                .map(|b| StageOverlayBox {
+                    min: b.min,
+                    max: b.max,
+                    color: b.color,
+                    on_top: b.on_top,
+                })
+                .collect();
+            let params = SchematicStageRenderParams {
+                target: self.state.schematic_studio.target,
+                yaw: self.state.schematic_studio.yaw,
+                pitch: self.state.schematic_studio.pitch,
+                distance: self.state.schematic_studio.distance,
+                fov_deg: self.state.schematic_studio.fov_deg,
+                layer_mode,
+                active_layer_y: self
+                    .state
+                    .schematic_studio
+                    .active_layer
+                    .min(i32::MAX as u32) as i32,
+                ghost_below: self.state.schematic_studio.ghost_below,
+                highlight_material_hash: highlight_hash,
+                pulse_time_s: self.elapsed_time,
+                subarea_bounds: self.state.schematic_studio.normalized_subarea(),
+                overlay_boxes,
+            };
+
+            if let Some(gpu) = &mut self.gpu
+                && let Some(stage) = &mut gpu.schematic_stage
+            {
+                stage.render(device, queue, &params);
+                self.state.schematic_studio.texture_id = Some(stage.texture_id());
+                if is_visible {
+                    self.state.schematic_studio.needs_render = false;
+                }
+            }
+        }
+
+        if self.schematic_studio_cli_applied
+            && is_visible
+            && !self.state.schematic_studio.needs_render
+            && self.gpu.as_ref().is_some_and(|gpu| {
+                gpu.schematic_stage
+                    .as_ref()
+                    .is_some_and(|stage| stage.size() == clamped_size)
+            })
+        {
+            self.schematic_studio_settled_frames =
+                self.schematic_studio_settled_frames.saturating_add(1);
+        }
+    }
+
     /// Updates Horizon's GPU 3D item preview (`256×256` dedicated target inside
     /// [`EntityPreviewPass`]) and lazily renders up to 4 requested `64×64` item thumbnails/frame.
     fn update_item_preview_pass(
@@ -11109,6 +11501,12 @@ impl McRustStudioHost {
                         self.state.status_message = "No schematic selected to export".to_owned();
                     }
                 }
+                StudioCommand::LoadVanillaStructure {
+                    path,
+                    open_in_studio,
+                } => {
+                    self.load_vanilla_structure_from_path(&path, open_in_studio);
+                }
                 StudioCommand::ExtrudeFromFace {
                     cell,
                     normal,
@@ -14520,6 +14918,7 @@ impl StudioHost for McRustStudioHost {
         }
 
         self.skin_atlas.load_vanilla_skins(bridge.resources_dir());
+        self.ensure_vanilla_structures_scanned(bridge);
         self.refresh_mc_sound_catalog(bridge);
         self.refresh_phase2_catalogs(bridge, true);
         self.refresh_imported_mods_state();
@@ -14543,6 +14942,8 @@ impl StudioHost for McRustStudioHost {
             entity_preview: None,
             schematic_preview: None,
             schematic_sprite_gen: 0,
+            schematic_stage: None,
+            schematic_stage_sprite_gen: 0,
             viewport_textures: BTreeMap::new(),
             _block_icon_handle: Some(icon_handle),
             chat_snapshot_handles: Vec::new(),
@@ -15797,6 +16198,74 @@ impl StudioHost for McRustStudioHost {
                 self.state.schematic_preview.needs_render = true;
             }
         }
+
+        // 1d. Ensure lazy Vanilla MC 26.3 structure index is scanned and apply Phase 3
+        //     Schematic Studio CLI verification flags after `--schematic-index` settles.
+        self.ensure_vanilla_structures_scanned(bridge);
+        if !self.schematic_studio_cli_applied
+            && self.schematic_index_applied
+            && self.world_camera_initialized
+            && self.in_world_frames >= 15
+        {
+            self.schematic_studio_cli_applied = true;
+            if let Some(query) = self.config.load_vanilla_structure.clone() {
+                if let Some(entry_path) = find_vanilla_structure_entry(
+                    &self.state.schematic_studio.vanilla_structures,
+                    &query,
+                )
+                .map(|e| e.path.clone())
+                {
+                    self.load_vanilla_structure_from_path(
+                        &entry_path,
+                        self.config.open_schematic_studio_on_settle,
+                    );
+                } else {
+                    eprintln!(
+                        "[studio-engine] No vanilla structure matched `--load-vanilla-structure {query}` ({} scanned)",
+                        self.state.schematic_studio.vanilla_structures.len()
+                    );
+                    self.state.status_message =
+                        format!("No vanilla structure matched '{query}'");
+                    if self.config.open_schematic_studio_on_settle {
+                        sync_studio_to_selected_schematic(&mut self.state);
+                    }
+                }
+            } else if self.config.has_schematic_studio_cli() {
+                sync_studio_to_selected_schematic(&mut self.state);
+            }
+
+            if self.config.has_schematic_studio_cli() {
+                if let Some(mode) = self.config.schematic_layer_mode {
+                    self.state.schematic_studio.layer_mode = mode;
+                }
+                if let Some(layer) = self.config.schematic_layer {
+                    let max_y = self
+                        .state
+                        .schematics
+                        .selected_schematic()
+                        .map(|s| s.size[1].saturating_sub(1))
+                        .unwrap_or(0);
+                    self.state.schematic_studio.active_layer = layer.min(max_y);
+                }
+                if let Some(block) = self.config.schematic_highlight.clone() {
+                    self.state.schematic_studio.highlighted_material = Some(block);
+                }
+                if self.config.schematic_all_layers {
+                    self.state.schematic_studio.all_layers_modal_open = true;
+                }
+                if let Some(voxel) = self.config.schematic_select_voxel {
+                    self.state.schematic_studio.selected_voxel = Some(voxel);
+                }
+                if let Some((a, b)) = self.config.schematic_subarea {
+                    self.state.schematic_studio.subarea_a = Some(a);
+                    self.state.schematic_studio.subarea_b = Some(b);
+                }
+                self.state.schematic_studio.needs_render = true;
+                if self.config.open_schematic_studio_on_settle {
+                    self.state.pending_open_schematic_studio = true;
+                }
+            }
+        }
         if self.config.phase2_verify_demo
             && !self.phase2_demo_applied
             && self.world_camera_initialized
@@ -16394,8 +16863,9 @@ impl StudioHost for McRustStudioHost {
             }
         }
 
-        // 1c. Real GPU Minecraft 26.3 Structure Previews & 3D Item Previews (4 thumbs/frame)
+        // 1c. Real GPU Minecraft 26.3 Structure Previews, Schematic Studio Stage & 3D Item Previews
         self.update_schematic_preview_pass(bridge, &device, &queue);
+        self.update_schematic_stage_pass(bridge, &device, &queue);
         self.update_item_preview_pass(bridge, &device, &queue);
 
         // 2. Run egui_dock Multi-Viewport Studio UI pass
@@ -16608,13 +17078,19 @@ impl StudioHost for McRustStudioHost {
                         && self.dungeons_autoplay_elapsed
                             >= self.config.dungeons_autoplay_frames + 8)));
         let seek_ready = self.config.seek_time_s.is_none() || self.seek_time_applied;
+        let schematic_studio_ready = (!self.config.has_schematic_studio_cli()
+            || self.schematic_studio_cli_applied)
+            && (!self.config.open_schematic_studio_on_settle
+                || self.state.standalone_mode
+                || self.schematic_studio_settled_frames >= 3);
         let autoplay_ready = surfer_intro_ready
             && surfer_auto_ready
             && doom_auto_ready
             && fishing_auto_ready
             && physics_auto_ready
             && dungeons_auto_ready
-            && seek_ready;
+            && seek_ready
+            && schematic_studio_ready;
         let take_screenshot_now = self.pending_ui_screenshot.is_some()
             && bridge.is_in_world()
             && !bridge.is_loading_overlay_active()
@@ -17584,5 +18060,110 @@ mod mod_device_tests {
         assert!(lib.selected.is_some_and(|sel| sel < lib.items.len()));
 
         let _ = std::fs::remove_dir_all(&unique);
+    }
+
+    #[test]
+    fn phase3_schematic_studio_cli_parsers_and_bare_launch_checks() {
+        use super::{
+            StudioLaunchConfig, find_vanilla_structure_entry, parse_schematic_layer_mode,
+            parse_voxel_coord_u32, parse_voxel_subarea_u32,
+        };
+        use std::path::PathBuf;
+        use studio_editor::ui::BlueprintLayerMode;
+        use studio_world::VanillaStructureEntry;
+
+        assert_eq!(parse_schematic_layer_mode("all"), Some(BlueprintLayerMode::All));
+        assert_eq!(parse_schematic_layer_mode("UpTo"), Some(BlueprintLayerMode::UpTo));
+        assert_eq!(parse_schematic_layer_mode("up_to"), Some(BlueprintLayerMode::UpTo));
+        assert_eq!(parse_schematic_layer_mode("up-to"), Some(BlueprintLayerMode::UpTo));
+        assert_eq!(parse_schematic_layer_mode("SINGLE"), Some(BlueprintLayerMode::Single));
+        assert_eq!(parse_schematic_layer_mode("invalid"), None);
+
+        assert_eq!(parse_voxel_coord_u32("1,2,3"), Ok([1, 2, 3]));
+        assert_eq!(parse_voxel_coord_u32(" 0, 12 , 4 "), Ok([0, 12, 4]));
+        assert!(parse_voxel_coord_u32("1,2").is_err());
+        assert!(parse_voxel_coord_u32("-1,2,3").is_err());
+        assert!(parse_voxel_coord_u32("a,2,3").is_err());
+
+        assert_eq!(
+            parse_voxel_subarea_u32("0,1,2:5,6,7"),
+            Ok(([0, 1, 2], [5, 6, 7]))
+        );
+        assert!(parse_voxel_subarea_u32("0,1,2").is_err());
+        assert!(parse_voxel_subarea_u32("0,1,2:3,4,5:6,7,8").is_err());
+        assert!(parse_voxel_subarea_u32("0,1:3,4,5").is_err());
+
+        let entries = vec![
+            VanillaStructureEntry {
+                rel_id: "igloo/top_alt".to_owned(),
+                category: "igloo".to_owned(),
+                display_name: "Igloo Top Alt".to_owned(),
+                path: PathBuf::from("igloo/top_alt.nbt"),
+            },
+            VanillaStructureEntry {
+                rel_id: "igloo/top".to_owned(),
+                category: "igloo".to_owned(),
+                display_name: "Igloo Top".to_owned(),
+                path: PathBuf::from("igloo/top.nbt"),
+            },
+            VanillaStructureEntry {
+                rel_id: "village/plains/houses/plains_small_house_1".to_owned(),
+                category: "village".to_owned(),
+                display_name: "Plains Small House 1".to_owned(),
+                path: PathBuf::from("village/plains_small_house_1.nbt"),
+            },
+        ];
+        // Exact rel_id match beats earlier prefix/substring entry
+        assert_eq!(
+            find_vanilla_structure_entry(&entries, "IGLOO/TOP").map(|e| e.rel_id.as_str()),
+            Some("igloo/top")
+        );
+        // Substring match works on display_name
+        assert_eq!(
+            find_vanilla_structure_entry(&entries, "Small House 1").map(|e| e.rel_id.as_str()),
+            Some("village/plains/houses/plains_small_house_1")
+        );
+        assert!(find_vanilla_structure_entry(&entries, "   ").is_none());
+        assert!(find_vanilla_structure_entry(&entries, "nonexistent_fortress").is_none());
+
+        // Every Phase 3 CLI flag marks launch as non-bare so Welcome Hub never overlays Studio
+        let mut cfg = StudioLaunchConfig::default();
+        assert!(cfg.is_interactive_bare_launch());
+        assert!(!cfg.has_schematic_studio_cli());
+
+        cfg.open_schematic_studio_on_settle = true;
+        assert!(!cfg.is_interactive_bare_launch());
+        assert!(cfg.has_schematic_studio_cli());
+        cfg.open_schematic_studio_on_settle = false;
+
+        cfg.schematic_layer_mode = Some(BlueprintLayerMode::Single);
+        assert!(!cfg.is_interactive_bare_launch());
+        cfg.schematic_layer_mode = None;
+
+        cfg.schematic_layer = Some(3);
+        assert!(!cfg.is_interactive_bare_launch());
+        cfg.schematic_layer = None;
+
+        cfg.schematic_highlight = Some("oak_planks".to_owned());
+        assert!(!cfg.is_interactive_bare_launch());
+        cfg.schematic_highlight = None;
+
+        cfg.schematic_all_layers = true;
+        assert!(!cfg.is_interactive_bare_launch());
+        cfg.schematic_all_layers = false;
+
+        cfg.schematic_select_voxel = Some([1, 2, 3]);
+        assert!(!cfg.is_interactive_bare_launch());
+        cfg.schematic_select_voxel = None;
+
+        cfg.schematic_subarea = Some(([0, 0, 0], [3, 3, 3]));
+        assert!(!cfg.is_interactive_bare_launch());
+        cfg.schematic_subarea = None;
+
+        cfg.load_vanilla_structure = Some("igloo/top".to_owned());
+        assert!(!cfg.is_interactive_bare_launch());
+        cfg.load_vanilla_structure = None;
+
+        assert!(cfg.is_interactive_bare_launch());
     }
 }

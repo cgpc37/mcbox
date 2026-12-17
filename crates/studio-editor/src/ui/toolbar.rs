@@ -30,6 +30,10 @@ use studio_world::WorldTemplateKind;
 /// Ensures `tab` is present in the active workspace dock and brought to the front without
 /// toggling it closed if it is already active.
 pub(crate) fn ensure_tab_open_and_focused(state: &mut StudioState, tab: StudioTab) {
+    if tab == StudioTab::SchematicStudio {
+        state.open_schematic_studio();
+        return;
+    }
     if state.dock_state.find_tab(&tab).is_some() {
         state.focus_tab(tab);
     } else {
@@ -411,6 +415,10 @@ fn draw_scene_menu(state: &mut StudioState, ui: &mut egui::Ui) {
             ensure_tab_open_and_focused(state, StudioTab::Schematics);
             ui.close();
         }
+        if menu_action(ui, "Open Schematic & Blueprint Studio", None) {
+            state.open_schematic_studio();
+            ui.close();
+        }
         if menu_action(ui, "Lighting & FX Panel", None) {
             ensure_tab_open_and_focused(state, StudioTab::CinematicsFx);
             ui.close();
@@ -706,6 +714,11 @@ fn draw_window_menu(state: &mut StudioState, ui: &mut egui::Ui) {
         if menu_action(ui, "Open Audio & MC Sound Browser", None) {
             state.open_audio_browser_for(super::AudioBrowserTab::MinecraftSounds, None);
             state.status_message = "Opened Audio & Legal Minecraft Sound Browser".to_string();
+            ui.close();
+        }
+
+        if menu_action(ui, "Open Schematic & Blueprint Studio", None) {
+            state.open_schematic_studio();
             ui.close();
         }
 

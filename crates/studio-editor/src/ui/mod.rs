@@ -21,6 +21,7 @@ pub mod outliner;
 pub mod phase2_snap;
 pub mod placeholders;
 pub mod pose_library;
+pub mod schematic_studio;
 pub mod schematics_panel;
 pub mod scripting_panel;
 pub mod theme;
@@ -48,6 +49,10 @@ pub use phase2_snap::{
     schematic_preview_key, schematic_thumb_key, surface_name_from_normal,
 };
 pub use pose_library::{PoseLibrary, PosePreset};
+pub use schematic_studio::{
+    BlueprintLayerMode, DEFAULT_STUDIO_DISTANCE, DEFAULT_STUDIO_FOV_DEG, DEFAULT_STUDIO_PITCH,
+    DEFAULT_STUDIO_YAW, MaterialsScope, SchematicStudioState, SchematicStudioTool, StageWireBox,
+};
 pub use theme::apply_theme;
 pub use viewport_overlays::{AxisView, axis_snap_yaw_pitch, draw_block_icon, snap_camera_to_axis};
 pub use workbench::{UiOutcome, WorkbenchCategory, WorkbenchState};
@@ -355,6 +360,7 @@ pub enum StudioTab {
     BlockPalette,
     EntityLibrary,
     Schematics,
+    SchematicStudio,
     Workbench,
     Inspector,
     Timeline,
@@ -388,6 +394,7 @@ impl StudioTab {
             Self::BlockPalette => "Block Catalog",
             Self::EntityLibrary => "Entity Library",
             Self::Schematics => "Schematics",
+            Self::SchematicStudio => "Schematic Studio",
             Self::Workbench => "Workbench",
             Self::Inspector => "Inspector",
             Self::Timeline => "Dope Sheet",
@@ -983,6 +990,12 @@ pub enum StudioCommand {
     BrowseExportSchematicFile {
         schematic_index: usize,
     },
+    /// Lazily loads a Vanilla Minecraft 26.3 `.nbt` structure from disk into `state.schematics`,
+    /// optionally opening & focusing `StudioTab::SchematicStudio` immediately.
+    LoadVanillaStructure {
+        path: PathBuf,
+        open_in_studio: bool,
+    },
     SummonEntity {
         kind: String,
         pos: Vec3,
@@ -1450,6 +1463,14 @@ pub struct StudioState {
     pub dungeons_hero_preview_request: Option<(String, f32, f32)>,
     /// Real GPU Minecraft 26.3 Structure Preview & 40×40 Library Thumbnail bridge state.
     pub schematic_preview: SchematicPreviewState,
+    /// Dedicated isolated Schematic & Blueprint Studio tab state (3D GPU stage, layer scrubber,
+    /// BlockState inspector, Materials drawer, Sub-Area tools, and lazy Vanilla browser).
+    pub schematic_studio: SchematicStudioState,
+    /// Deferred request to open & focus `StudioTab::SchematicStudio` alongside `Viewport(0)`
+    /// (safe to set from inside docked panel callbacks while `dock_state` is borrowed).
+    pub pending_open_schematic_studio: bool,
+    /// Deferred request to focus/open a specific tab after `DockArea::show_inside` finishes.
+    pub pending_focus_tab: Option<StudioTab>,
     /// Live Minecraft 26.3 item catalog (curated vanilla starter list replaced by `bridge.list_items()`).
     pub item_catalog: Vec<CatalogItemEntry>,
     /// Live Minecraft 26.3 painting variants (populated by `bridge.list_painting_variants()`).
@@ -1798,6 +1819,9 @@ impl Default for StudioState {
             dungeons_hero_preview_texture: None,
             dungeons_hero_preview_request: None,
             schematic_preview: SchematicPreviewState::default(),
+            schematic_studio: SchematicStudioState::default(),
+            pending_open_schematic_studio: false,
+            pending_focus_tab: None,
             item_catalog: default_item_catalog(),
             painting_variants: default_painting_variants(),
             item_preview: ItemPreviewState::default(),
@@ -2317,6 +2341,41 @@ impl StudioState {
         self.world_hub_open = true;
     }
 
+    /// Opens & focuses `StudioTab::SchematicStudio` alongside `Viewport(0)` in the main center leaf
+    /// without disturbing Outliner, Workbench, Inspector, or other docked workspace splits.
+    pub fn open_schematic_studio(&mut self) {
+        let active_name = schematic_studio::sync_studio_to_selected_schematic(self)
+            .and_then(|idx| self.schematics.items.get(idx))
+            .map(|s| s.name.clone());
+
+        if let Some(loc) = self.dock_state.find_tab(&StudioTab::SchematicStudio) {
+            let _ = self.dock_state.set_active_tab(loc);
+        } else if let Some(vp_loc) = self
+            .dock_state
+            .find_tab(&StudioTab::Viewport(PRIMARY_VIEWPORT_ID))
+        {
+            if let egui_dock::Node::Leaf(leaf) =
+                &mut self.dock_state[vp_loc.surface][vp_loc.node]
+            {
+                leaf.append_tab(StudioTab::SchematicStudio);
+            }
+            if let Some(loc) = self.dock_state.find_tab(&StudioTab::SchematicStudio) {
+                let _ = self.dock_state.set_active_tab(loc);
+            }
+        } else {
+            self.dock_state.push_to_first_leaf(StudioTab::SchematicStudio);
+            if let Some(loc) = self.dock_state.find_tab(&StudioTab::SchematicStudio) {
+                let _ = self.dock_state.set_active_tab(loc);
+            }
+        }
+
+        self.schematic_studio.needs_render = true;
+        self.status_message = match active_name {
+            Some(name) => format!("Opened Schematic Studio: '{name}'"),
+            None => "Opened Schematic & Blueprint Studio".to_string(),
+        };
+    }
+
     /// Opens `tab` if absent, focuses it if docked behind another tab, or closes it if already active
     /// (never closing the primary hero viewport).
     pub fn toggle_or_focus_tab(&mut self, tab: StudioTab) {
@@ -2336,6 +2395,11 @@ impl StudioState {
                 let _ = self.dock_state.set_active_tab(loc);
                 self.status_message = format!("Focused panel: {}", tab.panel_label());
             }
+            return;
+        }
+
+        if tab == StudioTab::SchematicStudio {
+            self.open_schematic_studio();
             return;
         }
 
@@ -6780,9 +6844,14 @@ impl StudioState {
             self.set_workspace(ws);
         }
 
-        // Reset per-frame viewport pointer routing before drawing open viewport panes.
+        // Reset per-frame viewport pointer routing & Schematic Studio visibility before dock render.
         self.active_viewport_hovered = false;
         self.viewport_hover_ray = None;
+        self.schematic_studio.is_visible_this_frame = false;
+        if self.pending_open_schematic_studio {
+            self.pending_open_schematic_studio = false;
+            self.open_schematic_studio();
+        }
 
         self.handle_shortcuts(ui.ctx());
         self.tick_narrative();
@@ -6860,6 +6929,17 @@ impl StudioState {
                     .show_inside(ui, &mut viewer);
             });
         self.dock_state = dock_state;
+
+        // Fulfill deferred tab focus/open actions queued from inside docked panels (e.g. Blueprint Studio / Paste in World).
+        if self.pending_open_schematic_studio {
+            self.pending_open_schematic_studio = false;
+            self.open_schematic_studio();
+            ui.ctx().request_repaint();
+        }
+        if let Some(tab) = self.pending_focus_tab.take() {
+            toolbar::ensure_tab_open_and_focused(self, tab);
+            ui.ctx().request_repaint();
+        }
 
         if !self.is_playing_experience() && self.workbench.drawer_open {
             let primary_rect = self.primary_viewport().screen_rect;
@@ -7156,6 +7236,7 @@ impl TabViewer for StudioTabViewer<'_> {
             StudioTab::BlockPalette => "Block Catalog".into(),
             StudioTab::EntityLibrary => "Entity Library".into(),
             StudioTab::Schematics => "Schematics".into(),
+            StudioTab::SchematicStudio => "Schematic Studio".into(),
             StudioTab::Workbench => "Workbench".into(),
             StudioTab::Inspector => {
                 if self.state.workspace == Workspace::Logic {
@@ -7206,6 +7287,7 @@ impl TabViewer for StudioTabViewer<'_> {
             | StudioTab::BlockPalette
             | StudioTab::EntityLibrary
             | StudioTab::Schematics
+            | StudioTab::SchematicStudio
             | StudioTab::Workbench
             | StudioTab::Outliner
             | StudioTab::Inspector
@@ -7232,7 +7314,11 @@ impl TabViewer for StudioTabViewer<'_> {
     fn tab_style_override(&self, tab: &Self::Tab, global_style: &TabStyle) -> Option<TabStyle> {
         if matches!(
             tab,
-            StudioTab::Viewport(_) | StudioTab::NodeGraph | StudioTab::AiChat | StudioTab::Workbench
+            StudioTab::Viewport(_)
+                | StudioTab::NodeGraph
+                | StudioTab::AiChat
+                | StudioTab::Workbench
+                | StudioTab::SchematicStudio
         ) {
             let mut s = global_style.clone();
             s.tab_body.inner_margin = Margin::ZERO;
@@ -7273,6 +7359,9 @@ impl TabViewer for StudioTabViewer<'_> {
                 crate::entity_library::draw_entity_library_panel(self.state, ui);
             }
             StudioTab::Schematics => schematics_panel::draw_schematics_panel(self.state, ui),
+            StudioTab::SchematicStudio => {
+                schematic_studio::draw_schematic_studio_panel(self.state, ui);
+            }
             StudioTab::Workbench => {
                 let mut outcome = workbench::UiOutcome::default();
                 workbench::draw_workbench_panel(ui, self.state, &mut outcome);

@@ -82,7 +82,7 @@ impl Workspace {
 
 /// Ordered list of all dockable non-viewport Studio panels (used by `Window -> Panels`
 /// and the `Ctrl+K` Command Palette).
-pub const ALL_DOCKABLE_PANELS: [StudioTab; 24] = [
+pub const ALL_DOCKABLE_PANELS: [StudioTab; 25] = [
     StudioTab::AiChat,
     StudioTab::Outliner,
     StudioTab::Inspector,
@@ -90,6 +90,7 @@ pub const ALL_DOCKABLE_PANELS: [StudioTab; 24] = [
     StudioTab::BlockPalette,
     StudioTab::EntityLibrary,
     StudioTab::Schematics,
+    StudioTab::SchematicStudio,
     StudioTab::Timeline,
     StudioTab::GraphEditor,
     StudioTab::AudioBrowser,

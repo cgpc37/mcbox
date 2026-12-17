@@ -890,7 +890,13 @@ impl Schematic {
         let palette_items = root
             .get("palette")
             .and_then(NbtTag::as_list)
-            .ok_or_else(|| "missing Minecraft structure `palette` list".to_string())?;
+            .or_else(|| {
+                root.get("palettes")
+                    .and_then(NbtTag::as_list)
+                    .and_then(|lists| lists.first())
+                    .and_then(NbtTag::as_list)
+            })
+            .ok_or_else(|| "missing Minecraft structure `palette` / `palettes` list".to_string())?;
         let mut raw_palette: Vec<String> = Vec::with_capacity(palette_items.len());
         for entry in palette_items {
             let map = entry
@@ -898,10 +904,15 @@ impl Schematic {
                 .ok_or_else(|| "palette entry must be TAG_Compound".to_string())?;
             let block_name = map
                 .get("Name")
+                .or_else(|| map.get("id"))
                 .and_then(NbtTag::as_string)
                 .unwrap_or("minecraft:air");
             let mut props = BTreeMap::new();
-            if let Some(prop_map) = map.get("Properties").and_then(NbtTag::as_compound) {
+            if let Some(prop_map) = map
+                .get("Properties")
+                .or_else(|| map.get("properties"))
+                .and_then(NbtTag::as_compound)
+            {
                 for (k, v) in prop_map {
                     if let Some(s) = v.as_string() {
                         props.insert(k.clone(), s.to_string());
@@ -943,7 +954,11 @@ impl Schematic {
                 let Some(state_str) = raw_palette.get(state_idx as usize) else {
                     continue;
                 };
-                if is_air_state(state_str) {
+                let base_name = state_str.split('[').next().unwrap_or(state_str);
+                if is_air_state(state_str)
+                    || base_name == "minecraft:structure_void"
+                    || base_name == "structure_void"
+                {
                     continue;
                 }
                 let pid = if let Some(&existing) = out_lookup.get(state_str) {
@@ -1525,14 +1540,14 @@ fn build_campfire_shrine() -> Schematic {
 // BlockState Property Transform & Utility Helpers
 // ============================================================================
 
-fn normalize_box_u32((a, b): ([u32; 3], [u32; 3])) -> ([u32; 3], [u32; 3]) {
+pub(crate) fn normalize_box_u32((a, b): ([u32; 3], [u32; 3])) -> ([u32; 3], [u32; 3]) {
     (
         [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])],
         [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])],
     )
 }
 
-fn point_in_box_u32(p: [u32; 3], lo: [u32; 3], hi: [u32; 3]) -> bool {
+pub(crate) fn point_in_box_u32(p: [u32; 3], lo: [u32; 3], hi: [u32; 3]) -> bool {
     p[0] >= lo[0]
         && p[0] <= hi[0]
         && p[1] >= lo[1]
@@ -1572,7 +1587,7 @@ fn canonicalize_block_ref(raw: &str) -> String {
     join_blockstate(&canonical_name, &lower_props)
 }
 
-fn canonical_base_id(raw: &str) -> String {
+pub(crate) fn canonical_base_id(raw: &str) -> String {
     let trimmed = raw.trim().to_ascii_lowercase();
     let base = trimmed.split('[').next().unwrap_or(&trimmed).trim();
     if base.is_empty() || base.contains(':') {
@@ -1594,7 +1609,7 @@ fn block_matches_query(state: &str, query: &str) -> bool {
     }
 }
 
-fn is_air_state(state: &str) -> bool {
+pub(crate) fn is_air_state(state: &str) -> bool {
     let trimmed = state.trim();
     if trimmed.is_empty() {
         return true;
@@ -1640,7 +1655,7 @@ fn clean_schematic_stem(path: &Path) -> String {
     stripped.replace('_', " ").trim().to_string()
 }
 
-fn split_blockstate(state: &str) -> (String, BTreeMap<String, String>) {
+pub(crate) fn split_blockstate(state: &str) -> (String, BTreeMap<String, String>) {
     let trimmed = state.trim();
     let Some(bracket) = trimmed.find('[') else {
         return (trimmed.to_string(), BTreeMap::new());
@@ -1660,7 +1675,7 @@ fn split_blockstate(state: &str) -> (String, BTreeMap<String, String>) {
     (name, props)
 }
 
-fn join_blockstate(name: &str, props: &BTreeMap<String, String>) -> String {
+pub(crate) fn join_blockstate(name: &str, props: &BTreeMap<String, String>) -> String {
     if props.is_empty() {
         return name.to_string();
     }
@@ -2783,5 +2798,102 @@ mod tests {
         assert!(!saved_path.exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mc26_3_nbt_lowercase_id_properties_and_palettes_decode_cleanly() {
+        // Synthesize a Minecraft 26.3 structure NBT using `palettes` (plural) + lowercase `id`/`properties`
+        // plus a `minecraft:structure_void` marker that must be skipped cleanly.
+        let mut p0 = BTreeMap::new();
+        p0.insert("id".to_string(), NbtTag::String("minecraft:oak_stairs".into()));
+        let mut props = BTreeMap::new();
+        props.insert("facing".to_string(), NbtTag::String("north".into()));
+        p0.insert("properties".to_string(), NbtTag::Compound(props));
+
+        let mut p1 = BTreeMap::new();
+        p1.insert("id".to_string(), NbtTag::String("minecraft:structure_void".into()));
+
+        let palette_list = NbtTag::List {
+            elem_type: TAG_COMPOUND,
+            items: vec![NbtTag::Compound(p0), NbtTag::Compound(p1)],
+        };
+
+        let mut b0 = BTreeMap::new();
+        b0.insert(
+            "pos".to_string(),
+            NbtTag::List {
+                elem_type: TAG_INT,
+                items: vec![NbtTag::Int(1), NbtTag::Int(0), NbtTag::Int(2)],
+            },
+        );
+        b0.insert("state".to_string(), NbtTag::Int(0));
+
+        let mut b1 = BTreeMap::new();
+        b1.insert(
+            "pos".to_string(),
+            NbtTag::List {
+                elem_type: TAG_INT,
+                items: vec![NbtTag::Int(0), NbtTag::Int(0), NbtTag::Int(0)],
+            },
+        );
+        b1.insert("state".to_string(), NbtTag::Int(1));
+
+        let mut root = BTreeMap::new();
+        root.insert(
+            "size".to_string(),
+            NbtTag::List {
+                elem_type: TAG_INT,
+                items: vec![NbtTag::Int(3), NbtTag::Int(2), NbtTag::Int(3)],
+            },
+        );
+        root.insert(
+            "palettes".to_string(),
+            NbtTag::List {
+                elem_type: TAG_LIST,
+                items: vec![palette_list],
+            },
+        );
+        root.insert(
+            "blocks".to_string(),
+            NbtTag::List {
+                elem_type: TAG_COMPOUND,
+                items: vec![NbtTag::Compound(b0), NbtTag::Compound(b1)],
+            },
+        );
+
+        let mut raw = Vec::new();
+        write_nbt_root("", &NbtTag::Compound(root), &mut raw).expect("encode nbt");
+        let gz = gzip_compress(&raw).expect("gzip");
+        let decoded = Schematic::from_mc_structure_nbt_bytes(&gz).expect("decode MC 26.3 nbt");
+        assert_eq!(decoded.size, [3, 2, 3]);
+        assert_eq!(decoded.block_count(), 1);
+        assert_eq!(
+            decoded.voxel_at(1, 0, 2),
+            Some("minecraft:oak_stairs[facing=north]")
+        );
+        assert_eq!(decoded.voxel_at(0, 0, 0), None);
+
+        // If local prepared-26.3 vanilla structures exist, verify real MC 26.3 NBT files load non-empty!
+        let house_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join(".local")
+            .join("prepared-26.3")
+            .join("data")
+            .join("minecraft")
+            .join("structure")
+            .join("village")
+            .join("plains")
+            .join("houses")
+            .join("plains_medium_house_1.nbt");
+        if house_path.is_file() {
+            let house = Schematic::import_from_path(&house_path).expect("import MC 26.3 house");
+            assert_eq!(house.size, [13, 8, 11]);
+            assert!(
+                house.block_count() > 200,
+                "expected >200 blocks in plains_medium_house_1, got {}",
+                house.block_count()
+            );
+        }
     }
 }

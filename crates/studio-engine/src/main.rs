@@ -19,11 +19,15 @@ mod mod_native_assets;
 mod overlay_geometry;
 mod postfx_pass;
 pub mod schematic_preview_pass;
+pub mod schematic_stage_pass;
 mod standalone_export;
 mod world_project;
 
 use crate::hooks::{StudioHooks, new_event_queue};
-use crate::host::{McRustStudioHost, StudioLaunchConfig};
+use crate::host::{
+    McRustStudioHost, StudioLaunchConfig, parse_schematic_layer_mode, parse_voxel_coord_u32,
+    parse_voxel_subarea_u32,
+};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use studio_cinematics::PostFxPreset;
@@ -485,6 +489,56 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
                     .map_err(|_| format!("Invalid --schematic-index value `{val}`"))?;
                 cfg.schematic_index = Some(idx);
             }
+            "--open-schematic-studio" => {
+                cfg.open_schematic_studio_on_settle = true;
+            }
+            "--schematic-layer-mode" => {
+                let val = next_val(&mut i, "--schematic-layer-mode")?;
+                let mode = parse_schematic_layer_mode(&val).ok_or_else(|| {
+                    format!(
+                        "Unknown --schematic-layer-mode `{val}` (expected all|upto|single)"
+                    )
+                })?;
+                cfg.schematic_layer_mode = Some(mode);
+            }
+            "--schematic-layer" => {
+                let val = next_val(&mut i, "--schematic-layer")?;
+                let layer = val
+                    .parse::<u32>()
+                    .map_err(|_| format!("Invalid --schematic-layer value `{val}`"))?;
+                cfg.schematic_layer = Some(layer);
+            }
+            "--schematic-highlight" => {
+                let val = next_val(&mut i, "--schematic-highlight")?;
+                let trimmed = val.trim();
+                if trimmed.is_empty() {
+                    return Err("Empty value for --schematic-highlight".to_owned());
+                }
+                cfg.schematic_highlight = Some(trimmed.to_owned());
+            }
+            "--schematic-all-layers" => {
+                cfg.schematic_all_layers = true;
+            }
+            "--schematic-select-voxel" => {
+                let val = next_val(&mut i, "--schematic-select-voxel")?;
+                let voxel = parse_voxel_coord_u32(&val)
+                    .map_err(|e| format!("Invalid --schematic-select-voxel: {e}"))?;
+                cfg.schematic_select_voxel = Some(voxel);
+            }
+            "--schematic-subarea" => {
+                let val = next_val(&mut i, "--schematic-subarea")?;
+                let bounds = parse_voxel_subarea_u32(&val)
+                    .map_err(|e| format!("Invalid --schematic-subarea: {e}"))?;
+                cfg.schematic_subarea = Some(bounds);
+            }
+            "--load-vanilla-structure" => {
+                let val = next_val(&mut i, "--load-vanilla-structure")?;
+                let trimmed = val.trim();
+                if trimmed.is_empty() {
+                    return Err("Empty value for --load-vanilla-structure".to_owned());
+                }
+                cfg.load_vanilla_structure = Some(trimmed.to_owned());
+            }
             "--phase2-verify-demo" => {
                 cfg.phase2_verify_demo = true;
             }
@@ -710,6 +764,14 @@ fn print_help() {
            --open-world-hub           Open the 3-tab Project & Showcase Hub once the world settles\n\
            --workbench-category <CAT> Select Creation Workbench category on settle (blocks|decor|characters|equipment|items|schematics|props|lights|particles|cameras|audio|triggers|physics; alias --workbench-tab)\n\
            --schematic-index <N>      Select schematic library index N at startup for GPU structure preview\n\
+           --open-schematic-studio    Open & focus the dedicated Schematic & Blueprint Studio tab on settle\n\
+           --schematic-layer-mode <M> Set Blueprint layer slicer mode on settle (all|upto|single)\n\
+           --schematic-layer <Y>      Set active Blueprint Y-layer index (clamped to schematic height)\n\
+           --schematic-highlight <ID> Highlight matching blocks in 3D Schematic Studio (e.g. oak_planks)\n\
+           --schematic-all-layers     Open the All Layers floor overview modal inside Schematic Studio\n\
+           --schematic-select-voxel <X,Y,Z> Select voxel (X,Y,Z) in Schematic Studio Block Inspector\n\
+           --schematic-subarea <X0,Y0,Z0:X1,Y1,Z1> Select a 3D W×H×D sub-area in Schematic Studio\n\
+           --load-vanilla-structure <Q> Load first matching MC 26.3 Vanilla structure by id/name substring\n\
            --phase2-verify-demo       Stage Phase 2 equipment, armor stand, painting, glow item frame & hand-parenting demo in-world\n\
            --open-workbench-drawer    Open the floating Shift+A Creation Workbench drawer on settle\n\
            --smoke                    Automated GPU boot + multi-viewport smoke verification\n\

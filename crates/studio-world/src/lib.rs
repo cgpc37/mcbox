@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod panels;
 pub mod regions;
 pub mod scenes;
+pub mod schematic_studio;
 pub mod schematics;
 
 pub use catalog::{
@@ -22,6 +23,11 @@ pub use regions::{
 pub use scenes::{
     ShowcasePreset, WorldProject, WorldProjectManager, WorldTemplate, WorldTemplateKind,
     sanitize_folder_name,
+};
+pub use schematic_studio::{
+    LayerVisibilityFilter, MAX_SCHEMATIC_DIM, SchematicRaycastHit, SchematicUndoHistory,
+    VanillaStructureEntry, base_block_hash, format_minecraft_stacks, parse_block_state_parts,
+    raycast_floor_plane, raycast_schematic_voxels, scan_vanilla_structures_dir,
 };
 pub use schematics::*;
 

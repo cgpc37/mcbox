@@ -430,6 +430,17 @@ pub fn build_palette_items(state: &StudioState) -> Vec<PaletteItem> {
         base_priority: 83,
         action: PaletteAction::FocusPanel(StudioTab::Schematics),
     });
+    items.push(PaletteItem {
+        category: PaletteCategory::Panel,
+        title: "Open Schematic & Blueprint Studio".to_string(),
+        subtitle: "Schematics -> Isolated 3D Voxel Editor, Layer Scrubber, Materials & Vanilla Browser"
+            .to_string(),
+        shortcut: None,
+        keywords: "open schematic blueprint studio editor voxel layer scrubber materials vanilla nbt schem"
+            .to_string(),
+        base_priority: 85,
+        action: PaletteAction::FocusPanel(StudioTab::SchematicStudio),
+    });
 
     // 5. Showcases & Templates
     items.push(PaletteItem {
