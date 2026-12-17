@@ -3893,6 +3893,7 @@ fn trigger_action_card_title(act: &TriggerAction) -> &'static str {
             }
         }
         TriggerAction::PlayAnimation { .. } => "Play Animation",
+        TriggerAction::TriggerMovesetAction { .. } => "Trigger Moveset Action",
         TriggerAction::PlaySound { .. } => "Play Sound",
         TriggerAction::PasteSchematic { .. } => "Paste Schematic",
         TriggerAction::StartDialogueTree { .. } => "Start Dialogue Tree",
@@ -3989,6 +3990,25 @@ fn draw_interaction_inspector(
     }
     for clip in &state.sequencer.clips {
         push_unique_ci(&mut sequence_names, &clip.name);
+    }
+
+    let clip_choices: Vec<(String, String)> = state
+        .clip_library
+        .clips
+        .iter()
+        .map(|c| (c.id.clone(), c.name.clone()))
+        .collect();
+
+    let mut moveset_action_choices: Vec<(String, String)> = Vec::new();
+    for ms in &state.moveset_library.movesets {
+        for act in &ms.actions {
+            if !moveset_action_choices
+                .iter()
+                .any(|(id, _)| id.eq_ignore_ascii_case(&act.id))
+            {
+                moveset_action_choices.push((act.id.clone(), act.name.clone()));
+            }
+        }
     }
 
     let schematic_choices: Vec<(String, [u32; 3], usize)> = state
@@ -4609,11 +4629,39 @@ fn draw_interaction_inspector(
                             ui.menu_button("Play Animation / Cutscene", |ui| {
                                 ui.set_min_width(210.0);
                                 if ui.button("Play Animation Clip").clicked() {
+                                    let default_clip = clip_choices
+                                        .first()
+                                        .map(|(id, _)| id.clone())
+                                        .unwrap_or_else(|| default_seq.clone());
+                                    let default_actor = actor_names
+                                        .first()
+                                        .cloned()
+                                        .unwrap_or_default();
                                     inter.actions.push(TriggerAction::PlayAnimation {
-                                        sequence_name: default_seq.clone(),
+                                        sequence_name: default_clip,
+                                        actor: default_actor,
+                                        blend_in: 0.15,
+                                        looping: false,
                                     });
                                     changed = true;
                                     outcome.record_instant("Add Play Animation Action");
+                                    ui.close();
+                                }
+                                if ui.button("Trigger Moveset Action").clicked() {
+                                    let default_actor = actor_names
+                                        .first()
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    let default_act = moveset_action_choices
+                                        .first()
+                                        .map(|(id, _)| id.clone())
+                                        .unwrap_or_else(|| "light_1".to_string());
+                                    inter.actions.push(TriggerAction::TriggerMovesetAction {
+                                        actor: default_actor,
+                                        action: default_act,
+                                    });
+                                    changed = true;
+                                    outcome.record_instant("Add Moveset Action");
                                     ui.close();
                                 }
                                 if ui.button("Play Cutscene (Locked Camera)").clicked() {
@@ -4945,16 +4993,67 @@ fn draw_interaction_inspector(
                                     },
                                 );
                             }
-                            TriggerAction::PlayAnimation { sequence_name } => {
-                                let selected_display = if sequence_name.trim().is_empty() {
-                                    "Select Animation...".to_string()
+                            TriggerAction::PlayAnimation {
+                                sequence_name,
+                                actor,
+                                blend_in,
+                                looping,
+                            } => {
+                                let actor_display = if actor.trim().is_empty() {
+                                    "(First Actor)".to_string()
                                 } else {
-                                    sequence_name.clone()
+                                    actor.clone()
                                 };
                                 theme::property_row(
                                     ui,
-                                    "Animation",
-                                    Some("Choose an animation sequence from this project"),
+                                    "Actor",
+                                    Some("Target actor rig or entity (empty uses first scene actor)"),
+                                    |ui, control_w| {
+                                        egui::ComboBox::from_id_salt((
+                                            "trig_play_anim_actor_combo",
+                                            idx,
+                                            a_idx,
+                                        ))
+                                        .width((control_w - 4.0).max(90.0))
+                                        .selected_text(&actor_display)
+                                        .show_ui(ui, |ui| {
+                                            if ui
+                                                .selectable_label(actor.trim().is_empty(), "(First Actor)")
+                                                .clicked()
+                                            {
+                                                actor.clear();
+                                                changed = true;
+                                                outcome.record_instant("Set Animation Actor");
+                                            }
+                                            for name in &actor_names {
+                                                if ui
+                                                    .selectable_label(
+                                                        actor.eq_ignore_ascii_case(name),
+                                                        name,
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    *actor = name.clone();
+                                                    changed = true;
+                                                    outcome.record_instant("Set Animation Actor");
+                                                }
+                                            }
+                                        });
+                                    },
+                                );
+                                let selected_display = if sequence_name.trim().is_empty() {
+                                    "Select Clip...".to_string()
+                                } else {
+                                    clip_choices
+                                        .iter()
+                                        .find(|(id, _)| id.eq_ignore_ascii_case(sequence_name))
+                                        .map(|(_, name)| name.clone())
+                                        .unwrap_or_else(|| sequence_name.clone())
+                                };
+                                theme::property_row(
+                                    ui,
+                                    "Clip",
+                                    Some("Choose a reusable AnimationClip from the Clip Library or a scene sequence"),
                                     |ui, control_w| {
                                         egui::ComboBox::from_id_salt((
                                             "trig_play_anim_combo",
@@ -4964,17 +5063,138 @@ fn draw_interaction_inspector(
                                         .width((control_w - 4.0).max(90.0))
                                         .selected_text(&selected_display)
                                         .show_ui(ui, |ui| {
-                                            for seq in &sequence_names {
+                                            for (cid, cname) in &clip_choices {
                                                 if ui
                                                     .selectable_label(
-                                                        sequence_name.eq_ignore_ascii_case(seq),
-                                                        seq,
+                                                        sequence_name.eq_ignore_ascii_case(cid),
+                                                        cname,
                                                     )
                                                     .clicked()
                                                 {
-                                                    *sequence_name = seq.clone();
+                                                    *sequence_name = cid.clone();
                                                     changed = true;
                                                     outcome.record_instant("Select Animation Clip");
+                                                }
+                                            }
+                                            if !sequence_names.is_empty() {
+                                                ui.separator();
+                                                for seq in &sequence_names {
+                                                    if ui
+                                                        .selectable_label(
+                                                            sequence_name.eq_ignore_ascii_case(seq),
+                                                            format!("Seq: {seq}"),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        *sequence_name = seq.clone();
+                                                        changed = true;
+                                                        outcome.record_instant("Select Animation Clip");
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    },
+                                );
+                                theme::property_row(
+                                    ui,
+                                    "Blend In",
+                                    Some("Crossfade duration in seconds & looping flag"),
+                                    |ui, _| {
+                                        ui.horizontal(|ui| {
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(blend_in)
+                                                        .range(0.0..=2.0)
+                                                        .speed(0.02)
+                                                        .suffix("s"),
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                            }
+                                            if ui.checkbox(looping, "Loop").changed() {
+                                                changed = true;
+                                            }
+                                        });
+                                    },
+                                );
+                            }
+                            TriggerAction::TriggerMovesetAction { actor, action } => {
+                                let actor_display = if actor.trim().is_empty() {
+                                    "(First Actor)".to_string()
+                                } else {
+                                    actor.clone()
+                                };
+                                theme::property_row(
+                                    ui,
+                                    "Actor",
+                                    Some("Target actor whose moveset executes this combat/action move"),
+                                    |ui, control_w| {
+                                        egui::ComboBox::from_id_salt((
+                                            "trig_moveset_actor_combo",
+                                            idx,
+                                            a_idx,
+                                        ))
+                                        .width((control_w - 4.0).max(90.0))
+                                        .selected_text(&actor_display)
+                                        .show_ui(ui, |ui| {
+                                            if ui
+                                                .selectable_label(actor.trim().is_empty(), "(First Actor)")
+                                                .clicked()
+                                            {
+                                                actor.clear();
+                                                changed = true;
+                                                outcome.record_instant("Set Moveset Actor");
+                                            }
+                                            for name in &actor_names {
+                                                if ui
+                                                    .selectable_label(
+                                                        actor.eq_ignore_ascii_case(name),
+                                                        name,
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    *actor = name.clone();
+                                                    changed = true;
+                                                    outcome.record_instant("Set Moveset Actor");
+                                                }
+                                            }
+                                        });
+                                    },
+                                );
+                                let action_display = if action.trim().is_empty() {
+                                    "Select Action...".to_string()
+                                } else {
+                                    moveset_action_choices
+                                        .iter()
+                                        .find(|(id, _)| id.eq_ignore_ascii_case(action))
+                                        .map(|(_, name)| name.clone())
+                                        .unwrap_or_else(|| action.clone())
+                                };
+                                theme::property_row(
+                                    ui,
+                                    "Action",
+                                    Some("Moveset action ID (e.g. light_1, heavy_launcher, uppercut, dodge)"),
+                                    |ui, control_w| {
+                                        egui::ComboBox::from_id_salt((
+                                            "trig_moveset_action_combo",
+                                            idx,
+                                            a_idx,
+                                        ))
+                                        .width((control_w - 4.0).max(90.0))
+                                        .selected_text(&action_display)
+                                        .show_ui(ui, |ui| {
+                                            for (aid, aname) in &moveset_action_choices {
+                                                if ui
+                                                    .selectable_label(
+                                                        action.eq_ignore_ascii_case(aid),
+                                                        format!("{aname} ({aid})"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    *action = aid.clone();
+                                                    changed = true;
+                                                    outcome.record_instant("Select Moveset Action");
                                                 }
                                             }
                                         });
@@ -5804,7 +6024,14 @@ mod tests {
             inter.rhai_snippet = "set_var(\"opened\", \"true\");".into();
             inter.actions = vec![
                 TriggerAction::PlayAnimation {
-                    sequence_name: state.sequence.name.clone(),
+                    sequence_name: "light_jab".into(),
+                    actor: String::new(),
+                    blend_in: 0.15,
+                    looping: false,
+                },
+                TriggerAction::TriggerMovesetAction {
+                    actor: String::new(),
+                    action: "light_1".into(),
                 },
                 TriggerAction::PasteSchematic {
                     schematic_name: "Stone Archway".into(),

@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod acp_bridge;
+pub mod animation_stage_pass;
 mod audio_decoder;
 mod audio_engine;
 mod block_catalog_bridge;
@@ -25,8 +26,8 @@ mod world_project;
 
 use crate::hooks::{StudioHooks, new_event_queue};
 use crate::host::{
-    McRustStudioHost, StudioLaunchConfig, parse_schematic_layer_mode, parse_voxel_coord_u32,
-    parse_voxel_subarea_u32,
+    McRustStudioHost, StudioLaunchConfig, parse_animate_stage_mode, parse_schematic_layer_mode,
+    parse_voxel_coord_u32, parse_voxel_subarea_u32,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -539,6 +540,47 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
                 }
                 cfg.load_vanilla_structure = Some(trimmed.to_owned());
             }
+            "--animate-mode" => {
+                let val = next_val(&mut i, "--animate-mode")?;
+                let mode = parse_animate_stage_mode(&val).ok_or_else(|| {
+                    format!("Unknown --animate-mode `{val}` (expected scene|clip|moveset)")
+                })?;
+                cfg.animate_mode = Some(mode);
+            }
+            "--clip-id" => {
+                let val = next_val(&mut i, "--clip-id")?;
+                let trimmed = val.trim();
+                if trimmed.is_empty() {
+                    return Err("Empty value for --clip-id".to_owned());
+                }
+                cfg.clip_id = Some(trimmed.to_owned());
+            }
+            "--clip-time" => {
+                let val = next_val(&mut i, "--clip-time")?;
+                let t = val
+                    .parse::<f32>()
+                    .map_err(|_| format!("Invalid --clip-time value `{val}`"))?;
+                if !t.is_finite() || t < 0.0 {
+                    return Err(format!(
+                        "Invalid --clip-time value `{val}` (expected finite seconds >= 0)"
+                    ));
+                }
+                cfg.clip_time_s = Some(t);
+            }
+            "--clip-mob" => {
+                let val = next_val(&mut i, "--clip-mob")?;
+                let trimmed = val.trim();
+                if trimmed.is_empty() {
+                    return Err("Empty value for --clip-mob".to_owned());
+                }
+                cfg.clip_mob_kind = Some(trimmed.to_owned());
+            }
+            "--moveset-demo-combo" => {
+                cfg.moveset_demo_combo = true;
+            }
+            "--demo-nla-scene" => {
+                cfg.demo_nla_scene = true;
+            }
             "--phase2-verify-demo" => {
                 cfg.phase2_verify_demo = true;
             }
@@ -772,6 +814,12 @@ fn print_help() {
            --schematic-select-voxel <X,Y,Z> Select voxel (X,Y,Z) in Schematic Studio Block Inspector\n\
            --schematic-subarea <X0,Y0,Z0:X1,Y1,Z1> Select a 3D W×H×D sub-area in Schematic Studio\n\
            --load-vanilla-structure <Q> Load first matching MC 26.3 Vanilla structure by id/name substring\n\
+           --animate-mode <MODE>      Switch to Animate workspace sub-mode (scene | clip | moveset)\n\
+           --clip-id <ID>             Select animation clip ID in Clip Studio on settle\n\
+           --clip-time <SECONDS>      Seek Clip Studio playhead to exact time (paused for inspection)\n\
+           --clip-mob <KIND>          Preview a live posed MC 26.3 mob inside Clip Studio (e.g. minecraft:warden)\n\
+           --moveset-demo-combo       Trigger deterministic 2-hit cancel-chained combo on Moveset Test Dummy\n\
+           --demo-nla-scene           Stage 2 overlapping NLA strips (walk_cycle + UpperBody light_jab) in Scene mode\n\
            --phase2-verify-demo       Stage Phase 2 equipment, armor stand, painting, glow item frame & hand-parenting demo in-world\n\
            --open-workbench-drawer    Open the floating Shift+A Creation Workbench drawer on settle\n\
            --smoke                    Automated GPU boot + multi-viewport smoke verification\n\

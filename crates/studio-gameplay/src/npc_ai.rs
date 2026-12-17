@@ -393,8 +393,20 @@ pub enum TriggerAction {
         skip_air: bool,
     },
     PlayAnimation {
-        #[serde(default)]
+        #[serde(default, alias = "clip")]
         sequence_name: String,
+        #[serde(default)]
+        actor: String,
+        #[serde(default = "default_blend_in")]
+        blend_in: f32,
+        #[serde(default)]
+        looping: bool,
+    },
+    TriggerMovesetAction {
+        #[serde(default)]
+        actor: String,
+        #[serde(default)]
+        action: String,
     },
     /// First-class modular audio playback (supports `minecraft:*` legal local events,
     /// custom `.wav`/`.ogg`/`.mp3`/`.flac` paths, `StudioSfx` keys, and project overrides).
@@ -412,6 +424,10 @@ pub enum TriggerAction {
 
 fn default_true_flag() -> bool {
     true
+}
+
+fn default_blend_in() -> f32 {
+    0.15
 }
 
 fn default_sound_volume() -> f32 {
@@ -440,6 +456,7 @@ impl TriggerAction {
             Self::TriggerPhysicsImpulse { .. } => "Physics Impulse",
             Self::PasteSchematic { .. } => "Paste Schematic",
             Self::PlayAnimation { .. } => "Play Animation",
+            Self::TriggerMovesetAction { .. } => "Trigger Moveset Action",
             Self::PlaySound { .. } => "Play Sound",
         }
     }
@@ -822,6 +839,13 @@ mod tests {
             },
             TriggerAction::PlayAnimation {
                 sequence_name: "Hero_Wave".into(),
+                actor: "Steve".into(),
+                blend_in: 0.2,
+                looping: true,
+            },
+            TriggerAction::TriggerMovesetAction {
+                actor: "Steve".into(),
+                action: "heavy_slash".into(),
             },
         ];
 
@@ -924,5 +948,66 @@ mod tests {
         assert!(!world.interactions[0].inside_last_frame);
         // Re-entering fires again
         assert_eq!(world.poll_zone_triggers(Vec3::new(7.5, 66.5, -0.5)).len(), 1);
+    }
+
+    #[test]
+    fn play_animation_legacy_compat_and_trigger_moveset_action_roundtrip() {
+        // Legacy PlayAnimation JSON with only sequence_name deserializes cleanly with defaults
+        let legacy_play: TriggerAction = serde_json::from_value(serde_json::json!({
+            "type": "PlayAnimation",
+            "sequence_name": "Hero_Wave"
+        }))
+        .expect("legacy PlayAnimation deserializes");
+        assert_eq!(
+            legacy_play,
+            TriggerAction::PlayAnimation {
+                sequence_name: "Hero_Wave".into(),
+                actor: String::new(),
+                blend_in: 0.15,
+                looping: false,
+            }
+        );
+
+        // Clip alias is also accepted seamlessly
+        let clip_alias: TriggerAction = serde_json::from_value(serde_json::json!({
+            "type": "PlayAnimation",
+            "actor": "Steve",
+            "clip": "slash_01",
+            "blend_in": 0.25,
+            "looping": true
+        }))
+        .expect("PlayAnimation with clip alias deserializes");
+        assert_eq!(
+            clip_alias,
+            TriggerAction::PlayAnimation {
+                sequence_name: "slash_01".into(),
+                actor: "Steve".into(),
+                blend_in: 0.25,
+                looping: true,
+            }
+        );
+
+        // TriggerMovesetAction label, roundtrip, and minimal default payload
+        let moveset_act = TriggerAction::TriggerMovesetAction {
+            actor: "player".into(),
+            action: "parry_counter".into(),
+        };
+        assert_eq!(moveset_act.label(), "Trigger Moveset Action");
+        let serialized = serde_json::to_value(&moveset_act).expect("serialize TriggerMovesetAction");
+        let back: TriggerAction =
+            serde_json::from_value(serialized).expect("deserialize TriggerMovesetAction");
+        assert_eq!(back, moveset_act);
+
+        let minimal_moveset: TriggerAction = serde_json::from_value(serde_json::json!({
+            "type": "TriggerMovesetAction"
+        }))
+        .expect("minimal TriggerMovesetAction deserializes");
+        assert_eq!(
+            minimal_moveset,
+            TriggerAction::TriggerMovesetAction {
+                actor: String::new(),
+                action: String::new(),
+            }
+        );
     }
 }

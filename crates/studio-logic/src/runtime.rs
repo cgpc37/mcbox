@@ -6,7 +6,7 @@
 
 use crate::blackboard::Blackboard;
 use crate::event_bus::{GameSignal, to_logic_event};
-use crate::graph::{NodeGraph, NodeId, NodeKind, PortKind, Value};
+use crate::graph::{DEFAULT_ANIM_BLEND_IN, NodeGraph, NodeId, NodeKind, PortKind, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,6 +17,10 @@ pub const DEFAULT_TRAIL_SECONDS: f32 = 1.25;
 
 /// Default maximum node evaluations per `fire` / `tick` / `choose` call to prevent infinite loops.
 pub const DEFAULT_MAX_STEPS_PER_TICK: usize = 256;
+
+fn default_effect_blend_in() -> f32 {
+    DEFAULT_ANIM_BLEND_IN
+}
 
 /// External event fed into [`GraphRuntime::fire`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -102,6 +106,20 @@ pub enum LogicEvent {
         entity: String,
     },
     PlayerRespawned,
+    AnimNotify {
+        #[serde(default)]
+        actor: String,
+        #[serde(default)]
+        event_name: String,
+    },
+    HitboxHit {
+        #[serde(default)]
+        attacker: String,
+        #[serde(default)]
+        target: String,
+        #[serde(default)]
+        damage: f32,
+    },
 }
 
 /// Active dialogue box state exposed by [`GraphRuntime::pending_dialogue`] and [`LogicEffect::ShowDialogue`].
@@ -132,8 +150,34 @@ pub enum LogicEffect {
         speed: f32,
     },
     PlayAnimation {
+        #[serde(default)]
         actor: String,
+        #[serde(default)]
         clip: String,
+        #[serde(default = "default_effect_blend_in")]
+        blend_in: f32,
+        #[serde(default)]
+        looping: bool,
+    },
+    TriggerAction {
+        #[serde(default)]
+        actor: String,
+        #[serde(default)]
+        action: String,
+    },
+    SetMoveset {
+        #[serde(default)]
+        actor: String,
+        #[serde(default)]
+        moveset: String,
+    },
+    ApplyCombatHit {
+        #[serde(default)]
+        target: String,
+        #[serde(default)]
+        damage: f32,
+        #[serde(default)]
+        knockback: [f32; 3],
     },
     SetTimeOfDay {
         time: f32,
@@ -313,6 +357,9 @@ pub struct GraphRuntime {
     pub inventory_snapshot: BTreeMap<String, u32>,
     /// Optional tracked NPC world positions used to estimate [`NodeKind::MoveNpc`] travel durations.
     pub npc_positions: BTreeMap<String, [f32; 3]>,
+    /// Active animation timing/combat windows per actor (e.g. `"cancel"`, `"hitbox"`,
+    /// `"invulnerable"`, `"guard"`, `"parry"`) queried by [`NodeKind::IsInAnimWindow`].
+    pub active_anim_windows: BTreeMap<String, BTreeSet<String>>,
     /// Safety cap on node executions per step to prevent infinite loops.
     pub max_steps_per_tick: usize,
     /// Set to `true` if the most recent `fire`/`tick`/`choose` hit `max_steps_per_tick`.
@@ -339,6 +386,7 @@ impl GraphRuntime {
             vars: graph.variables.clone(),
             inventory_snapshot: BTreeMap::new(),
             npc_positions: BTreeMap::new(),
+            active_anim_windows: BTreeMap::new(),
             max_steps_per_tick: DEFAULT_MAX_STEPS_PER_TICK,
             loop_guard_tripped: false,
             trail_duration: DEFAULT_TRAIL_SECONDS,
@@ -366,6 +414,7 @@ impl GraphRuntime {
         self.pending_dialogue = None;
         self.pending_waits.clear();
         self.pending_moves.clear();
+        self.active_anim_windows.clear();
         self.trail.clear();
         self.event_outputs.clear();
         self.loop_guard_tripped = false;
@@ -446,6 +495,54 @@ impl GraphRuntime {
     /// Updates a tracked NPC's world position for `MoveNpc` duration calculations.
     pub fn set_npc_position(&mut self, npc: impl Into<String>, pos: [f32; 3]) {
         self.npc_positions.insert(npc.into(), pos);
+    }
+
+    /// Replaces the set of currently active animation windows for `actor`
+    /// (e.g. `"cancel"`, `"hitbox"`, `"invulnerable"`, `"guard"`, `"parry"`).
+    /// Passing an empty iterator clears all active windows for `actor`.
+    pub fn set_actor_anim_windows(
+        &mut self,
+        actor: &str,
+        windows: impl IntoIterator<Item = String>,
+    ) {
+        let actor_key = actor.trim();
+        let set: BTreeSet<String> = windows
+            .into_iter()
+            .map(|w| w.trim().to_ascii_lowercase())
+            .filter(|w| !w.is_empty())
+            .collect();
+        if set.is_empty() {
+            self.active_anim_windows.remove(actor_key);
+        } else {
+            self.active_anim_windows.insert(actor_key.to_string(), set);
+        }
+    }
+
+    /// Returns `true` if `actor` is currently inside animation window `window`
+    /// (case-insensitive; an empty `actor` matches if any tracked actor is in `window`).
+    pub fn is_actor_in_window(&self, actor: &str, window: &str) -> bool {
+        let target_window = window.trim();
+        if target_window.is_empty() {
+            return false;
+        }
+        let actor_trimmed = actor.trim();
+        if actor_trimmed.is_empty() {
+            return self.active_anim_windows.values().any(|ws| {
+                ws.iter()
+                    .any(|w| w.trim().eq_ignore_ascii_case(target_window))
+            });
+        }
+        if let Some(ws) = self.active_anim_windows.get(actor_trimmed) {
+            return ws
+                .iter()
+                .any(|w| w.trim().eq_ignore_ascii_case(target_window));
+        }
+        self.active_anim_windows.iter().any(|(k, ws)| {
+            k.trim().eq_ignore_ascii_case(actor_trimmed)
+                && ws
+                    .iter()
+                    .any(|w| w.trim().eq_ignore_ascii_case(target_window))
+        })
     }
 
     /// Returns the currently displayed dialogue/choice prompt, if execution is waiting on player input.
@@ -586,6 +683,23 @@ impl GraphRuntime {
                     Some(node.id)
                 }
                 (LogicEvent::PlayerRespawned, NodeKind::OnPlayerRespawned) => Some(node.id),
+                (
+                    LogicEvent::AnimNotify { actor, event_name },
+                    NodeKind::OnAnimNotify {
+                        actor: actor_filter,
+                        event_name: event_filter,
+                    },
+                ) if actor_filter_matches(actor_filter, actor)
+                    && event_name_filter_matches(event_filter, event_name) =>
+                {
+                    Some(node.id)
+                }
+                (
+                    LogicEvent::HitboxHit { attacker, .. },
+                    NodeKind::OnHitboxHit {
+                        actor: actor_filter,
+                    },
+                ) if actor_filter_matches(actor_filter, attacker) => Some(node.id),
                 _ => None,
             })
             .collect();
@@ -669,6 +783,20 @@ impl GraphRuntime {
                 LogicEvent::TriggerExit { entity, .. } => {
                     self.event_outputs
                         .insert((event_id, 1), Value::Entity(entity.clone()));
+                }
+                LogicEvent::AnimNotify { actor, event_name } => {
+                    self.event_outputs
+                        .insert((event_id, 1), Value::Entity(actor.clone()));
+                    self.event_outputs
+                        .insert((event_id, 2), Value::Text(event_name.clone()));
+                }
+                LogicEvent::HitboxHit {
+                    target, damage, ..
+                } => {
+                    self.event_outputs
+                        .insert((event_id, 1), Value::Entity(target.clone()));
+                    self.event_outputs
+                        .insert((event_id, 2), Value::Number(f64::from(*damage)));
                 }
                 LogicEvent::Start | LogicEvent::PlayerRespawned => {}
             }
@@ -942,6 +1070,8 @@ impl GraphRuntime {
             | NodeKind::OnCustomEvent { .. }
             | NodeKind::OnSequencerMarker { .. }
             | NodeKind::OnPlayerRespawned
+            | NodeKind::OnAnimNotify { .. }
+            | NodeKind::OnHitboxHit { .. }
             | NodeKind::OnTimer { .. }
             | NodeKind::GetVar { .. }
             | NodeKind::CompareVar { .. }
@@ -1041,6 +1171,20 @@ impl GraphRuntime {
                 self.follow_exec_from(node_id, out_port, has_item, effects, steps);
             }
 
+            NodeKind::IsInAnimWindow { actor, window_kind } => {
+                let actor_name = self
+                    .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
+                    .map(|v| v.as_entity())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(actor);
+                let out_port = if self.is_actor_in_window(&actor_name, &window_kind) {
+                    0
+                } else {
+                    1
+                };
+                self.follow_exec_from(node_id, out_port, has_item, effects, steps);
+            }
+
             NodeKind::Wait { seconds } => {
                 if seconds <= 0.0 {
                     self.follow_exec_from(node_id, 0, has_item, effects, steps);
@@ -1098,7 +1242,12 @@ impl GraphRuntime {
                 }
             }
 
-            NodeKind::PlayAnimation { actor, clip } => {
+            NodeKind::PlayAnimation {
+                actor,
+                clip,
+                blend_in,
+                looping,
+            } => {
                 let actor_name = self
                     .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
                     .map(|v| v.as_entity())
@@ -1107,6 +1256,34 @@ impl GraphRuntime {
                 effects.push(LogicEffect::PlayAnimation {
                     actor: actor_name,
                     clip,
+                    blend_in: blend_in.max(0.0),
+                    looping,
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::TriggerAction { actor, action } => {
+                let actor_name = self
+                    .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
+                    .map(|v| v.as_entity())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(actor);
+                effects.push(LogicEffect::TriggerAction {
+                    actor: actor_name,
+                    action,
+                });
+                self.follow_exec_from(node_id, 0, has_item, effects, steps);
+            }
+
+            NodeKind::SetMoveset { actor, moveset } => {
+                let actor_name = self
+                    .eval_input(node_id, 1, has_item, &mut BTreeSet::new())
+                    .map(|v| v.as_entity())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(actor);
+                effects.push(LogicEffect::SetMoveset {
+                    actor: actor_name,
+                    moveset,
                 });
                 self.follow_exec_from(node_id, 0, has_item, effects, steps);
             }
@@ -1481,7 +1658,9 @@ impl GraphRuntime {
             | NodeKind::OnVarChanged { .. }
             | NodeKind::OnQuestUpdated { .. }
             | NodeKind::OnCustomEvent { .. }
-            | NodeKind::OnSequencerMarker { .. } => {
+            | NodeKind::OnSequencerMarker { .. }
+            | NodeKind::OnAnimNotify { .. }
+            | NodeKind::OnHitboxHit { .. } => {
                 self.event_outputs.get(&(node_id, output_port)).cloned()
             }
             _ => None,
@@ -1565,4 +1744,14 @@ fn key_filter_matches(filter: &str, key: &str) -> bool {
     }
     let f = norm(filter);
     f.is_empty() || f.eq_ignore_ascii_case(norm(key))
+}
+
+fn actor_filter_matches(filter: &str, actor: &str) -> bool {
+    let f = filter.trim();
+    f.is_empty() || f.eq_ignore_ascii_case(actor.trim())
+}
+
+fn event_name_filter_matches(filter: &str, event_name: &str) -> bool {
+    let f = filter.trim();
+    f.is_empty() || f.eq_ignore_ascii_case(event_name.trim())
 }

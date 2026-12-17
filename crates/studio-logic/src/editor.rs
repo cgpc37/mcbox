@@ -9,8 +9,8 @@
 //! - Box selection, `Ctrl+D` duplicate, `Delete` remove, `F`/`Home` frame all, and minimap
 
 use crate::graph::{
-    CompareOp, Diagnostic, DiagnosticSeverity, MathOperator, NodeCategory, NodeGraph, NodeId,
-    NodeKind, NodeSchema, PortKind, Value,
+    ANIM_WINDOW_KINDS, CompareOp, Diagnostic, DiagnosticSeverity, MathOperator, NodeCategory,
+    NodeGraph, NodeId, NodeKind, NodeSchema, PortKind, Value,
 };
 use egui::{
     Align2, Color32, CornerRadius, FontId, Id, Key, Order, PointerButton, Pos2, Rect, RichText,
@@ -1186,7 +1186,12 @@ fn node_width(kind: &NodeKind) -> f32 {
         | NodeKind::NpcFollow { .. }
         | NodeKind::SetPlayerMode { .. }
         | NodeKind::SetGamerule { .. }
-        | NodeKind::SetVanillaHudVisible { .. } => 232.0,
+        | NodeKind::SetVanillaHudVisible { .. }
+        | NodeKind::PlayAnimation { .. }
+        | NodeKind::TriggerAction { .. }
+        | NodeKind::SetMoveset { .. }
+        | NodeKind::OnAnimNotify { .. }
+        | NodeKind::IsInAnimWindow { .. } => 232.0,
         _ => 210.0,
     }
 }
@@ -1212,6 +1217,7 @@ fn estimate_node_height(kind: &NodeKind) -> f32 {
         | NodeKind::OnVarChanged { .. }
         | NodeKind::OnCustomEvent { .. }
         | NodeKind::OnSequencerMarker { .. }
+        | NodeKind::OnHitboxHit { .. }
         | NodeKind::GetVar { .. }
         | NodeKind::Wait { .. }
         | NodeKind::RandomChance { .. }
@@ -1227,8 +1233,11 @@ fn estimate_node_height(kind: &NodeKind) -> f32 {
         | NodeKind::LoadGame { .. } => 30.0,
         NodeKind::OnTimer { .. }
         | NodeKind::OnQuestUpdated { .. }
+        | NodeKind::OnAnimNotify { .. }
+        | NodeKind::IsInAnimWindow { .. }
         | NodeKind::HasItem { .. }
-        | NodeKind::PlayAnimation { .. }
+        | NodeKind::TriggerAction { .. }
+        | NodeKind::SetMoveset { .. }
         | NodeKind::GiveItem { .. }
         | NodeKind::GiveCustomItem { .. }
         | NodeKind::LoadScene { .. }
@@ -1247,6 +1256,7 @@ fn estimate_node_height(kind: &NodeKind) -> f32 {
         | NodeKind::ModifyStat { .. }
         | NodeKind::AdvanceObjective { .. }
         | NodeKind::MoveNpc { .. }
+        | NodeKind::PlayAnimation { .. }
         | NodeKind::SummonEntity { .. } => 82.0,
         NodeKind::ShowSubtitle { .. } => 72.0,
         NodeKind::ShowTitleCard { .. } => 86.0,
@@ -1549,7 +1559,42 @@ fn compact_node_summary(kind: &NodeKind) -> String {
         NodeKind::MoveNpc { npc, target, .. } => {
             format!("{npc} -> ({:.1},{:.1},{:.1})", target[0], target[1], target[2])
         }
-        NodeKind::PlayAnimation { actor, clip } => format!("{actor}: {clip}"),
+        NodeKind::PlayAnimation {
+            actor,
+            clip,
+            blend_in,
+            looping,
+        } => format!(
+            "{actor}: {} ({blend_in:.2}s{})",
+            truncate_label(clip, 14),
+            if *looping { " loop" } else { "" }
+        ),
+        NodeKind::TriggerAction { actor, action } => {
+            format!("{actor}: {}", truncate_label(action, 16))
+        }
+        NodeKind::SetMoveset { actor, moveset } => {
+            format!("{actor} -> {}", truncate_label(moveset, 16))
+        }
+        NodeKind::OnAnimNotify { actor, event_name } => {
+            let a = if actor.is_empty() { "*" } else { actor.as_str() };
+            let ev = if event_name.is_empty() {
+                "*"
+            } else {
+                event_name.as_str()
+            };
+            format!("{}: {}", truncate_label(a, 10), truncate_label(ev, 14))
+        }
+        NodeKind::OnHitboxHit { actor } => {
+            if actor.is_empty() {
+                "hit: *".to_string()
+            } else {
+                format!("hit: {}", truncate_label(actor, 18))
+            }
+        }
+        NodeKind::IsInAnimWindow { actor, window_kind } => {
+            let a = if actor.is_empty() { "*" } else { actor.as_str() };
+            format!("{}: [{window_kind}]", truncate_label(a, 10))
+        }
         NodeKind::SetTimeOfDay { time } => format!("time {time:.2}"),
         NodeKind::GiveItem { item, count } => format!("+{count} {item}"),
         NodeKind::PlaceBlock { pos, state } => {
@@ -1890,9 +1935,75 @@ fn draw_kind_fields(ui: &mut Ui, kind: &mut NodeKind, compact: bool) -> bool {
                     .changed();
             });
         }
-        NodeKind::PlayAnimation { actor, clip } => {
+        NodeKind::PlayAnimation {
+            actor,
+            clip,
+            blend_in,
+            looping,
+        } => {
             changed |= labeled_text(ui, "Actor", actor);
             changed |= labeled_text(ui, "Clip", clip);
+            ui.horizontal(|ui| {
+                ui.label("Blend");
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(blend_in)
+                            .speed(0.01)
+                            .range(0.0..=5.0)
+                            .suffix("s"),
+                    )
+                    .changed();
+                changed |= ui.checkbox(looping, "Loop").changed();
+            });
+        }
+        NodeKind::TriggerAction { actor, action } => {
+            changed |= labeled_text(ui, "Actor", actor);
+            changed |= labeled_text(ui, "Action", action);
+        }
+        NodeKind::SetMoveset { actor, moveset } => {
+            changed |= labeled_text(ui, "Actor", actor);
+            changed |= labeled_text(ui, "Moveset", moveset);
+        }
+        NodeKind::OnAnimNotify { actor, event_name } => {
+            changed |= labeled_text(ui, "Actor", actor);
+            changed |= labeled_text(ui, "Event", event_name);
+            if !compact {
+                ui.label(
+                    RichText::new("Leave actor or event empty to match any")
+                        .small()
+                        .weak(),
+                );
+            }
+        }
+        NodeKind::OnHitboxHit { actor } => {
+            changed |= labeled_text(ui, "Actor", actor);
+            if !compact {
+                ui.label(
+                    RichText::new("Leave empty to fire on any attacker's hitbox hit")
+                        .small()
+                        .weak(),
+                );
+            }
+        }
+        NodeKind::IsInAnimWindow { actor, window_kind } => {
+            changed |= labeled_text(ui, "Actor", actor);
+            ui.horizontal(|ui| {
+                ui.label("Window");
+                egui::ComboBox::from_id_salt(ui.scope_id().with("anim_window_kind_combo"))
+                    .selected_text(window_kind.as_str())
+                    .width((ui.available_width() - 8.0).max(90.0))
+                    .show_ui(ui, |ui| {
+                        for candidate in ANIM_WINDOW_KINDS {
+                            if ui
+                                .selectable_label(window_kind == candidate, candidate)
+                                .clicked()
+                            {
+                                *window_kind = candidate.to_string();
+                                changed = true;
+                            }
+                        }
+                    });
+            });
         }
         NodeKind::SetTimeOfDay { time } => {
             ui.horizontal(|ui| {

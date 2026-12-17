@@ -10,11 +10,21 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use studio_rigging::{skin::SkinPart, solve_two_bone_ik};
 
+pub mod clips;
 pub mod cutscene;
+pub mod moveset;
 pub mod parenting;
 pub mod sequencer;
 
+pub use clips::{
+    AnimNotify, AnimNotifyKind, AnimWindow, AnimWindowKind, AnimationClip, AnimationClipLibrary,
+    BoneMask, BoneTransformTrack, ClipScope, ClipTargetKind,
+};
 pub use cutscene::{CutsceneFrame, CutscenePlayer, CutsceneState};
+pub use moveset::{
+    ActorAnimController, AnimTickOutput, CombatDummyState, CombatInput, ComboEdge, MovesetAction,
+    MovesetAsset, MovesetLibrary, hitbox_overlaps_aabb,
+};
 pub use parenting::*;
 pub use sequencer::{
     CameraCut, CutsceneClipDef, EnvChannelId, EnvCurves, EnvSample, NamedCamera, ReturnCamera,
@@ -689,7 +699,112 @@ impl ActorEquipment {
     }
 }
 
-/// Keyframed actor rig (root translation, bone rotations, bendable limbs, 2-Bone IK, skin & equipment).
+fn default_nla_speed() -> f32 {
+    1.0
+}
+
+fn default_nla_weight() -> f32 {
+    1.0
+}
+
+fn smoothstep01(u: f32) -> f32 {
+    let x = u.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// A non-destructive Non-Linear Animation (NLA) clip strip placed on a [`RigTrack`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NlaStrip {
+    pub id: u64,
+    pub clip_id: String,
+    pub start_s: f32,
+    pub duration_s: f32,
+    #[serde(default)]
+    pub trim_in_s: f32,
+    #[serde(default = "default_nla_speed")]
+    pub speed: f32,
+    #[serde(default)]
+    pub repeat: bool,
+    #[serde(default)]
+    pub blend_in_s: f32,
+    #[serde(default)]
+    pub blend_out_s: f32,
+    #[serde(default = "default_nla_weight")]
+    pub weight: f32,
+    #[serde(default)]
+    pub mask: BoneMask,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+impl Default for NlaStrip {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            clip_id: String::new(),
+            start_s: 0.0,
+            duration_s: 1.0,
+            trim_in_s: 0.0,
+            speed: 1.0,
+            repeat: false,
+            blend_in_s: 0.0,
+            blend_out_s: 0.0,
+            weight: 1.0,
+            mask: BoneMask::FullBody,
+            muted: false,
+        }
+    }
+}
+
+impl NlaStrip {
+    /// Returns the effective strip blend weight in `[0.0, 1.0]` at scene time `time_s`,
+    /// smoothly ramping across `blend_in_s` and `blend_out_s`. Returns `0.0` outside
+    /// `[start_s, start_s + duration_s]` or when muted.
+    pub fn weight_at(&self, time_s: f32) -> f32 {
+        if self.muted
+            || !time_s.is_finite()
+            || !self.duration_s.is_finite()
+            || self.duration_s <= 0.0
+            || self.weight <= 0.0
+        {
+            return 0.0;
+        }
+        let end_s = self.start_s + self.duration_s;
+        if time_s < self.start_s || time_s > end_s {
+            return 0.0;
+        }
+        let local = time_s - self.start_s;
+        let remain = end_s - time_s;
+        let fade_in = if self.blend_in_s > 1e-5 && local < self.blend_in_s {
+            smoothstep01(local / self.blend_in_s)
+        } else {
+            1.0
+        };
+        let fade_out = if self.blend_out_s > 1e-5 && remain < self.blend_out_s {
+            smoothstep01(remain / self.blend_out_s)
+        } else {
+            1.0
+        };
+        (self.weight * fade_in * fade_out).clamp(0.0, 1.0)
+    }
+
+    /// Maps scene time `time_s` into local clip playback time, honoring `trim_in_s`, `speed`,
+    /// and `repeat`.
+    pub fn sample_local_time(&self, time_s: f32, clip_duration: f32) -> f32 {
+        if !clip_duration.is_finite() || clip_duration <= 1e-6 {
+            return 0.0;
+        }
+        let elapsed = (time_s - self.start_s).max(0.0);
+        let raw = self.trim_in_s.max(0.0) + elapsed * self.speed.max(0.0);
+        if self.repeat {
+            raw.rem_euclid(clip_duration)
+        } else {
+            raw.clamp(0.0, clip_duration)
+        }
+    }
+}
+
+/// Keyframed actor rig (root translation, bone rotations, bendable limbs, 2-Bone IK, skin, equipment & NLA strips).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RigTrack {
     pub name: String,
@@ -709,6 +824,10 @@ pub struct RigTrack {
     pub ik_targets: BTreeMap<BoneId, Vec3Track>,
     #[serde(default)]
     pub equipment: ActorEquipment,
+    #[serde(default)]
+    pub nla_strips: Vec<NlaStrip>,
+    #[serde(default = "default_true")]
+    pub override_additive: bool,
 }
 
 impl Default for RigTrack {
@@ -724,6 +843,8 @@ impl Default for RigTrack {
             ik_enabled: BTreeMap::new(),
             ik_targets: BTreeMap::new(),
             equipment: ActorEquipment::default(),
+            nla_strips: Vec::new(),
+            override_additive: true,
         }
     }
 }
@@ -853,9 +974,180 @@ impl RigTrack {
         self.ik_enabled.insert(bone, enabled);
     }
 
+    pub fn next_nla_strip_id(&self) -> u64 {
+        self.nla_strips.iter().map(|s| s.id).max().unwrap_or(0) + 1
+    }
+
+    pub fn add_nla_strip(&mut self, mut strip: NlaStrip) -> u64 {
+        if strip.id == 0 || self.nla_strips.iter().any(|s| s.id == strip.id) {
+            strip.id = self.next_nla_strip_id();
+        }
+        let id = strip.id;
+        self.nla_strips.push(strip);
+        id
+    }
+
     /// Evaluates forward kinematics (FK) + active 2-Bone IK + bendable limb meshes at time `t`.
     pub fn evaluate_full(&self, t: f64) -> (Vec<EvaluatedMeshPart>, Vec<EvaluatedBone>) {
-        let (fk_meshes, mut bones) = self.evaluate_full_fk(t);
+        let (fk_meshes, bones) = self.evaluate_full_fk(t);
+        self.apply_bendable_limbs(t, fk_meshes, bones, true)
+    }
+
+    /// Evaluates this rig at `time_s` by blending active [`Self::nla_strips`] via `Quat::slerp`
+    /// with per-strip [`BoneMask`] filtering, then layering scene keyframes according to
+    /// [`Self::override_additive`].
+    pub fn evaluate_full_with_clips(
+        &self,
+        time_s: f32,
+        clips: &AnimationClipLibrary,
+    ) -> (Vec<EvaluatedMeshPart>, Vec<EvaluatedBone>) {
+        let t_f64 = f64::from(time_s);
+        if self.nla_strips.is_empty() {
+            return self.evaluate_full(t_f64);
+        }
+
+        // Collect active strips that resolve to a clip in `clips` with positive weight.
+        let mut active_strips: Vec<(&NlaStrip, &AnimationClip, f32, f32)> = Vec::new();
+        for strip in &self.nla_strips {
+            let w = strip.weight_at(time_s);
+            if w <= 1e-5 {
+                continue;
+            }
+            if let Some(clip) = clips.find(&strip.clip_id) {
+                let local_t = strip.sample_local_time(time_s, clip.duration_s);
+                active_strips.push((strip, clip, w, local_t));
+            }
+        }
+        if active_strips.is_empty() {
+            return self.evaluate_full(t_f64);
+        }
+
+        // Blend root offset from strips that cover `BoneId::Root`.
+        let mut root_offset = Vec3::ZERO;
+        let mut root_cov = 0.0f32;
+        for &(strip, clip, w, local_t) in &active_strips {
+            if !strip.mask.allows_bone(BoneId::Root) {
+                continue;
+            }
+            let off = clip.sample_root_offset(local_t);
+            if root_cov <= 1e-5 {
+                root_offset = off;
+                root_cov = w;
+            } else if root_cov + w <= 1.0 {
+                let alpha = w / (root_cov + w);
+                root_offset = root_offset.lerp(off, alpha);
+                root_cov += w;
+            } else {
+                root_offset = root_offset.lerp(off, w.clamp(0.0, 1.0));
+                root_cov = 1.0;
+            }
+        }
+        let final_root_offset = if root_cov > 1e-5 && root_cov < 1.0 - 1e-5 {
+            Vec3::ZERO.lerp(root_offset, root_cov)
+        } else if root_cov > 1e-5 {
+            root_offset
+        } else {
+            Vec3::ZERO
+        };
+        let final_root_pos = self.root_position.sample(t_f64, Vec3::ZERO) + final_root_offset;
+
+        // Blend per-bone rotations using `Quat::slerp`, respecting each strip's `BoneMask`,
+        // then apply the scene override/additive layer.
+        let mut bone_rots = BTreeMap::new();
+        for bone in BoneId::ALL {
+            let mut nla_q = Quat::IDENTITY;
+            let mut nla_cov = 0.0f32;
+            for &(strip, clip, w, local_t) in &active_strips {
+                if !strip.mask.allows_bone(bone) {
+                    continue;
+                }
+                let q_i = euler_deg_to_quat(clip.sample_humanoid_bone_rot(bone, local_t));
+                if nla_cov <= 1e-5 {
+                    nla_q = q_i;
+                    nla_cov = w;
+                } else if nla_cov + w <= 1.0 {
+                    let alpha = w / (nla_cov + w);
+                    nla_q = nla_q.slerp(q_i, alpha);
+                    nla_cov += w;
+                } else {
+                    nla_q = nla_q.slerp(q_i, w.clamp(0.0, 1.0));
+                    nla_cov = 1.0;
+                }
+            }
+
+            let has_scene_keys = self
+                .bone_rotations_deg
+                .get(&bone)
+                .is_some_and(|tr| !tr.is_empty());
+            let scene_rot_deg = self.bone_rotation_at(bone, t_f64);
+
+            let final_rot_deg = if nla_cov > 1e-5 {
+                let blended_nla_q = if nla_cov < 1.0 - 1e-5 {
+                    Quat::IDENTITY.slerp(nla_q, nla_cov)
+                } else {
+                    nla_q
+                };
+                if self.override_additive {
+                    if has_scene_keys {
+                        let combined = (blended_nla_q * euler_deg_to_quat(scene_rot_deg)).normalize();
+                        quat_to_euler_deg(combined)
+                    } else {
+                        quat_to_euler_deg(blended_nla_q)
+                    }
+                } else if has_scene_keys {
+                    scene_rot_deg
+                } else {
+                    quat_to_euler_deg(blended_nla_q)
+                }
+            } else {
+                scene_rot_deg
+            };
+            bone_rots.insert(bone, final_rot_deg);
+        }
+
+        let (fk_meshes, bones) = self.evaluate_fk_from_pose(final_root_pos, &bone_rots);
+        self.apply_bendable_limbs(t_f64, fk_meshes, bones, true)
+    }
+
+    /// Evaluates bone world transforms at `time_s` using NLA strips from `clips` plus the override layer.
+    pub fn evaluate_bones_with_clips(
+        &self,
+        time_s: f32,
+        clips: &AnimationClipLibrary,
+    ) -> Vec<EvaluatedBone> {
+        self.evaluate_full_with_clips(time_s, clips).1
+    }
+
+    /// Evaluates posed mesh parts at `time_s` using NLA strips from `clips` plus the override layer.
+    pub fn evaluate_mesh_parts_with_clips(
+        &self,
+        time_s: f32,
+        clips: &AnimationClipLibrary,
+    ) -> Vec<EvaluatedMeshPart> {
+        self.evaluate_full_with_clips(time_s, clips).0
+    }
+
+    /// Poses this rig directly from blended clip rotations (`clip_rot_deg`) and `root_offset`,
+    /// returning `(EvaluatedBone, EvaluatedMeshPart)` for live preview in Clip Studio and
+    /// [`ActorAnimController`].
+    pub fn evaluate_from_clip_pose(
+        &self,
+        clip_rot_deg: &BTreeMap<BoneId, Vec3>,
+        root_offset: Vec3,
+    ) -> (Vec<EvaluatedBone>, Vec<EvaluatedMeshPart>) {
+        let base_root = self.root_position.sample(0.0, Vec3::ZERO);
+        let (fk_meshes, bones) = self.evaluate_fk_from_pose(base_root + root_offset, clip_rot_deg);
+        let (meshes, bones) = self.apply_bendable_limbs(0.0, fk_meshes, bones, false);
+        (bones, meshes)
+    }
+
+    fn apply_bendable_limbs(
+        &self,
+        t: f64,
+        fk_meshes: Vec<EvaluatedMeshPart>,
+        mut bones: Vec<EvaluatedBone>,
+        use_scene_bends_and_ik: bool,
+    ) -> (Vec<EvaluatedMeshPart>, Vec<EvaluatedBone>) {
         if !self.bendable_limbs {
             return (fk_meshes, bones);
         }
@@ -894,38 +1186,43 @@ impl RigTrack {
             let is_arm = matches!(bone.id, BoneId::RightArm | BoneId::LeftArm);
             let fallback_color = self.palette.color_for_bone(bone.id);
 
-            let (upper_mat, lower_mat, mid_joint, end_effector) = if self.is_ik_enabled(bone.id) {
-                let root = bone.world_pivot;
-                let target = self
-                    .ik_targets
-                    .get(&bone.id)
-                    .map(|tr| tr.sample(t, root + Vec3::new(0.0, -0.6, 0.3)))
-                    .unwrap_or(root + Vec3::new(0.0, -0.6, 0.3));
-                // Natural Minecraft pole vector: elbows bend backward (-Z), knees bend forward (+Z)
-                let pole_dir = if is_arm { -body_forward } else { body_forward };
-                let pole = root + pole_dir * 1.5 + Vec3::new(0.0, -0.25, 0.0);
-                let ik = solve_two_bone_ik(root, target, pole, seg_len, seg_len);
-                let upper_m = align_limb_segment(root, ik.upper_dir, body_right);
-                let lower_m = align_limb_segment(ik.mid_joint, ik.lower_dir, body_right);
-                (upper_m, lower_m, ik.mid_joint, ik.end_effector)
-            } else {
-                // FK upper segment + elbow/knee bend around local X axis
-                let bend_deg = self.limb_bend_at(bone.id, t);
-                let upper_origin = if is_arm {
-                    Vec3::new(0.0, 0.125, 0.0)
+            let (upper_mat, lower_mat, mid_joint, end_effector) =
+                if use_scene_bends_and_ik && self.is_ik_enabled(bone.id) {
+                    let root = bone.world_pivot;
+                    let target = self
+                        .ik_targets
+                        .get(&bone.id)
+                        .map(|tr| tr.sample(t, root + Vec3::new(0.0, -0.6, 0.3)))
+                        .unwrap_or(root + Vec3::new(0.0, -0.6, 0.3));
+                    // Natural Minecraft pole vector: elbows bend backward (-Z), knees bend forward (+Z)
+                    let pole_dir = if is_arm { -body_forward } else { body_forward };
+                    let pole = root + pole_dir * 1.5 + Vec3::new(0.0, -0.25, 0.0);
+                    let ik = solve_two_bone_ik(root, target, pole, seg_len, seg_len);
+                    let upper_m = align_limb_segment(root, ik.upper_dir, body_right);
+                    let lower_m = align_limb_segment(ik.mid_joint, ik.lower_dir, body_right);
+                    (upper_m, lower_m, ik.mid_joint, ik.end_effector)
                 } else {
-                    Vec3::ZERO
+                    // FK upper segment + elbow/knee bend around local X axis
+                    let bend_deg = if use_scene_bends_and_ik {
+                        self.limb_bend_at(bone.id, t)
+                    } else {
+                        0.0
+                    };
+                    let upper_origin = if is_arm {
+                        Vec3::new(0.0, 0.125, 0.0)
+                    } else {
+                        Vec3::ZERO
+                    };
+                    let upper_root_mat = bone.world_matrix * Mat4::from_translation(upper_origin);
+                    let elbow_local = Vec3::new(0.0, -seg_len, 0.0);
+                    let bend_q = Quat::from_rotation_x(bend_deg.to_radians());
+                    let lower_root_mat = upper_root_mat
+                        * Mat4::from_translation(elbow_local)
+                        * Mat4::from_quat(bend_q);
+                    let mid = upper_root_mat.transform_point3(elbow_local);
+                    let end = lower_root_mat.transform_point3(Vec3::new(0.0, -seg_len, 0.0));
+                    (upper_root_mat, lower_root_mat, mid, end)
                 };
-                let upper_root_mat = bone.world_matrix * Mat4::from_translation(upper_origin);
-                let elbow_local = Vec3::new(0.0, -seg_len, 0.0);
-                let bend_q = Quat::from_rotation_x(bend_deg.to_radians());
-                let lower_root_mat = upper_root_mat
-                    * Mat4::from_translation(elbow_local)
-                    * Mat4::from_quat(bend_q);
-                let mid = upper_root_mat.transform_point3(elbow_local);
-                let end = lower_root_mat.transform_point3(Vec3::new(0.0, -seg_len, 0.0));
-                (upper_root_mat, lower_root_mat, mid, end)
-            };
 
             bone.mid_joint = Some(mid_joint);
             bone.end_effector = Some(end_effector);
@@ -934,7 +1231,8 @@ impl RigTrack {
             meshes.push(EvaluatedMeshPart {
                 bone: bone.id,
                 skin_part: upper_part,
-                world_matrix: upper_mat * Mat4::from_translation(Vec3::new(0.0, -seg_len * 0.5, 0.0)),
+                world_matrix: upper_mat
+                    * Mat4::from_translation(Vec3::new(0.0, -seg_len * 0.5, 0.0)),
                 size: seg_size,
                 fallback_color,
                 is_overlay: false,
@@ -942,7 +1240,8 @@ impl RigTrack {
             meshes.push(EvaluatedMeshPart {
                 bone: bone.id,
                 skin_part: lower_part,
-                world_matrix: lower_mat * Mat4::from_translation(Vec3::new(0.0, -seg_len * 0.5, 0.0)),
+                world_matrix: lower_mat
+                    * Mat4::from_translation(Vec3::new(0.0, -seg_len * 0.5, 0.0)),
                 size: seg_size,
                 fallback_color,
                 is_overlay: false,
@@ -954,12 +1253,24 @@ impl RigTrack {
 
     fn evaluate_full_fk(&self, t: f64) -> (Vec<EvaluatedMeshPart>, Vec<EvaluatedBone>) {
         let root_pos = self.root_position.sample(t, Vec3::ZERO);
+        let mut rots = BTreeMap::new();
+        for bone in BoneId::ALL {
+            rots.insert(bone, self.bone_rotation_at(bone, t));
+        }
+        self.evaluate_fk_from_pose(root_pos, &rots)
+    }
+
+    fn evaluate_fk_from_pose(
+        &self,
+        root_pos: Vec3,
+        bone_rots_deg: &BTreeMap<BoneId, Vec3>,
+    ) -> (Vec<EvaluatedMeshPart>, Vec<EvaluatedBone>) {
         let mut world_by_bone: BTreeMap<BoneId, Mat4> = BTreeMap::new();
         let mut bones = Vec::with_capacity(BoneId::ALL.len());
         let mut meshes = Vec::with_capacity(10);
 
         for bone in BoneId::ALL {
-            let rot_deg = self.bone_rotation_at(bone, t);
+            let rot_deg = bone_rots_deg.get(&bone).copied().unwrap_or(Vec3::ZERO);
             let rot = Quat::from_euler(
                 glam::EulerRot::YXZ,
                 rot_deg.y.to_radians(),
@@ -2794,5 +3105,147 @@ mod tests {
         seq.audio_track_by_id_mut(3).unwrap().solo = true;
         assert!(!seq.is_audio_track_audible(1));
         assert!(seq.is_audio_track_audible(3));
+    }
+
+    #[test]
+    fn nla_strips_crossfade_bone_mask_override_layer_and_legacy_rig_compat() {
+        let mut clips = AnimationClipLibrary::with_starters();
+
+        // Build two deterministic clips for exact quaternion crossfade testing:
+        // Clip A holds RightArm at +60 deg X; Clip B holds RightArm at -60 deg X.
+        let mut clip_a = AnimationClip::empty("ArmPos60", ClipTargetKind::Humanoid7, 2.0, false);
+        clip_a.id = "arm_pos_60".to_string();
+        clip_a.set_bone_rot_key("RightArm", 0.0, Vec3::new(60.0, 0.0, 0.0), Interpolation::Linear);
+        clip_a.set_bone_rot_key("RightArm", 2.0, Vec3::new(60.0, 0.0, 0.0), Interpolation::Linear);
+        clip_a.set_bone_rot_key("LeftLeg", 0.0, Vec3::new(35.0, 0.0, 0.0), Interpolation::Linear);
+        clip_a.set_bone_rot_key("LeftLeg", 2.0, Vec3::new(35.0, 0.0, 0.0), Interpolation::Linear);
+
+        let mut clip_b = AnimationClip::empty("ArmNeg60", ClipTargetKind::Humanoid7, 2.0, false);
+        clip_b.id = "arm_neg_60".to_string();
+        clip_b.set_bone_rot_key("RightArm", 0.0, Vec3::new(-60.0, 0.0, 0.0), Interpolation::Linear);
+        clip_b.set_bone_rot_key("RightArm", 2.0, Vec3::new(-60.0, 0.0, 0.0), Interpolation::Linear);
+        clip_b.set_bone_rot_key("LeftLeg", 0.0, Vec3::new(-40.0, 0.0, 0.0), Interpolation::Linear);
+        clip_b.set_bone_rot_key("LeftLeg", 2.0, Vec3::new(-40.0, 0.0, 0.0), Interpolation::Linear);
+
+        clips.add_or_replace_with_scope(clip_a, ClipScope::Project);
+        clips.add_or_replace_with_scope(clip_b, ClipScope::Project);
+
+        // 1. Overlapping strips crossfading 50/50 at t = 1.5 via Quat::slerp
+        let mut rig = RigTrack {
+            name: "NlaActor".to_string(),
+            ..Default::default()
+        };
+        let strip_a = NlaStrip {
+            id: 1,
+            clip_id: "arm_pos_60".to_string(),
+            start_s: 0.0,
+            duration_s: 2.0,
+            blend_out_s: 1.0, // ramps 1 -> 0 across [1.0..2.0], weight 0.5 at t = 1.5
+            ..Default::default()
+        };
+        let strip_b = NlaStrip {
+            id: 2,
+            clip_id: "arm_neg_60".to_string(),
+            start_s: 1.0,
+            duration_s: 2.0,
+            blend_in_s: 1.0, // ramps 0 -> 1 across [1.0..2.0], weight 0.5 at t = 1.5
+            ..Default::default()
+        };
+        assert!((strip_a.weight_at(1.5) - 0.5).abs() < 1e-4);
+        assert!((strip_b.weight_at(1.5) - 0.5).abs() < 1e-4);
+        assert_eq!(strip_a.weight_at(2.5), 0.0);
+
+        rig.add_nla_strip(strip_a);
+        rig.add_nla_strip(strip_b);
+
+        let bones_mid = rig.evaluate_bones_with_clips(1.5, &clips);
+        let rarm_mid = bones_mid.iter().find(|b| b.id == BoneId::RightArm).unwrap();
+        // Slerp halfway between +60 deg and -60 deg around X is ~0 deg!
+        assert!(
+            rarm_mid.local_rotation_deg.x.abs() < 1e-2,
+            "expected ~0 deg midpoint, got {}",
+            rarm_mid.local_rotation_deg.x
+        );
+        let meshes_mid = rig.evaluate_mesh_parts_with_clips(1.5, &clips);
+        assert!(!meshes_mid.is_empty());
+
+        // 2. BoneMask::UpperBody layered over FullBody leaves legs untouched!
+        let mut masked_rig = RigTrack {
+            name: "MaskedActor".to_string(),
+            ..Default::default()
+        };
+        masked_rig.add_nla_strip(NlaStrip {
+            clip_id: "arm_pos_60".to_string(),
+            start_s: 0.0,
+            duration_s: 2.0,
+            mask: BoneMask::FullBody,
+            ..Default::default()
+        });
+        masked_rig.add_nla_strip(NlaStrip {
+            clip_id: "arm_neg_60".to_string(),
+            start_s: 0.0,
+            duration_s: 2.0,
+            mask: BoneMask::UpperBody,
+            ..Default::default()
+        });
+        let masked_bones = masked_rig.evaluate_bones_with_clips(0.5, &clips);
+        let masked_rarm = masked_bones.iter().find(|b| b.id == BoneId::RightArm).unwrap();
+        let masked_lleg = masked_bones.iter().find(|b| b.id == BoneId::LeftLeg).unwrap();
+        assert!(
+            (masked_rarm.local_rotation_deg.x - (-60.0)).abs() < 1e-2,
+            "UpperBody strip should drive RightArm to -60, got {}",
+            masked_rarm.local_rotation_deg.x
+        );
+        assert!(
+            (masked_lleg.local_rotation_deg.x - 35.0).abs() < 1e-2,
+            "UpperBody strip must leave LeftLeg at base strip's +35, got {}",
+            masked_lleg.local_rotation_deg.x
+        );
+
+        // 3. Override layer: additive mode (default true) adds scene tweak on top of NLA
+        let mut override_rig = RigTrack {
+            name: "OverrideActor".to_string(),
+            override_additive: true,
+            ..Default::default()
+        };
+        override_rig.add_nla_strip(NlaStrip {
+            clip_id: "arm_pos_60".to_string(),
+            start_s: 0.0,
+            duration_s: 2.0,
+            ..Default::default()
+        });
+        override_rig.set_bone_rotation(
+            BoneId::RightArm,
+            0.5,
+            Vec3::new(15.0, 0.0, 0.0),
+            Interpolation::Linear,
+        );
+        let add_bones = override_rig.evaluate_bones_with_clips(0.5, &clips);
+        let add_rarm = add_bones.iter().find(|b| b.id == BoneId::RightArm).unwrap();
+        assert!(
+            (add_rarm.local_rotation_deg.x - 75.0).abs() < 1e-2,
+            "additive override should compose 60 + 15 = 75, got {}",
+            add_rarm.local_rotation_deg.x
+        );
+
+        // Replace mode (override_additive = false): keyed bone overrides NLA, unkeyed leg keeps NLA
+        override_rig.override_additive = false;
+        let rep_bones = override_rig.evaluate_bones_with_clips(0.5, &clips);
+        let rep_rarm = rep_bones.iter().find(|b| b.id == BoneId::RightArm).unwrap();
+        let rep_lleg = rep_bones.iter().find(|b| b.id == BoneId::LeftLeg).unwrap();
+        assert!((rep_rarm.local_rotation_deg.x - 15.0).abs() < 1e-2);
+        assert!((rep_lleg.local_rotation_deg.x - 35.0).abs() < 1e-2);
+
+        // 4. Backward compatibility with legacy RigTrack JSON lacking nla_strips & override_additive
+        let legacy_rig_json = r#"{
+            "name": "LegacySteve",
+            "root_position": { "x": { "keys": [] }, "y": { "keys": [] }, "z": { "keys": [] } },
+            "bone_rotations_deg": {}
+        }"#;
+        let restored: RigTrack =
+            serde_json::from_str(legacy_rig_json).expect("legacy RigTrack JSON parses");
+        assert_eq!(restored.name, "LegacySteve");
+        assert!(restored.nla_strips.is_empty());
+        assert!(restored.override_additive);
     }
 }

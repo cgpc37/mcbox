@@ -10,6 +10,10 @@ use crate::acp_bridge::{
     STUDIO_ACP_DISCOVERY_REL, StudioControlServer, mcp_tool_name_to_rpc_method,
     plan_local_director_prompt,
 };
+use crate::animation_stage_pass::{
+    AnimStageRenderParams, AnimationStagePass, StageLine, StageMeshBatch, StageObbWire,
+    StageTextureSource, clamp_anim_stage_size,
+};
 use crate::audio_decoder::{AudioAssetCache, decode_audio_bytes};
 use crate::audio_engine::{
     AUDIO_TAG_ONESHOT, AUDIO_TAG_PREVIEW, AUDIO_TAG_TIMELINE_BASE, DecodedClip, DecodedPlaySpec,
@@ -52,13 +56,14 @@ use crate::schematic_stage_pass::{
 };
 use crate::standalone_export::{export_standalone_bundle, export_world_standalone_bundle};
 use crate::world_project::{
-    load_world_studio_project, save_world_studio_project, schematics_dir_for_world,
+    animations_dir_for_world, load_world_studio_project, movesets_dir_for_world,
+    save_world_studio_project, schematics_dir_for_world,
 };
 use glam::{DVec3, IVec3, Mat4, Quat, Vec2, Vec3};
 use horizon_client::studio_host::{
     StudioCameraOverride, StudioEquipmentSlot, StudioFirstPersonArmPose, StudioFirstPersonMode,
-    StudioFrameInject, StudioGameBridge, StudioHost, StudioSpotlight, StudioWorldProjectInfo,
-    StudioWorldProjectRequest, StudioWorldTemplate,
+    StudioFrameInject, StudioGameBridge, StudioHost, StudioMobPose, StudioSpotlight,
+    StudioWorldProjectInfo, StudioWorldProjectRequest, StudioWorldTemplate,
 };
 use horizon_client_render::dynamic_light;
 use horizon_client_render::render_views::WorldView;
@@ -89,12 +94,12 @@ use studio_editor::ui::schematic_studio::{
     resolve_active_schematic_index, sync_studio_to_selected_schematic,
 };
 use studio_editor::ui::{
-    AutoSnapTargetKind, BlueprintLayerMode, BuiltinPropKind, CatalogItemEntry,
-    ImportedModSummary, LiveEntityEntry, PRIMARY_VIEWPORT_ID, PaintingVariantEntry, Selection,
-    StudioCommand, StudioRuntimeMode, StudioShowcaseKind, StudioState, StudioTab,
-    ViewportCameraBinding, ViewportId, ViewportLayoutPreset, ViewportSlot, WorkbenchCategory,
-    Workspace, apply_theme, build_builtin_prop_model, normalize_item_id, rig_palette_for_skin,
-    schematic_preview_key, schematic_thumb_key,
+    AnimStageState, AnimateStageMode, AutoSnapTargetKind, BlueprintLayerMode, BuiltinPropKind,
+    CatalogItemEntry, ImportedModSummary, LiveEntityEntry, PRIMARY_VIEWPORT_ID,
+    PaintingVariantEntry, Selection, StudioCommand, StudioRuntimeMode, StudioShowcaseKind,
+    StudioState, StudioTab, ViewportCameraBinding, ViewportId, ViewportLayoutPreset, ViewportSlot,
+    WorkbenchCategory, Workspace, apply_theme, build_builtin_prop_model, normalize_item_id,
+    rig_palette_for_skin, schematic_preview_key, schematic_thumb_key,
 };
 use studio_editor::voxel_edit::{
     ExtrudeMode, VoxelDelta, VoxelEditTool, VoxelHit, VoxelTransaction, compute_coplanar_region,
@@ -133,7 +138,9 @@ use studio_hmod::{StudioModProject, export_dev_mod_dir, export_hmod_archive};
 use studio_logic::{LogicEffect, LogicEvent, NodeKind};
 use studio_rigging::skin::SkinAtlas;
 use studio_timeline::{
-    AudioBus, AudioSource, AudioTrackClip, BoneId, CameraPose, Interpolation, RigTrack, Sequence,
+    ActorAnimController, AnimWindowKind, AnimationClip, AnimationClipLibrary, AudioBus,
+    AudioSource, AudioTrackClip, BoneId, BoneMask, CameraPose, ClipScope, ClipTargetKind,
+    CombatInput, EvaluatedBone, Interpolation, MovesetLibrary, NlaStrip, RigTrack, Sequence,
     SequencerEventKind, euler_deg_to_quat,
 };
 use studio_world::{
@@ -393,6 +400,51 @@ fn pick_schematic_export_file_blocking(_suggested_filename: &str) -> Option<Path
     None
 }
 
+/// Spawns a non-blocking native OS open-file picker for `.mcanim.json`, `.bbmodel`, and `.json`
+/// animation clips without any `unsafe` code or render-thread stalls.
+fn spawn_native_anim_clip_import_picker() -> std::sync::mpsc::Receiver<Option<PathBuf>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("studio-anim-clip-import-picker".into())
+        .spawn(move || {
+            let picked = pick_anim_clip_import_file_blocking();
+            let _ = tx.send(picked);
+        });
+    rx
+}
+
+#[cfg(target_os = "windows")]
+fn pick_anim_clip_import_file_blocking() -> Option<PathBuf> {
+    let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = 'Import Animation Clip / Blockbench Model — MC Rust Studio'
+$dlg.Filter = 'Animation Clips & Blockbench (*.mcanim.json;*.bbmodel;*.json)|*.mcanim.json;*.bbmodel;*.json|MC Animation Clip (*.mcanim.json;*.json)|*.mcanim.json;*.json|Blockbench Model (*.bbmodel)|*.bbmodel|All Files (*.*)|*.*'
+$dlg.Multiselect = $false
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    [Console]::Out.Write($dlg.FileName)
+}
+"#;
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-Command", script])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if path.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pick_anim_clip_import_file_blocking() -> Option<PathBuf> {
+    None
+}
+
 /// Computes a safe ASCII lowercase filename slug for a schematic export dialog default name.
 fn schematic_filename_slug(schem: &Schematic) -> String {
     let source = if schem.id.trim().is_empty() {
@@ -455,6 +507,45 @@ fn reload_project_schematics(library: &mut SchematicLibrary, world_dir: Option<&
     }
 }
 
+/// Purges prior `ClipScope::Project` entries (preserving `BuiltIn` + `Global`, keeping
+/// `scopes` aligned with `clips`) and loads per-project animation clips from
+/// `<world_dir>/studio/animations/` when `world_dir` is `Some`.
+fn reload_project_animation_clips(library: &mut AnimationClipLibrary, world_dir: Option<&Path>) {
+    library.scopes.resize(library.clips.len(), ClipScope::Global);
+    let mut kept_clips = Vec::with_capacity(library.clips.len());
+    let mut kept_scopes = Vec::with_capacity(library.scopes.len());
+    for (clip, scope) in library.clips.drain(..).zip(library.scopes.drain(..)) {
+        if scope != ClipScope::Project {
+            kept_clips.push(clip);
+            kept_scopes.push(scope);
+        }
+    }
+    library.clips = kept_clips;
+    library.scopes = kept_scopes;
+
+    if let Some(dir) = world_dir {
+        let project_dir = animations_dir_for_world(dir);
+        let _ = library.load_dir(&project_dir, ClipScope::Project);
+    }
+}
+
+/// Rebuilds the [`MovesetLibrary`] cleanly from built-in starters, global persisted movesets,
+/// and optional per-project movesets in `<world_dir>/studio/movesets/` so switching worlds never
+/// leaks project-scoped movesets across saves.
+fn reload_project_movesets(
+    library: &mut MovesetLibrary,
+    global_dir: &Path,
+    world_dir: Option<&Path>,
+) {
+    let mut fresh = MovesetLibrary::with_starters();
+    let _ = fresh.load_dir(global_dir);
+    if let Some(dir) = world_dir {
+        let project_dir = movesets_dir_for_world(dir);
+        let _ = fresh.load_dir(&project_dir);
+    }
+    *library = fresh;
+}
+
 /// Maps a protocol equipment slot ordinal (`0..=7`) to Horizon's [`StudioEquipmentSlot`].
 fn equipment_slot_from_ordinal(ordinal: u8) -> StudioEquipmentSlot {
     match ordinal {
@@ -496,6 +587,18 @@ pub(crate) fn parse_schematic_layer_mode(raw: &str) -> Option<BlueprintLayerMode
         "all" => Some(BlueprintLayerMode::All),
         "upto" | "up_to" | "up-to" => Some(BlueprintLayerMode::UpTo),
         "single" => Some(BlueprintLayerMode::Single),
+        _ => None,
+    }
+}
+
+/// Maps a CLI `--animate-mode` slug (`scene`, `clip`, `moveset`) to [`AnimateStageMode`].
+pub(crate) fn parse_animate_stage_mode(raw: &str) -> Option<AnimateStageMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "scene" => Some(AnimateStageMode::Scene),
+        "clip" | "clip_studio" | "clip-studio" | "clipstudio" => {
+            Some(AnimateStageMode::ClipStudio)
+        }
+        "moveset" | "combat" | "arena" => Some(AnimateStageMode::Moveset),
         _ => None,
     }
 }
@@ -607,6 +710,12 @@ pub struct StudioLaunchConfig {
     pub schematic_select_voxel: Option<[u32; 3]>,
     pub schematic_subarea: Option<([u32; 3], [u32; 3])>,
     pub load_vanilla_structure: Option<String>,
+    pub animate_mode: Option<AnimateStageMode>,
+    pub clip_id: Option<String>,
+    pub clip_time_s: Option<f32>,
+    pub clip_mob_kind: Option<String>,
+    pub moveset_demo_combo: bool,
+    pub demo_nla_scene: bool,
     pub phase2_verify_demo: bool,
     pub open_workbench_drawer_on_settle: bool,
     pub demo_bw_transition: bool,
@@ -668,6 +777,12 @@ impl Default for StudioLaunchConfig {
             schematic_select_voxel: None,
             schematic_subarea: None,
             load_vanilla_structure: None,
+            animate_mode: None,
+            clip_id: None,
+            clip_time_s: None,
+            clip_mob_kind: None,
+            moveset_demo_combo: false,
+            demo_nla_scene: false,
             phase2_verify_demo: false,
             open_workbench_drawer_on_settle: false,
             demo_bw_transition: false,
@@ -704,6 +819,16 @@ impl StudioLaunchConfig {
             || self.load_vanilla_structure.is_some()
     }
 
+    /// Returns `true` when any Phase 4 Animation Stage / Clip Studio / Moveset / NLA CLI flag was set.
+    pub fn has_anim_stage_cli(&self) -> bool {
+        self.animate_mode.is_some()
+            || self.clip_id.is_some()
+            || self.clip_time_s.is_some()
+            || self.clip_mob_kind.is_some()
+            || self.moveset_demo_combo
+            || self.demo_nla_scene
+    }
+
     /// Returns `true` when `studio-engine` was launched interactively with no explicit
     /// world, showcase, workspace, play/standalone, demo, modal, screenshot, or smoke flags.
     pub fn is_interactive_bare_launch(&self) -> bool {
@@ -727,6 +852,7 @@ impl StudioLaunchConfig {
             && self.workbench_category.is_none()
             && self.schematic_index.is_none()
             && !self.has_schematic_studio_cli()
+            && !self.has_anim_stage_cli()
             && !self.phase2_verify_demo
             && !self.open_workbench_drawer_on_settle
             && !self.demo_bw_transition
@@ -800,6 +926,9 @@ struct GpuUiRuntime {
     schematic_sprite_gen: u64,
     schematic_stage: Option<SchematicStagePass>,
     schematic_stage_sprite_gen: u64,
+    anim_stage: Option<AnimationStagePass>,
+    anim_stage_atlas_gen: u64,
+    anim_stage_skin_gen: u64,
     viewport_textures: BTreeMap<ViewportId, egui::TextureId>,
     /// Keep the baked block icon atlas alive inside egui's texture manager.
     _block_icon_handle: Option<egui::TextureHandle>,
@@ -814,6 +943,7 @@ pub struct McRustStudioHost {
     state: StudioState,
     gpu: Option<GpuUiRuntime>,
     skin_atlas: SkinAtlas,
+    skin_atlas_gen: u64,
     entity_preview_mesh_cache: BTreeMap<String, Option<EntityPreviewMesh>>,
     schematic_preview_mesh_cache: BTreeMap<String, SchematicPreviewMesh>,
     schematic_stage_revision: u64,
@@ -927,8 +1057,11 @@ pub struct McRustStudioHost {
     jar_file_picker_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     font_file_picker_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     global_schematics_dir: PathBuf,
+    global_animations_dir: PathBuf,
+    global_movesets_dir: PathBuf,
     schematic_import_picker_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     schematic_export_picker_rx: Option<std::sync::mpsc::Receiver<(usize, Option<PathBuf>)>>,
+    anim_clip_import_picker_rx: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     current_music_mode: MusicMode,
 
     // Tier-2A + Fase 3 universal data-driven mod block interactivity & BlockEntity runtime
@@ -953,6 +1086,8 @@ pub struct McRustStudioHost {
     schematic_index_applied: bool,
     schematic_studio_cli_applied: bool,
     schematic_studio_settled_frames: u32,
+    anim_stage_cli_applied: bool,
+    anim_stage_settled_frames: u32,
     phase2_demo_applied: bool,
     welcome_hub_triggered: bool,
     export_job: Option<ExportJob>,
@@ -974,16 +1109,22 @@ impl McRustStudioHost {
         let audio = StudioAudioEngine::new();
         let mut state = StudioState::default();
         state.standalone_mode = config.standalone_mode;
-        // Capture absolute global schematics directory BEFORE Horizon changes CWD to `--game-dir`
-        // and auto-load every persisted global schematic immediately at startup.
-        let global_schematics_dir = std::env::current_dir()
+        // Capture absolute global library directories BEFORE Horizon changes CWD to `--game-dir`
+        // and auto-load every persisted global schematic, animation clip, and moveset at startup.
+        let local_root = std::env::current_dir()
             .unwrap_or_else(|_| config.project_root.clone())
-            .join(".local")
-            .join("schematics");
+            .join(".local");
+        let global_schematics_dir = local_root.join("schematics");
+        let global_animations_dir = local_root.join("animations");
+        let global_movesets_dir = local_root.join("movesets");
         state.schematics.default_dir = global_schematics_dir.clone();
         let _ = state
             .schematics
             .load_dir(&global_schematics_dir, SchematicScope::Global);
+        let _ = state
+            .clip_library
+            .load_dir(&global_animations_dir, ClipScope::Global);
+        let _ = state.moveset_library.load_dir(&global_movesets_dir);
         audio.set_volume(state.audio_volume);
         audio.set_muted(state.audio_muted);
         let control_server = match StudioControlServer::start(
@@ -1010,6 +1151,7 @@ impl McRustStudioHost {
             state,
             gpu: None,
             skin_atlas: SkinAtlas::new(),
+            skin_atlas_gen: 0,
             entity_preview_mesh_cache: BTreeMap::new(),
             schematic_preview_mesh_cache: BTreeMap::new(),
             schematic_stage_revision: u64::MAX,
@@ -1130,8 +1272,11 @@ impl McRustStudioHost {
             jar_file_picker_rx: None,
             font_file_picker_rx: None,
             global_schematics_dir,
+            global_animations_dir,
+            global_movesets_dir,
             schematic_import_picker_rx: None,
             schematic_export_picker_rx: None,
+            anim_clip_import_picker_rx: None,
             current_music_mode: MusicMode::Off,
             mod_behaviors: Vec::new(),
             mod_subsystem_plans: Vec::new(),
@@ -1152,6 +1297,8 @@ impl McRustStudioHost {
             schematic_index_applied: false,
             schematic_studio_cli_applied: false,
             schematic_studio_settled_frames: 0,
+            anim_stage_cli_applied: false,
+            anim_stage_settled_frames: 0,
             phase2_demo_applied: false,
             welcome_hub_triggered: false,
             export_job: None,
@@ -2274,6 +2421,12 @@ impl McRustStudioHost {
         if !bridge.is_in_world() {
             if self.synced_world_dir.is_some() {
                 reload_project_schematics(&mut self.state.schematics, None);
+                reload_project_animation_clips(&mut self.state.clip_library, None);
+                reload_project_movesets(
+                    &mut self.state.moveset_library,
+                    &self.global_movesets_dir,
+                    None,
+                );
             }
             self.synced_world_dir = None;
             self.world_camera_initialized = false;
@@ -2292,6 +2445,12 @@ impl McRustStudioHost {
             self.state.voxel.history.clear();
             self.state.voxel.box_anchor = None;
             reload_project_schematics(&mut self.state.schematics, current_dir.as_deref());
+            reload_project_animation_clips(&mut self.state.clip_library, current_dir.as_deref());
+            reload_project_movesets(
+                &mut self.state.moveset_library,
+                &self.global_movesets_dir,
+                current_dir.as_deref(),
+            );
             self.state.active_mod_overlay = None;
             self.mod_open_container_cell = None;
             self.mod_entity_store = current_dir
@@ -3217,6 +3376,83 @@ impl McRustStudioHost {
         }
     }
 
+    /// Non-blockingly polls the background native OS Import Animation Clip / Blockbench `.bbmodel` picker.
+    fn poll_anim_clip_import_picker(&mut self) {
+        let import_evt = self
+            .anim_clip_import_picker_rx
+            .as_ref()
+            .map(std::sync::mpsc::Receiver::try_recv);
+        match import_evt {
+            Some(Ok(path_opt)) => {
+                self.anim_clip_import_picker_rx = None;
+                if let Some(path) = path_opt {
+                    match AnimationClip::import_from_path(&path) {
+                        Ok(clips) if !clips.is_empty() => {
+                            let count = clips.len();
+                            let first_id = clips[0].id.clone();
+                            let first_name = clips[0].name.clone();
+                            let mut saved_count = 0usize;
+                            let mut last_warn: Option<String> = None;
+                            for clip in clips {
+                                match AnimationClipLibrary::save_clip_to_dir(
+                                    &clip,
+                                    &self.global_animations_dir,
+                                ) {
+                                    Ok(_) => saved_count += 1,
+                                    Err(err) => last_warn = Some(err),
+                                }
+                                self.state
+                                    .clip_library
+                                    .add_or_replace_with_scope(clip, ClipScope::Global);
+                            }
+                            self.state.anim_stage.selected_clip_id = first_id;
+                            self.state.anim_stage.clip_time_s = 0.0;
+                            self.state.anim_stage.playing = false;
+                            self.state.anim_stage.selected_window_id = None;
+                            self.state.anim_stage.selected_notify_id = None;
+                            self.state.anim_stage.needs_render = true;
+                            let warn_suffix = last_warn
+                                .map(|w| format!(" · save warning: {w}"))
+                                .unwrap_or_default();
+                            let summary = if count == 1 {
+                                format!(
+                                    "Imported animation clip '{first_name}' ({saved_count} saved to Global){warn_suffix}"
+                                )
+                            } else {
+                                format!(
+                                    "Imported {count} animation clips starting with '{first_name}' ({saved_count} saved to Global){warn_suffix}"
+                                )
+                            };
+                            self.audio.play(StudioSfx::TriggerChime);
+                            self.state.anim_stage.bbmodel_import_status = Some(summary.clone());
+                            self.state.status_message = summary;
+                        }
+                        Ok(_) => {
+                            let msg = format!(
+                                "No animation clips found in {}",
+                                path.display()
+                            );
+                            self.state.anim_stage.bbmodel_import_status = Some(msg.clone());
+                            self.state.status_message = msg;
+                        }
+                        Err(err) => {
+                            let msg = format!(
+                                "Failed to import animation clip {}: {err}",
+                                path.display()
+                            );
+                            self.state.anim_stage.bbmodel_import_status = Some(msg.clone());
+                            self.state.status_message = msg;
+                        }
+                    }
+                }
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                self.anim_clip_import_picker_rx = None;
+            }
+            _ => {}
+        }
+    }
+
     /// Runs every frame to:
     /// 1. Poll background legal Minecraft sound import & hot-reload Horizon's `SoundRegistry`.
     /// 2. Poll native OS file picker results for clip/override audio selection.
@@ -3331,6 +3567,7 @@ impl McRustStudioHost {
             }
         }
         self.poll_schematic_file_pickers();
+        self.poll_anim_clip_import_picker();
 
         // 3. Drain background audio decodes & ensure every clip/override is decoded with waveform peaks
         let _ = self.audio_cache.poll_completed();
@@ -6561,6 +6798,15 @@ impl McRustStudioHost {
                     ep.sync_atlas(device, atlas_tex);
                     ep.clear_item_thumbnails(&mut gpu.egui_renderer);
                 }
+                if let (Some(anim_stage), Some(atlas_tex)) =
+                    (&mut gpu.anim_stage, renderer.entity_atlas_texture())
+                {
+                    let atlas_view =
+                        atlas_tex.create_view(&wgpu::TextureViewDescriptor::default());
+                    anim_stage.sync_entity_atlas(device, &atlas_view);
+                    gpu.anim_stage_atlas_gen = sprite_gen;
+                    self.state.anim_stage.needs_render = true;
+                }
                 gpu.schematic_sprite_gen = sprite_gen;
                 reloaded_pack = true;
             }
@@ -6954,6 +7200,776 @@ impl McRustStudioHost {
         {
             self.schematic_studio_settled_frames =
                 self.schematic_studio_settled_frames.saturating_add(1);
+        }
+    }
+
+    /// Updates Horizon's dedicated resizable GPU [`AnimationStagePass`] for
+    /// `AnimateStageMode::ClipStudio` and `AnimateStageMode::Moveset`, rendering skinned
+    /// Minecraft humanoids, live posed Minecraft 26.3 mobs (`bridge.entity_posed_mesh`),
+    /// custom `.bbmodel` rigs, 3D held weapons/armor, the fighting Test Dummy, skeleton sticks,
+    /// active Hitbox/Hurtbox OBBs, and the pulsing cyan Cancel Window ground ring.
+    fn update_animation_stage_pass(
+        &mut self,
+        bridge: &StudioGameBridge<'_, '_>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) {
+        {
+            let (Some(gpu), Some(renderer)) = (&mut self.gpu, bridge.renderer()) else {
+                return;
+            };
+            let Some(atlas_tex) = renderer.entity_atlas_texture() else {
+                return;
+            };
+            let atlas_gen = renderer.sprite_views_generation();
+
+            if gpu.anim_stage.is_none() {
+                let atlas_view = atlas_tex.create_view(&wgpu::TextureViewDescriptor::default());
+                let stage = AnimationStagePass::new(
+                    device,
+                    queue,
+                    &mut gpu.egui_renderer,
+                    &atlas_view,
+                    (
+                        &self.skin_atlas.pixels,
+                        self.skin_atlas.width,
+                        self.skin_atlas.height,
+                    ),
+                );
+                self.state.anim_stage.texture_id = Some(stage.texture_id());
+                self.state.anim_stage.needs_render = true;
+                gpu.anim_stage_atlas_gen = atlas_gen;
+                gpu.anim_stage_skin_gen = self.skin_atlas_gen;
+                gpu.anim_stage = Some(stage);
+            } else if let Some(stage) = &mut gpu.anim_stage {
+                if gpu.anim_stage_atlas_gen != atlas_gen {
+                    let atlas_view =
+                        atlas_tex.create_view(&wgpu::TextureViewDescriptor::default());
+                    stage.sync_entity_atlas(device, &atlas_view);
+                    gpu.anim_stage_atlas_gen = atlas_gen;
+                    self.state.anim_stage.needs_render = true;
+                }
+                if gpu.anim_stage_skin_gen != self.skin_atlas_gen {
+                    stage.sync_skin_atlas(
+                        device,
+                        queue,
+                        &self.skin_atlas.pixels,
+                        self.skin_atlas.width,
+                        self.skin_atlas.height,
+                    );
+                    gpu.anim_stage_skin_gen = self.skin_atlas_gen;
+                    self.state.anim_stage.needs_render = true;
+                }
+                self.state.anim_stage.texture_id = Some(stage.texture_id());
+            }
+        }
+
+        let is_visible = self.state.anim_stage.is_visible_this_frame;
+        let stage_mode = self.state.anim_stage.mode;
+        if stage_mode == AnimateStageMode::Scene && !is_visible {
+            return;
+        }
+        if !is_visible && !self.state.anim_stage.needs_render {
+            return;
+        }
+
+        let [vp_w, vp_h] = self.state.anim_stage.viewport_px;
+        let clamped_size = clamp_anim_stage_size(vp_w, vp_h);
+        if let Some(gpu) = &mut self.gpu
+            && let Some(stage) = &mut gpu.anim_stage
+        {
+            if stage.size() != clamped_size {
+                stage.ensure_size(
+                    device,
+                    &mut gpu.egui_renderer,
+                    clamped_size[0],
+                    clamped_size[1],
+                );
+                self.state.anim_stage.needs_render = true;
+            }
+            self.state.anim_stage.texture_id = Some(stage.texture_id());
+        }
+
+        let cancel_ring_radius = if self.state.anim_stage.show_cancel_ring
+            && self.state.anim_stage.in_cancel_window
+        {
+            1.05
+        } else {
+            0.0
+        };
+        let keep_animating = match stage_mode {
+            AnimateStageMode::ClipStudio => {
+                self.state.anim_stage.playing || cancel_ring_radius > 0.0
+            }
+            AnimateStageMode::Moveset => {
+                self.state.anim_stage.arena_running
+                    || cancel_ring_radius > 0.0
+                    || self.state.anim_stage.camera_shake_s > 0.0
+            }
+            AnimateStageMode::Scene => false,
+        };
+        let should_render =
+            self.state.anim_stage.needs_render || (is_visible && keep_animating);
+
+        if should_render {
+            enum OwnedStageTex {
+                EntityAtlas,
+                SkinAtlas,
+                CustomRgba {
+                    key: String,
+                    width: u32,
+                    height: u32,
+                    rgba: Vec<u8>,
+                },
+            }
+            struct OwnedStageBatch {
+                verts: Vec<horizon_client_render::mesher::Vertex>,
+                texture: OwnedStageTex,
+                model_matrix: Mat4,
+                tint: [f32; 4],
+                emissive_flash: f32,
+            }
+
+            let mut owned_batches: Vec<OwnedStageBatch> = Vec::with_capacity(6);
+            let mut obb_wires: Vec<StageObbWire> = Vec::with_capacity(8);
+            let mut lines: Vec<StageLine> = Vec::with_capacity(128);
+
+            let (fighter_bones, fighter_parts) = self
+                .state
+                .anim_stage
+                .evaluate_stage_fighter_rig(&self.state.clip_library);
+            let fighter_skin = self
+                .state
+                .anim_stage
+                .preview_actor_skin
+                .trim()
+                .to_ascii_lowercase();
+            let sel_bone_id =
+                AnimationClip::bone_from_name(&self.state.anim_stage.selected_bone);
+            let mut rendered_humanoid_rig = false;
+
+            match stage_mode {
+                AnimateStageMode::ClipStudio | AnimateStageMode::Scene => {
+                    let active_clip = self
+                        .state
+                        .anim_stage
+                        .active_clip(&self.state.clip_library)
+                        .cloned();
+                    let target = active_clip
+                        .as_ref()
+                        .map(|c| c.target.clone())
+                        .unwrap_or(ClipTargetKind::Humanoid7);
+                    let clip_t = self.state.anim_stage.clip_time_s;
+
+                    let mut emit_humanoid_fighter = false;
+                    match target {
+                        ClipTargetKind::Humanoid7 => {
+                            emit_humanoid_fighter = true;
+                        }
+                        ClipTargetKind::McMob { kind } => {
+                            let mob_kind = if kind.trim().is_empty() {
+                                self.state.anim_stage.preview_mob_kind.clone()
+                            } else {
+                                kind
+                            };
+                            let pose = build_clip_mob_pose(active_clip.as_ref(), clip_t);
+                            if let Some((verts, bmin, _bmax)) =
+                                bridge.entity_posed_mesh(&mob_kind, pose)
+                            {
+                                let y_shift = if bmin[1].is_finite() { -bmin[1] } else { 0.0 };
+                                owned_batches.push(OwnedStageBatch {
+                                    verts,
+                                    texture: OwnedStageTex::EntityAtlas,
+                                    model_matrix: Mat4::from_translation(Vec3::new(
+                                        0.0, y_shift, 0.0,
+                                    )),
+                                    tint: [1.0; 4],
+                                    emissive_flash: 0.0,
+                                });
+                            } else {
+                                emit_humanoid_fighter = true;
+                            }
+                        }
+                        ClipTargetKind::BbModel { model_name } => {
+                            let placed_idx = self
+                                .state
+                                .custom_models
+                                .iter()
+                                .position(|m| {
+                                    !model_name.trim().is_empty()
+                                        && m.model.name.eq_ignore_ascii_case(model_name.trim())
+                                })
+                                .or_else(|| {
+                                    self.state
+                                        .anim_stage
+                                        .preview_bbmodel_idx
+                                        .filter(|&i| i < self.state.custom_models.len())
+                                })
+                                .or_else(|| (!self.state.custom_models.is_empty()).then_some(0));
+
+                            if let Some(idx) = placed_idx {
+                                let placed = self.state.custom_models[idx].clone();
+                                let mut bone_overrides = BTreeMap::new();
+                                let mut root_off = Vec3::ZERO;
+                                if let Some(clip) = &active_clip {
+                                    root_off = clip.sample_root_offset(clip_t);
+                                    for (bname, tr) in &clip.tracks {
+                                        let rot = tr.sample_rot(clip_t);
+                                        if rot.length_squared() > 1e-6 {
+                                            bone_overrides.insert(bname.clone(), rot);
+                                        }
+                                    }
+                                }
+                                let cubes =
+                                    placed.model.evaluate(root_off, Vec3::ZERO, &bone_overrides);
+                                if !cubes.is_empty() {
+                                    let mut verts = Vec::with_capacity(cubes.len() * 24);
+                                    let tex = if let Some(emb) = &placed.model.embedded_texture
+                                        && cubes.iter().all(|c| c.face_uvs.is_some())
+                                    {
+                                        let white_rgba = pack_rgba8(1.0, 1.0, 1.0, 1.0);
+                                        for cube in &cubes {
+                                            if let Some(uvs) = cube.face_uvs {
+                                                push_entity_box_uv(
+                                                    &mut verts,
+                                                    cube.world_matrix,
+                                                    cube.size,
+                                                    Vec3::ZERO,
+                                                    uvs,
+                                                    white_rgba,
+                                                    crate::overlay_geometry::FULL_BRIGHT_LIGHT,
+                                                );
+                                            }
+                                        }
+                                        OwnedStageTex::CustomRgba {
+                                            key: format!("bbmodel:{}", placed.model.name),
+                                            width: emb.width,
+                                            height: emb.height,
+                                            rgba: emb.rgba.clone(),
+                                        }
+                                    } else {
+                                        let mut additive = Vec::new();
+                                        push_bbmodel_shaded_cubes(
+                                            &mut verts,
+                                            &mut additive,
+                                            &cubes,
+                                            [0.0, 0.0, 1.0, 1.0],
+                                            Vec3::ZERO,
+                                            None,
+                                            1.0,
+                                        );
+                                        OwnedStageTex::CustomRgba {
+                                            key: "__studio_stage_white_1x1".to_owned(),
+                                            width: 1,
+                                            height: 1,
+                                            rgba: vec![255, 255, 255, 255],
+                                        }
+                                    };
+                                    if !verts.is_empty() {
+                                        let (bmin, _) = compute_preview_mesh_bounds(&verts);
+                                        let y_shift = if bmin[1].is_finite() && bmin[1] < -0.005 {
+                                            -bmin[1]
+                                        } else {
+                                            0.0
+                                        };
+                                        owned_batches.push(OwnedStageBatch {
+                                            verts,
+                                            texture: tex,
+                                            model_matrix: Mat4::from_translation(Vec3::new(
+                                                0.0, y_shift, 0.0,
+                                            )),
+                                            tint: [1.0; 4],
+                                            emissive_flash: 0.0,
+                                        });
+                                    } else {
+                                        emit_humanoid_fighter = true;
+                                    }
+                                } else {
+                                    emit_humanoid_fighter = true;
+                                }
+                            } else {
+                                emit_humanoid_fighter = true;
+                            }
+                        }
+                        ClipTargetKind::GenericProp => {
+                            let placed_idx = self
+                                .state
+                                .anim_stage
+                                .preview_bbmodel_idx
+                                .filter(|&i| i < self.state.custom_models.len())
+                                .or_else(|| (!self.state.custom_models.is_empty()).then_some(0));
+                            if let Some(idx) = placed_idx {
+                                let placed = self.state.custom_models[idx].clone();
+                                let mut bone_overrides = BTreeMap::new();
+                                let mut root_off = Vec3::ZERO;
+                                if let Some(clip) = &active_clip {
+                                    root_off = clip.sample_root_offset(clip_t);
+                                    for (bname, tr) in &clip.tracks {
+                                        let rot = tr.sample_rot(clip_t);
+                                        if rot.length_squared() > 1e-6 {
+                                            bone_overrides.insert(bname.clone(), rot);
+                                        }
+                                    }
+                                }
+                                let cubes =
+                                    placed.model.evaluate(root_off, Vec3::ZERO, &bone_overrides);
+                                let mut verts = Vec::with_capacity(cubes.len() * 24);
+                                let mut additive = Vec::new();
+                                push_bbmodel_shaded_cubes(
+                                    &mut verts,
+                                    &mut additive,
+                                    &cubes,
+                                    [0.0, 0.0, 1.0, 1.0],
+                                    Vec3::ZERO,
+                                    None,
+                                    1.0,
+                                );
+                                if !verts.is_empty() {
+                                    let (bmin, _) = compute_preview_mesh_bounds(&verts);
+                                    let y_shift = if bmin[1].is_finite() && bmin[1] < -0.005 {
+                                        -bmin[1]
+                                    } else {
+                                        0.0
+                                    };
+                                    owned_batches.push(OwnedStageBatch {
+                                        verts,
+                                        texture: OwnedStageTex::CustomRgba {
+                                            key: "__studio_stage_white_1x1".to_owned(),
+                                            width: 1,
+                                            height: 1,
+                                            rgba: vec![255, 255, 255, 255],
+                                        },
+                                        model_matrix: Mat4::from_translation(Vec3::new(
+                                            0.0, y_shift, 0.0,
+                                        )),
+                                        tint: [1.0; 4],
+                                        emissive_flash: 0.0,
+                                    });
+                                } else {
+                                    emit_humanoid_fighter = true;
+                                }
+                            } else {
+                                emit_humanoid_fighter = true;
+                            }
+                        }
+                    }
+
+                    if emit_humanoid_fighter {
+                        rendered_humanoid_rig = true;
+                        let mut verts = Vec::with_capacity(fighter_parts.len() * 24);
+                        let mut glow = Vec::new();
+                        build_skinned_actor_vertices(
+                            &mut verts,
+                            &mut glow,
+                            &fighter_parts,
+                            &fighter_skin,
+                            &self.skin_atlas,
+                            sel_bone_id,
+                            Vec3::ZERO,
+                            None,
+                            clip_t,
+                        );
+                        // Attach any equipped 3D armor / held items from the first matching scene actor
+                        let matching_equip = self
+                            .state
+                            .sequence
+                            .actors
+                            .first()
+                            .filter(|a| {
+                                !a.equipment.is_empty()
+                                    && a.skin_name.eq_ignore_ascii_case(&fighter_skin)
+                            })
+                            .map(|a| a.equipment.clone());
+                        if let Some(equip) = matching_equip {
+                            build_actor_armor_vertices(
+                                &mut verts,
+                                &fighter_bones,
+                                &equip,
+                                self.skin_atlas.white_uv_rect(),
+                                Vec3::ZERO,
+                            );
+                            if let Some(head_id) = equip.head.as_deref()
+                                && is_non_helmet_head_item(head_id)
+                                && let Some(head_bone) =
+                                    fighter_bones.iter().find(|b| b.id == BoneId::Head)
+                            {
+                                let norm = normalize_item_id(head_id);
+                                if let Some(mesh) = self.resolve_item_preview_mesh(bridge, &norm) {
+                                    let head_mat = head_mounted_item_world_matrix(
+                                        head_bone,
+                                        mesh.bounds_min,
+                                        mesh.bounds_max,
+                                    );
+                                    let mut item_verts = Vec::with_capacity(mesh.verts.len());
+                                    push_transformed_item_mesh(
+                                        &mut item_verts,
+                                        &mesh.verts,
+                                        head_mat,
+                                        Vec3::ZERO,
+                                    );
+                                    if !item_verts.is_empty() {
+                                        owned_batches.push(OwnedStageBatch {
+                                            verts: item_verts,
+                                            texture: OwnedStageTex::EntityAtlas,
+                                            model_matrix: Mat4::IDENTITY,
+                                            tint: [1.0; 4],
+                                            emissive_flash: 0.0,
+                                        });
+                                    }
+                                }
+                            }
+                            for (slot_item, bone_id, is_offhand) in [
+                                (equip.main_hand.as_deref(), BoneId::RightArm, false),
+                                (equip.off_hand.as_deref(), BoneId::LeftArm, true),
+                            ] {
+                                if let Some(item_id) = slot_item
+                                    && let Some(arm_bone) =
+                                        fighter_bones.iter().find(|b| b.id == bone_id)
+                                {
+                                    let norm = normalize_item_id(item_id);
+                                    if let Some(mesh) =
+                                        self.resolve_item_preview_mesh(bridge, &norm)
+                                    {
+                                        let local_mat = held_item_local_matrix(
+                                            &norm,
+                                            mesh.bounds_min,
+                                            mesh.bounds_max,
+                                            is_offhand,
+                                        );
+                                        let world_mat =
+                                            arm_bone.hand_socket_world_matrix() * local_mat;
+                                        let mut item_verts = Vec::with_capacity(mesh.verts.len());
+                                        push_transformed_item_mesh(
+                                            &mut item_verts,
+                                            &mesh.verts,
+                                            world_mat,
+                                            Vec3::ZERO,
+                                        );
+                                        if !item_verts.is_empty() {
+                                            owned_batches.push(OwnedStageBatch {
+                                                verts: item_verts,
+                                                texture: OwnedStageTex::EntityAtlas,
+                                                model_matrix: Mat4::IDENTITY,
+                                                tint: [1.0; 4],
+                                                emissive_flash: 0.0,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !verts.is_empty() {
+                            owned_batches.push(OwnedStageBatch {
+                                verts,
+                                texture: OwnedStageTex::SkinAtlas,
+                                model_matrix: Mat4::IDENTITY,
+                                tint: [1.0; 4],
+                                emissive_flash: 0.0,
+                            });
+                        }
+                    }
+                }
+                AnimateStageMode::Moveset => {
+                    rendered_humanoid_rig = true;
+                    // 1. Fighter humanoid mesh (already translated to `fighter_pos` by `evaluate_stage_fighter_rig`)
+                    let mut fighter_verts = Vec::with_capacity(fighter_parts.len() * 24);
+                    let mut fighter_glow = Vec::new();
+                    build_skinned_actor_vertices(
+                        &mut fighter_verts,
+                        &mut fighter_glow,
+                        &fighter_parts,
+                        &fighter_skin,
+                        &self.skin_atlas,
+                        None,
+                        Vec3::ZERO,
+                        None,
+                        self.state.anim_stage.pulse_time_s,
+                    );
+                    if !fighter_verts.is_empty() {
+                        owned_batches.push(OwnedStageBatch {
+                            verts: fighter_verts,
+                            texture: OwnedStageTex::SkinAtlas,
+                            model_matrix: Mat4::IDENTITY,
+                            tint: [1.0; 4],
+                            emissive_flash: 0.0,
+                        });
+                    }
+
+                    // 2. Equip a 3D `minecraft:diamond_sword` in the Fighter's `RightArm` hand socket
+                    if let Some(right_arm) = fighter_bones.iter().find(|b| b.id == BoneId::RightArm)
+                        && let Some(sword_mesh) =
+                            self.resolve_item_preview_mesh(bridge, "minecraft:diamond_sword")
+                    {
+                        let local_mat = held_item_local_matrix(
+                            "minecraft:diamond_sword",
+                            sword_mesh.bounds_min,
+                            sword_mesh.bounds_max,
+                            false,
+                        );
+                        let world_mat = right_arm.hand_socket_world_matrix() * local_mat;
+                        let mut sword_verts = Vec::with_capacity(sword_mesh.verts.len());
+                        push_transformed_item_mesh(
+                            &mut sword_verts,
+                            &sword_mesh.verts,
+                            world_mat,
+                            Vec3::ZERO,
+                        );
+                        if !sword_verts.is_empty() {
+                            owned_batches.push(OwnedStageBatch {
+                                verts: sword_verts,
+                                texture: OwnedStageTex::EntityAtlas,
+                                model_matrix: Mat4::IDENTITY,
+                                tint: [1.0; 4],
+                                emissive_flash: 0.0,
+                            });
+                        }
+                    }
+
+                    // 3. Contrasting skinned Test Dummy at `dummy.position` rotated 180 deg around Y
+                    let dummy_skin = if fighter_skin == "alex" {
+                        "steve"
+                    } else {
+                        "alex"
+                    };
+                    let (_, dummy_palette) = rig_palette_for_skin(dummy_skin);
+                    let dummy_rig = RigTrack {
+                        name: "TestDummy".to_owned(),
+                        skin_name: dummy_skin.to_owned(),
+                        palette: dummy_palette,
+                        bendable_limbs: true,
+                        ..Default::default()
+                    };
+                    let dummy_rots = build_dummy_hitstun_pose(
+                        self.state.anim_stage.dummy.hitstun_s,
+                        self.state.anim_stage.pulse_time_s,
+                    );
+                    let (_dummy_bones, dummy_parts) =
+                        dummy_rig.evaluate_from_clip_pose(&dummy_rots, Vec3::ZERO);
+                    let mut dummy_verts = Vec::with_capacity(dummy_parts.len() * 24);
+                    let mut dummy_glow = Vec::new();
+                    build_skinned_actor_vertices(
+                        &mut dummy_verts,
+                        &mut dummy_glow,
+                        &dummy_parts,
+                        dummy_skin,
+                        &self.skin_atlas,
+                        None,
+                        Vec3::ZERO,
+                        None,
+                        self.state.anim_stage.pulse_time_s,
+                    );
+                    if !dummy_verts.is_empty() {
+                        let flash = (self.state.anim_stage.dummy.hurt_flash_s / 0.18).clamp(0.0, 1.0);
+                        let dummy_mat = Mat4::from_translation(self.state.anim_stage.dummy.position)
+                            * Mat4::from_rotation_y(std::f32::consts::PI);
+                        owned_batches.push(OwnedStageBatch {
+                            verts: dummy_verts,
+                            texture: OwnedStageTex::SkinAtlas,
+                            model_matrix: dummy_mat,
+                            tint: [1.0, 1.0 - 0.65 * flash, 1.0 - 0.65 * flash, 1.0],
+                            emissive_flash: flash * 0.75,
+                        });
+                    }
+                }
+            }
+
+            // 3D Skeleton sticks & joint diamonds in Clip Studio
+            if stage_mode == AnimateStageMode::ClipStudio
+                && self.state.anim_stage.show_skeleton
+                && rendered_humanoid_rig
+            {
+                let stick_col = [0.68, 0.80, 0.96, 0.88];
+                let sel_col = [1.0, 0.82, 0.22, 0.98];
+                let joint_col = [0.28, 0.88, 0.98, 0.92];
+                for bone in &fighter_bones {
+                    if let Some(parent) = bone.parent_pivot {
+                        lines.push(StageLine {
+                            a: parent,
+                            b: bone.world_pivot,
+                            color: stick_col,
+                            on_top: true,
+                        });
+                    }
+                    if let Some(mid) = bone.mid_joint {
+                        lines.push(StageLine {
+                            a: bone.world_pivot,
+                            b: mid,
+                            color: stick_col,
+                            on_top: true,
+                        });
+                        if let Some(end) = bone.end_effector {
+                            lines.push(StageLine {
+                                a: mid,
+                                b: end,
+                                color: stick_col,
+                                on_top: true,
+                            });
+                        }
+                    } else if let Some(end) = bone.end_effector {
+                        lines.push(StageLine {
+                            a: bone.world_pivot,
+                            b: end,
+                            color: stick_col,
+                            on_top: true,
+                        });
+                    }
+                    let is_selected = sel_bone_id == Some(bone.id);
+                    append_stage_joint_diamond(
+                        bone.world_pivot,
+                        if is_selected { 0.075 } else { 0.048 },
+                        if is_selected { sel_col } else { joint_col },
+                        true,
+                        &mut lines,
+                    );
+                }
+            }
+
+            // Active Hitbox OBB cages (vivid crimson, always on top)
+            if self.state.anim_stage.show_hitboxes {
+                let fighter_origin = if stage_mode == AnimateStageMode::Moveset {
+                    self.state.anim_stage.fighter_pos
+                } else {
+                    Vec3::ZERO
+                };
+                for win in &self.state.anim_stage.active_hitboxes {
+                    if let AnimWindowKind::Hitbox {
+                        bone,
+                        offset,
+                        half_extents,
+                        ..
+                    } = &win.kind
+                    {
+                        let bone_mat = resolve_anim_stage_bone_matrix(
+                            &fighter_bones,
+                            bone,
+                            fighter_origin,
+                        );
+                        let (_scale, rot, _trans) = if bone_mat.determinant().abs() > 1e-6 {
+                            bone_mat.to_scale_rotation_translation()
+                        } else {
+                            (Vec3::ONE, Quat::IDENTITY, fighter_origin)
+                        };
+                        let center = bone_mat.transform_point3(Vec3::from_array(*offset));
+                        obb_wires.push(StageObbWire {
+                            center,
+                            half_extents: Vec3::from_array(*half_extents),
+                            rotation: rot,
+                            color: [1.0, 0.20, 0.28, 0.95],
+                            on_top: true,
+                        });
+                    }
+                }
+            }
+
+            // Hurtbox OBB cages for Fighter and Moveset Test Dummy
+            if self.state.anim_stage.show_hurtboxes {
+                let root_pos = fighter_bones
+                    .iter()
+                    .find(|b| b.id == BoneId::Root)
+                    .map(|b| b.world_pivot)
+                    .unwrap_or(if stage_mode == AnimateStageMode::Moveset {
+                        self.state.anim_stage.fighter_pos
+                    } else {
+                        Vec3::ZERO
+                    });
+                let (fighter_hb_col, fighter_hb_ontop) = if self.state.anim_stage.invulnerable {
+                    ([1.0, 0.84, 0.20, 0.95], true)
+                } else if self.state.anim_stage.guarding || self.state.anim_stage.parrying {
+                    ([0.24, 0.88, 1.0, 0.92], true)
+                } else {
+                    ([0.24, 0.88, 0.54, 0.78], false)
+                };
+                obb_wires.push(StageObbWire {
+                    center: Vec3::new(root_pos.x, root_pos.y + 0.92, root_pos.z),
+                    half_extents: Vec3::new(0.34, 0.92, 0.34),
+                    rotation: Quat::IDENTITY,
+                    color: fighter_hb_col,
+                    on_top: fighter_hb_ontop,
+                });
+
+                if stage_mode == AnimateStageMode::Moveset {
+                    let (d_min, d_max) = self.state.anim_stage.dummy.hurtbox_aabb();
+                    let dummy_flashing = self.state.anim_stage.dummy.hurt_flash_s > 0.0;
+                    obb_wires.push(StageObbWire {
+                        center: (d_min + d_max) * 0.5,
+                        half_extents: (d_max - d_min) * 0.5,
+                        rotation: Quat::IDENTITY,
+                        color: if dummy_flashing {
+                            [1.0, 0.28, 0.32, 0.95]
+                        } else {
+                            [0.36, 0.88, 0.56, 0.85]
+                        },
+                        on_top: dummy_flashing,
+                    });
+                }
+            }
+
+            let batches: Vec<StageMeshBatch<'_>> = owned_batches
+                .iter()
+                .map(|b| StageMeshBatch {
+                    verts: &b.verts,
+                    texture: match &b.texture {
+                        OwnedStageTex::EntityAtlas => StageTextureSource::EntityAtlas,
+                        OwnedStageTex::SkinAtlas => StageTextureSource::SkinAtlas,
+                        OwnedStageTex::CustomRgba {
+                            key,
+                            width,
+                            height,
+                            rgba,
+                        } => StageTextureSource::CustomRgba {
+                            key: key.as_str(),
+                            width: *width,
+                            height: *height,
+                            rgba: rgba.as_slice(),
+                        },
+                    },
+                    model_matrix: b.model_matrix,
+                    tint: b.tint,
+                    emissive_flash: b.emissive_flash,
+                })
+                .collect();
+
+            let shake_offset = if self.state.anim_stage.camera_shake_s > 0.0 {
+                let amp = (self.state.anim_stage.camera_shake_intensity * 0.08).clamp(0.0, 0.14);
+                let phase = self.state.anim_stage.pulse_time_s * 54.0;
+                Vec3::new(phase.sin() * amp, (phase * 1.37).cos() * amp * 0.65, 0.0)
+            } else {
+                Vec3::ZERO
+            };
+
+            let params = AnimStageRenderParams {
+                target: self.state.anim_stage.target + shake_offset,
+                yaw: self.state.anim_stage.yaw,
+                pitch: self.state.anim_stage.pitch,
+                distance: self.state.anim_stage.distance,
+                fov_deg: self.state.anim_stage.fov_deg,
+                meshes: &batches,
+                obb_wires: &obb_wires,
+                lines: &lines,
+                cancel_ring_radius,
+                pulse_time_s: self.state.anim_stage.pulse_time_s,
+            };
+
+            if let Some(gpu) = &mut self.gpu
+                && let Some(stage) = &mut gpu.anim_stage
+            {
+                stage.render(device, queue, &params);
+                self.state.anim_stage.texture_id = Some(stage.texture_id());
+                if is_visible {
+                    self.state.anim_stage.needs_render = false;
+                }
+            }
+        }
+
+        if self.anim_stage_cli_applied
+            && is_visible
+            && self.gpu.as_ref().is_some_and(|gpu| {
+                gpu.anim_stage
+                    .as_ref()
+                    .is_some_and(|stage| stage.size() == clamped_size)
+            })
+        {
+            self.anim_stage_settled_frames = self.anim_stage_settled_frames.saturating_add(1);
         }
     }
 
@@ -10893,6 +11909,8 @@ impl McRustStudioHost {
                         .to_owned();
                     match self.skin_atlas.insert_png_file(&stem, &path) {
                         Ok(_) => {
+                            self.skin_atlas_gen = self.skin_atlas_gen.wrapping_add(1);
+                            self.state.anim_stage.needs_render = true;
                             self.entity_preview_mesh_cache
                                 .retain(|k, _| !k.starts_with("actor:"));
                             if !self.state.available_skins.contains(&stem) {
@@ -11710,6 +12728,138 @@ impl McRustStudioHost {
                         Err(err) => {
                             self.state.status_message = format!("Summon armor stand failed: {err}");
                         }
+                    }
+                }
+                StudioCommand::SaveAnimationClipToGlobal { clip_id } => {
+                    if let Some(clip) = self.state.clip_library.find(&clip_id).cloned() {
+                        self.state
+                            .clip_library
+                            .add_or_replace_with_scope(clip.clone(), ClipScope::Global);
+                        match AnimationClipLibrary::save_clip_to_dir(
+                            &clip,
+                            &self.global_animations_dir,
+                        ) {
+                            Ok(path) => {
+                                self.audio.play(StudioSfx::TriggerChime);
+                                self.state.status_message = format!(
+                                    "Saved clip '{}' (Global) to {}",
+                                    clip.name,
+                                    path.display()
+                                );
+                            }
+                            Err(err) => {
+                                self.state.status_message =
+                                    format!("Failed to save clip '{}': {err}", clip.name);
+                            }
+                        }
+                    } else {
+                        self.state.status_message =
+                            format!("Animation clip '{clip_id}' not found");
+                    }
+                }
+                StudioCommand::SaveAnimationClipToProject { clip_id } => {
+                    if let Some(clip) = self.state.clip_library.find(&clip_id).cloned() {
+                        let (target_dir, target_scope, scope_label) =
+                            if let Some(world_dir) = bridge.active_world_dir() {
+                                (
+                                    animations_dir_for_world(&world_dir),
+                                    ClipScope::Project,
+                                    "Project",
+                                )
+                            } else {
+                                (
+                                    self.global_animations_dir.clone(),
+                                    ClipScope::Global,
+                                    "Global (no world open)",
+                                )
+                            };
+                        self.state
+                            .clip_library
+                            .add_or_replace_with_scope(clip.clone(), target_scope);
+                        match AnimationClipLibrary::save_clip_to_dir(&clip, &target_dir) {
+                            Ok(path) => {
+                                self.audio.play(StudioSfx::TriggerChime);
+                                self.state.status_message = format!(
+                                    "Saved clip '{}' ({scope_label}) to {}",
+                                    clip.name,
+                                    path.display()
+                                );
+                            }
+                            Err(err) => {
+                                self.state.status_message =
+                                    format!("Failed to save clip '{}': {err}", clip.name);
+                            }
+                        }
+                    } else {
+                        self.state.status_message =
+                            format!("Animation clip '{clip_id}' not found");
+                    }
+                }
+                StudioCommand::ImportAnimationClipDialog => {
+                    self.anim_clip_import_picker_rx =
+                        Some(spawn_native_anim_clip_import_picker());
+                    self.state.status_message =
+                        "Select an animation clip or Blockbench model (.mcanim.json, .bbmodel, .json)..."
+                            .to_owned();
+                }
+                StudioCommand::SaveMovesetToGlobal { moveset_id } => {
+                    if let Some(ms) = self.state.moveset_library.find(&moveset_id).cloned() {
+                        match ms.save_to_dir(&self.global_movesets_dir) {
+                            Ok(path) => {
+                                self.audio.play(StudioSfx::TriggerChime);
+                                self.state.status_message = format!(
+                                    "Saved moveset '{}' (Global) to {}",
+                                    ms.name,
+                                    path.display()
+                                );
+                            }
+                            Err(err) => {
+                                self.state.status_message =
+                                    format!("Failed to save moveset '{}': {err}", ms.name);
+                            }
+                        }
+                    } else {
+                        self.state.status_message =
+                            format!("Moveset '{moveset_id}' not found");
+                    }
+                }
+                StudioCommand::SaveMovesetToProject { moveset_id } => {
+                    if let Some(ms) = self.state.moveset_library.find(&moveset_id).cloned() {
+                        let (target_dir, scope_label) =
+                            if let Some(world_dir) = bridge.active_world_dir() {
+                                (movesets_dir_for_world(&world_dir), "Project")
+                            } else {
+                                (self.global_movesets_dir.clone(), "Global (no world open)")
+                            };
+                        match ms.save_to_dir(&target_dir) {
+                            Ok(path) => {
+                                self.audio.play(StudioSfx::TriggerChime);
+                                self.state.status_message = format!(
+                                    "Saved moveset '{}' ({scope_label}) to {}",
+                                    ms.name,
+                                    path.display()
+                                );
+                            }
+                            Err(err) => {
+                                self.state.status_message =
+                                    format!("Failed to save moveset '{}': {err}", ms.name);
+                            }
+                        }
+                    } else {
+                        self.state.status_message =
+                            format!("Moveset '{moveset_id}' not found");
+                    }
+                }
+                StudioCommand::ApplyCombatHit {
+                    entity_id,
+                    damage,
+                    knockback,
+                    hurt_ticks,
+                } => {
+                    if let Err(err) =
+                        bridge.apply_combat_hit(entity_id, damage, knockback, hurt_ticks)
+                    {
+                        self.state.status_message = format!("Combat hit error: {err}");
                     }
                 }
             }
@@ -13548,10 +14698,26 @@ impl McRustStudioHost {
                     }
                 }
                 let eval_t = eval_timeline_t;
-                let (mut parts, mut bones) = actor.evaluate_full(eval_t);
+                let used_controller = is_play
+                    && self
+                        .state
+                        .actor_controllers
+                        .get(&actor.name)
+                        .is_some_and(|ctrl| !ctrl.current_clip_id.is_empty());
+                let (mut parts, mut bones) = if used_controller {
+                    let ctrl = &self.state.actor_controllers[&actor.name];
+                    let (b, p) = ctrl.evaluate_rig_pose(actor, &self.state.clip_library);
+                    (p, b)
+                } else {
+                    actor.evaluate_full_with_clips(eval_t as f32, &self.state.clip_library)
+                };
                 // Non-destructive PIE override: shift rendered actor mesh & bones without mutating authored keys!
                 if is_play && let Some(rt_pos) = self.state.runtime_actor_positions.get(&actor_idx) {
-                    let base_pos = actor.root_position.sample(eval_t, Vec3::ZERO);
+                    let base_pos = if used_controller {
+                        actor.root_position.sample(0.0, Vec3::ZERO)
+                    } else {
+                        actor.root_position.sample(eval_t, Vec3::ZERO)
+                    };
                     let delta = *rt_pos - base_pos;
                     if delta.length_squared() > 1e-6 {
                         let shift = glam::Mat4::from_translation(delta);
@@ -14233,10 +15399,13 @@ impl McRustStudioHost {
                 }
             }
 
-            // Skeleton bones + optional onion skinning
+            // Skeleton bones + optional onion skinning (respects NLA Strips + Override Layer)
             if self.state.overlays.show_skeleton && !self.state.surfer_active {
                 for (actor_idx, actor) in self.state.sequence.actors.iter().enumerate() {
-                    let (_parts, bones) = actor.evaluate_full(self.state.sequence.current_time);
+                    let (_parts, bones) = actor.evaluate_full_with_clips(
+                        self.state.sequence.current_time as f32,
+                        &self.state.clip_library,
+                    );
                     let sel_bone = match self.state.selection {
                         Selection::ActorBone { actor: a, bone } if a == actor_idx => Some(bone),
                         _ => None,
@@ -14249,7 +15418,8 @@ impl McRustStudioHost {
                         for k in 1..=self.state.overlays.onion_skin_prev {
                             let t = (self.state.sequence.current_time - f64::from(k) * step_s)
                                 .max(0.0);
-                            let (parts, _) = actor.evaluate_full(t);
+                            let (parts, _) =
+                                actor.evaluate_full_with_clips(t as f32, &self.state.clip_library);
                             push_onion_skin_ghost(
                                 &mut inject.debug_lines,
                                 &parts,
@@ -14260,7 +15430,8 @@ impl McRustStudioHost {
                         for k in 1..=self.state.overlays.onion_skin_next {
                             let t = (self.state.sequence.current_time + f64::from(k) * step_s)
                                 .min(self.state.sequence.duration);
-                            let (parts, _) = actor.evaluate_full(t);
+                            let (parts, _) =
+                                actor.evaluate_full_with_clips(t as f32, &self.state.clip_library);
                             push_onion_skin_ghost(
                                 &mut inject.debug_lines,
                                 &parts,
@@ -14918,6 +16089,7 @@ impl StudioHost for McRustStudioHost {
         }
 
         self.skin_atlas.load_vanilla_skins(bridge.resources_dir());
+        self.skin_atlas_gen = self.skin_atlas_gen.wrapping_add(1);
         self.ensure_vanilla_structures_scanned(bridge);
         self.refresh_mc_sound_catalog(bridge);
         self.refresh_phase2_catalogs(bridge, true);
@@ -14944,6 +16116,9 @@ impl StudioHost for McRustStudioHost {
             schematic_sprite_gen: 0,
             schematic_stage: None,
             schematic_stage_sprite_gen: 0,
+            anim_stage: None,
+            anim_stage_atlas_gen: 0,
+            anim_stage_skin_gen: 0,
             viewport_textures: BTreeMap::new(),
             _block_icon_handle: Some(icon_handle),
             chat_snapshot_handles: Vec::new(),
@@ -15671,6 +16846,67 @@ impl StudioHost for McRustStudioHost {
                     }
                     return true;
                 }
+
+                // Direct low-latency fighting/moveset combat keys in Play Mode (zero 120ms hook debounce!)
+                // Active whenever no egui text input has focus and >= 1 actor has an active moveset binding.
+                let egui_wants_kb = self
+                    .gpu
+                    .as_ref()
+                    .is_some_and(|g| g.egui_ctx.egui_wants_keyboard_input());
+                let has_moveset_actor = !self.state.actor_moveset_bindings.is_empty()
+                    || self
+                        .state
+                        .actor_controllers
+                        .values()
+                        .any(|c| c.moveset_id.is_some());
+                if has_moveset_actor
+                    && !egui_wants_kb
+                    && !self.state.standalone_pause_open
+                    && !self.is_play_modal_open()
+                    && !self.state.dungeons_active
+                    && !self.state.surfer_active
+                    && !self.state.doom_active
+                    && !self.state.fishing_active
+                    && !self.state.sidescroller_active
+                    && !self.state.horror_active
+                    && let Some(combat_input) = match code {
+                        KeyCode::KeyJ => Some(CombatInput::LightAttack),
+                        KeyCode::KeyK => Some(CombatInput::HeavyAttack),
+                        KeyCode::KeyL => Some(CombatInput::Special),
+                        KeyCode::KeyG => Some(CombatInput::Guard),
+                        KeyCode::KeyU => Some(CombatInput::Dodge),
+                        _ => None,
+                    }
+                {
+                    let mut bound_actors: BTreeMap<String, String> =
+                        self.state.actor_moveset_bindings.clone();
+                    for (actor_name, ctrl) in &self.state.actor_controllers {
+                        if let Some(ms_id) = &ctrl.moveset_id {
+                            bound_actors
+                                .entry(actor_name.clone())
+                                .or_insert_with(|| ms_id.clone());
+                        }
+                    }
+                    for (actor_name, ms_id) in bound_actors {
+                        if let Some(ms) = self.state.moveset_library.find(&ms_id) {
+                            let ctrl = self
+                                .state
+                                .actor_controllers
+                                .entry(actor_name)
+                                .or_insert_with(|| ActorAnimController::with_moveset(ms));
+                            if ctrl.moveset_id.as_deref() != Some(ms.id.as_str()) {
+                                ctrl.set_moveset(ms);
+                            }
+                            if pressed && !repeat {
+                                let _ =
+                                    ctrl.send_input(combat_input, ms, &self.state.clip_library);
+                            } else if !pressed && combat_input == CombatInput::Guard {
+                                ctrl.release_guard(ms);
+                            }
+                        }
+                    }
+                    return true;
+                }
             }
 
             if pressed && !repeat {
@@ -16276,6 +17512,104 @@ impl StudioHost for McRustStudioHost {
             self.stage_phase2_verify_demo(bridge);
         }
 
+        // 1e. Apply Phase 4 Animation Stage / Clip Studio / Moveset / NLA CLI verification flags
+        if !self.anim_stage_cli_applied
+            && self.world_camera_initialized
+            && self.in_world_frames >= 15
+        {
+            self.anim_stage_cli_applied = true;
+            if self.config.has_anim_stage_cli() {
+                let target_mode = if let Some(mode) = self.config.animate_mode {
+                    mode
+                } else if self.config.moveset_demo_combo {
+                    AnimateStageMode::Moveset
+                } else if self.config.demo_nla_scene {
+                    AnimateStageMode::Scene
+                } else {
+                    AnimateStageMode::ClipStudio
+                };
+
+                self.state.forced_workspace = Some(Workspace::Animate);
+                self.state.set_workspace(Workspace::Animate);
+                self.state.anim_stage.mode = target_mode;
+                self.state.anim_stage.frame_for_mode();
+
+                if let Some(cid) = self.config.clip_id.as_deref() {
+                    let resolved = self
+                        .state
+                        .clip_library
+                        .find(cid)
+                        .map(|c| c.id.clone())
+                        .unwrap_or_else(|| cid.to_owned());
+                    self.state.anim_stage.selected_clip_id = resolved;
+                    self.state.anim_stage.selected_window_id = None;
+                    self.state.anim_stage.selected_notify_id = None;
+                    self.state.anim_stage.needs_render = true;
+                }
+
+                if let Some(raw_kind) = self.config.clip_mob_kind.as_deref() {
+                    let trimmed = raw_kind.trim().to_ascii_lowercase();
+                    let norm_kind = if trimmed.contains(':') {
+                        trimmed
+                    } else {
+                        format!("minecraft:{trimmed}")
+                    };
+                    self.state.anim_stage.preview_mob_kind = norm_kind.clone();
+                    let active_id = self
+                        .state
+                        .anim_stage
+                        .active_clip(&self.state.clip_library)
+                        .map(|c| c.id.clone());
+                    if let Some(id) = active_id
+                        && let Some(clip) = self.state.clip_library.find_mut(&id)
+                    {
+                        clip.target = ClipTargetKind::McMob {
+                            kind: norm_kind.clone(),
+                        };
+                    }
+                    // Auto-frame taller MC 26.3 mobs (e.g. Warden / Iron Golem) cleanly head-to-toe
+                    if let Some((_, bmin, bmax)) =
+                        bridge.entity_posed_mesh(&norm_kind, StudioMobPose::default())
+                    {
+                        let height = (bmax[1] - bmin[1]).abs();
+                        if height.is_finite() && height > 2.2 {
+                            self.state.anim_stage.target = Vec3::new(0.0, height * 0.50, 0.0);
+                            self.state.anim_stage.distance = (height * 1.95).clamp(3.8, 9.0);
+                        }
+                    }
+                    self.state.anim_stage.needs_render = true;
+                }
+
+                if let Some(t) = self.config.clip_time_s {
+                    let dur = self
+                        .state
+                        .anim_stage
+                        .active_clip(&self.state.clip_library)
+                        .map_or(1.0, |c| c.duration_s.max(0.01));
+                    self.state.anim_stage.clip_time_s = t.clamp(0.0, dur);
+                    self.state.anim_stage.playing = false;
+                    self.state.anim_stage.tick_stage(
+                        0.0,
+                        &self.state.moveset_library,
+                        &self.state.clip_library,
+                    );
+                    self.state.anim_stage.needs_render = true;
+                }
+
+                if self.config.moveset_demo_combo {
+                    run_moveset_demo_combo(
+                        &mut self.state.anim_stage,
+                        &self.state.moveset_library,
+                        &self.state.clip_library,
+                    );
+                }
+
+                if self.config.demo_nla_scene {
+                    stage_demo_nla_scene(&mut self.state, self.config.seek_time_s.is_some());
+                }
+            }
+        }
+
         // 2. Automated CLI demo triggers for GPU verification screenshots
         if !self.auto_demo_triggered
             && self.world_camera_initialized
@@ -16863,9 +18197,10 @@ impl StudioHost for McRustStudioHost {
             }
         }
 
-        // 1c. Real GPU Minecraft 26.3 Structure Previews, Schematic Studio Stage & 3D Item Previews
+        // 1c. Real GPU Minecraft 26.3 Structure Previews, Schematic Studio Stage, Animation Stage & 3D Item Previews
         self.update_schematic_preview_pass(bridge, &device, &queue);
         self.update_schematic_stage_pass(bridge, &device, &queue);
+        self.update_animation_stage_pass(bridge, &device, &queue);
         self.update_item_preview_pass(bridge, &device, &queue);
 
         // 2. Run egui_dock Multi-Viewport Studio UI pass
@@ -17083,6 +18418,19 @@ impl StudioHost for McRustStudioHost {
             && (!self.config.open_schematic_studio_on_settle
                 || self.state.standalone_mode
                 || self.schematic_studio_settled_frames >= 3);
+        let wants_anim_stage_view = matches!(
+            self.config.animate_mode,
+            Some(AnimateStageMode::ClipStudio | AnimateStageMode::Moveset)
+        ) || self.config.moveset_demo_combo
+            || (self.config.animate_mode.is_none()
+                && !self.config.demo_nla_scene
+                && (self.config.clip_id.is_some()
+                    || self.config.clip_time_s.is_some()
+                    || self.config.clip_mob_kind.is_some()));
+        let anim_stage_ready = (!self.config.has_anim_stage_cli() || self.anim_stage_cli_applied)
+            && (!wants_anim_stage_view
+                || self.state.standalone_mode
+                || self.anim_stage_settled_frames >= 3);
         let autoplay_ready = surfer_intro_ready
             && surfer_auto_ready
             && doom_auto_ready
@@ -17090,7 +18438,8 @@ impl StudioHost for McRustStudioHost {
             && physics_auto_ready
             && dungeons_auto_ready
             && seek_ready
-            && schematic_studio_ready;
+            && schematic_studio_ready
+            && anim_stage_ready;
         let take_screenshot_now = self.pending_ui_screenshot.is_some()
             && bridge.is_in_world()
             && !bridge.is_loading_overlay_active()
@@ -17849,6 +19198,262 @@ fn builtin_prop_from_slug(slug: &str) -> Option<BuiltinPropKind> {
     }
 }
 
+/// Samples a Minecraft 26.3 [`StudioMobPose`] from an [`AnimationClip`] at `time_s` for live
+/// posed mob rendering inside `Clip Studio` (`bridge.entity_posed_mesh`).
+fn build_clip_mob_pose(clip: Option<&AnimationClip>, time_s: f32) -> StudioMobPose {
+    let t = if time_s.is_finite() {
+        time_s.max(0.0)
+    } else {
+        0.0
+    };
+    let Some(clip) = clip else {
+        return StudioMobPose {
+            age_ticks: t * 20.0,
+            ..Default::default()
+        };
+    };
+
+    let head = clip.sample_humanoid_bone_rot(BoneId::Head, t);
+    let body = clip.sample_humanoid_bone_rot(BoneId::Body, t);
+    let left_leg = clip.sample_humanoid_bone_rot(BoneId::LeftLeg, t);
+    let right_leg = clip.sample_humanoid_bone_rot(BoneId::RightLeg, t);
+    let right_arm = clip.sample_humanoid_bone_rot(BoneId::RightArm, t);
+    let root_off = clip.sample_root_offset(t);
+
+    let leg_swing = left_leg.x.abs().max(right_leg.x.abs());
+    let limb_speed = (leg_swing / 45.0).clamp(0.0, 1.0);
+    let limb_position = t * 6.0;
+
+    let has_hitbox = clip
+        .windows
+        .iter()
+        .any(|w| matches!(w.kind, AnimWindowKind::Hitbox { .. }));
+    let attack_progress = if has_hitbox && clip.duration_s > 1e-4 {
+        (t / clip.duration_s).clamp(0.0, 1.0)
+    } else if right_arm.x < -25.0 {
+        ((-right_arm.x - 25.0) / 105.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    StudioMobPose {
+        body_yaw: body.y,
+        head_yaw: head.y,
+        head_pitch: head.x,
+        limb_position,
+        limb_speed,
+        attack_progress,
+        age_ticks: t * 20.0,
+        crouching: root_off.y < -0.15,
+    }
+}
+
+/// Builds a contrasting Test Dummy pose with dynamic hitstun recoil lean-back when struck,
+/// or a subtle alive fighting-guard breathing sway while neutral.
+fn build_dummy_hitstun_pose(hitstun_s: f32, pulse_time_s: f32) -> BTreeMap<BoneId, Vec3> {
+    let mut rots = BTreeMap::new();
+    let stun = (hitstun_s / 0.45).clamp(0.0, 1.0);
+    if stun > 1e-3 {
+        rots.insert(BoneId::Body, Vec3::new(-26.0 * stun, 12.0 * stun, 0.0));
+        rots.insert(
+            BoneId::Head,
+            Vec3::new(-22.0 * stun, -10.0 * stun, 8.0 * stun),
+        );
+        rots.insert(BoneId::RightArm, Vec3::new(-48.0 * stun, 0.0, 28.0 * stun));
+        rots.insert(BoneId::LeftArm, Vec3::new(-42.0 * stun, 0.0, -28.0 * stun));
+        rots.insert(BoneId::RightLeg, Vec3::new(14.0 * stun, 0.0, 0.0));
+        rots.insert(BoneId::LeftLeg, Vec3::new(-10.0 * stun, 0.0, 0.0));
+    } else {
+        let breath = (pulse_time_s * 2.2).sin();
+        rots.insert(BoneId::Body, Vec3::new(3.0 + breath * 1.5, -8.0, 0.0));
+        rots.insert(BoneId::Head, Vec3::new(-2.0, 8.0, 0.0));
+        rots.insert(
+            BoneId::RightArm,
+            Vec3::new(-38.0 + breath * 2.5, -8.0, 8.0),
+        );
+        rots.insert(
+            BoneId::LeftArm,
+            Vec3::new(-44.0 - breath * 2.5, 10.0, -8.0),
+        );
+        rots.insert(BoneId::RightLeg, Vec3::new(8.0, 0.0, 0.0));
+        rots.insert(BoneId::LeftLeg, Vec3::new(-8.0, 0.0, 0.0));
+    }
+    rots
+}
+
+/// Appends the 12 wireframe edges of a 3D octahedron joint diamond centered at `pos` into `out`.
+fn append_stage_joint_diamond(
+    pos: Vec3,
+    radius: f32,
+    color: [f32; 4],
+    on_top: bool,
+    out: &mut Vec<StageLine>,
+) {
+    if !pos.is_finite() || !radius.is_finite() || radius <= 0.0 {
+        return;
+    }
+    let top = pos + Vec3::new(0.0, radius, 0.0);
+    let bot = pos - Vec3::new(0.0, radius, 0.0);
+    let px = pos + Vec3::new(radius, 0.0, 0.0);
+    let nx = pos - Vec3::new(radius, 0.0, 0.0);
+    let pz = pos + Vec3::new(0.0, 0.0, radius);
+    let nz = pos - Vec3::new(0.0, 0.0, radius);
+
+    for (a, b) in [
+        (px, pz),
+        (pz, nx),
+        (nx, nz),
+        (nz, px),
+        (top, px),
+        (top, pz),
+        (top, nx),
+        (top, nz),
+        (bot, px),
+        (bot, pz),
+        (bot, nx),
+        (bot, nz),
+    ] {
+        out.push(StageLine {
+            a,
+            b,
+            color,
+            on_top,
+        });
+    }
+}
+
+/// Resolves the world-space matrix of `bone_name` on the evaluated stage Fighter rig, matching
+/// `studio-editor`'s OBB hitbox evaluator 1:1.
+fn resolve_anim_stage_bone_matrix(
+    bones: &[EvaluatedBone],
+    bone_name: &str,
+    fighter_origin: Vec3,
+) -> Mat4 {
+    if let Some(bid) = AnimationClip::bone_from_name(bone_name)
+        && let Some(found) = bones.iter().find(|b| b.id == bid)
+    {
+        return found.world_matrix;
+    }
+    bones
+        .iter()
+        .find(|b| b.id == BoneId::RightArm)
+        .or_else(|| bones.iter().find(|b| b.id == BoneId::Body))
+        .map(|b| b.world_matrix)
+        .unwrap_or_else(|| Mat4::from_translation(fighter_origin + Vec3::new(0.0, 1.1, 0.0)))
+}
+
+/// Deterministically drives the Moveset Fighting Dummy arena through a 2-hit cancel-chained combo
+/// (`Light Jab` -> Cancel Window -> `Cross Slash` active impact frame) so visual verification
+/// captures red Hitbox OBB + flashing Test Dummy + cyan Cancel Ring + live `2 HIT COMBO` HUD.
+fn run_moveset_demo_combo(
+    stage: &mut AnimStageState,
+    moveset_lib: &MovesetLibrary,
+    clip_lib: &AnimationClipLibrary,
+) {
+    stage.mode = AnimateStageMode::Moveset;
+    stage.reset_arena(moveset_lib);
+    stage.arena_running = true;
+
+    let step = 1.0 / 60.0;
+    let _ = stage.trigger_arena_input(CombatInput::LightAttack, moveset_lib, clip_lib);
+    for _ in 0..45 {
+        stage.tick_stage(step, moveset_lib, clip_lib);
+        if stage.dummy.combo_hits >= 1
+            && stage.in_cancel_window
+            && !stage.controller.is_in_hitstop()
+        {
+            break;
+        }
+    }
+
+    let _ = stage.trigger_arena_input(CombatInput::LightAttack, moveset_lib, clip_lib);
+    for _ in 0..45 {
+        stage.tick_stage(step, moveset_lib, clip_lib);
+        if stage.dummy.combo_hits >= 2
+            && !stage.active_hitboxes.is_empty()
+            && stage.in_cancel_window
+        {
+            break;
+        }
+    }
+
+    stage.arena_running = false;
+    stage.frame_for_mode();
+    stage.needs_render = true;
+}
+
+/// Adds two non-destructive NLA strips (`walk_cycle` FullBody `[0..3.0s]` + `light_jab` UpperBody
+/// `[0.8..1.6s]`) onto `Steve_Hero` (or actor 0) in `Scene` mode so Dope Sheet NLA strips and
+/// main-viewport layered NLA evaluation can be visually verified immediately.
+fn stage_demo_nla_scene(state: &mut StudioState, preserve_seek: bool) {
+    state.anim_stage.mode = AnimateStageMode::Scene;
+    let actor_idx = state
+        .sequence
+        .actors
+        .iter()
+        .position(|a| a.name.eq_ignore_ascii_case("Steve_Hero"))
+        .or_else(|| (!state.sequence.actors.is_empty()).then_some(0));
+    let Some(idx) = actor_idx else {
+        return;
+    };
+
+    let actor = &mut state.sequence.actors[idx];
+    actor.nla_strips.clear();
+    let _walk_id = actor.add_nla_strip(NlaStrip {
+        id: 0,
+        clip_id: "walk_cycle".to_owned(),
+        start_s: 0.0,
+        duration_s: 3.0,
+        trim_in_s: 0.0,
+        speed: 1.0,
+        repeat: true,
+        blend_in_s: 0.15,
+        blend_out_s: 0.15,
+        weight: 1.0,
+        mask: BoneMask::FullBody,
+        muted: false,
+    });
+    let jab_id = actor.add_nla_strip(NlaStrip {
+        id: 0,
+        clip_id: "light_jab".to_owned(),
+        start_s: 0.8,
+        duration_s: 0.8,
+        trim_in_s: 0.0,
+        speed: 1.0,
+        repeat: true,
+        blend_in_s: 0.10,
+        blend_out_s: 0.10,
+        weight: 1.0,
+        mask: BoneMask::UpperBody,
+        muted: false,
+    });
+    let actor_name = actor.name.clone();
+    let actor_pos = actor.root_position.sample(0.96, Vec3::ZERO);
+
+    state.dope_sheet.collapsed_actors.remove(&idx);
+    state.dope_sheet.collapsed_nla_actors.remove(&idx);
+    state.dope_sheet.selected_nla_strip = Some((idx, jab_id));
+    state.selection = Selection::ActorBone {
+        actor: idx,
+        bone: BoneId::RightArm,
+    };
+
+    if !preserve_seek {
+        state.sequence.current_time = 0.96_f64.min(state.sequence.duration);
+        state.sequence.playing = false;
+        for vp in &mut state.viewports {
+            vp.camera_binding = ViewportCameraBinding::EditorPerspective;
+            vp.editor_camera.target = actor_pos + Vec3::new(0.0, 1.05, 0.0);
+            vp.editor_camera.distance = 4.2;
+            vp.editor_camera.yaw = 0.52;
+            vp.editor_camera.pitch = 0.22;
+        }
+    }
+    state.status_message = format!(
+        "Staged NLA demo on {actor_name}: walk_cycle [0..3.0s FullBody] + light_jab [0.8..1.6s UpperBody]"
+    );
+}
+
 /// Appends a crisp 12-edge 3D wireframe box built from thin entity cuboids so selected blocks,
 /// entities, and voxel sculpt highlights stay 100% visible under both Vanilla and Iris/Complementary
 /// shader packs (where `gbuffers_line` is skipped).
@@ -18165,5 +19770,137 @@ mod mod_device_tests {
         cfg.load_vanilla_structure = None;
 
         assert!(cfg.is_interactive_bare_launch());
+    }
+
+    #[test]
+    fn phase4_anim_stage_cli_parsers_persistence_and_demo_helpers() {
+        use super::{
+            StudioLaunchConfig, build_clip_mob_pose, parse_animate_stage_mode,
+            reload_project_animation_clips, reload_project_movesets, run_moveset_demo_combo,
+            stage_demo_nla_scene,
+        };
+        use studio_editor::ui::{AnimStageState, AnimateStageMode, StudioState};
+        use studio_timeline::{
+            AnimationClip, AnimationClipLibrary, BoneMask, ClipScope, ClipTargetKind, MovesetAsset,
+            MovesetLibrary,
+        };
+
+        // 1. CLI mode parser & bare-launch gating
+        assert_eq!(
+            parse_animate_stage_mode("scene"),
+            Some(AnimateStageMode::Scene)
+        );
+        assert_eq!(
+            parse_animate_stage_mode("clip"),
+            Some(AnimateStageMode::ClipStudio)
+        );
+        assert_eq!(
+            parse_animate_stage_mode("CLIP_STUDIO"),
+            Some(AnimateStageMode::ClipStudio)
+        );
+        assert_eq!(
+            parse_animate_stage_mode("moveset"),
+            Some(AnimateStageMode::Moveset)
+        );
+        assert_eq!(parse_animate_stage_mode("invalid"), None);
+
+        let mut cfg = StudioLaunchConfig::default();
+        assert!(cfg.is_interactive_bare_launch());
+        assert!(!cfg.has_anim_stage_cli());
+        cfg.animate_mode = Some(AnimateStageMode::ClipStudio);
+        assert!(!cfg.is_interactive_bare_launch());
+        assert!(cfg.has_anim_stage_cli());
+        cfg.animate_mode = None;
+        cfg.clip_id = Some("light_jab".to_owned());
+        assert!(!cfg.is_interactive_bare_launch());
+        cfg.clip_id = None;
+        cfg.clip_time_s = Some(0.18);
+        assert!(!cfg.is_interactive_bare_launch());
+        cfg.clip_time_s = None;
+        cfg.clip_mob_kind = Some("minecraft:warden".to_owned());
+        assert!(!cfg.is_interactive_bare_launch());
+        cfg.clip_mob_kind = None;
+        cfg.moveset_demo_combo = true;
+        assert!(!cfg.is_interactive_bare_launch());
+        cfg.moveset_demo_combo = false;
+        cfg.demo_nla_scene = true;
+        assert!(!cfg.is_interactive_bare_launch());
+        cfg.demo_nla_scene = false;
+        assert!(cfg.is_interactive_bare_launch());
+
+        // 2. Deterministic Moveset 2-hit combo lands with active Hitbox + Cancel Ring + flashing Dummy!
+        let clip_lib = AnimationClipLibrary::with_starters();
+        let moveset_lib = MovesetLibrary::with_starters();
+        let mut stage = AnimStageState::default();
+        run_moveset_demo_combo(&mut stage, &moveset_lib, &clip_lib);
+        assert_eq!(stage.mode, AnimateStageMode::Moveset);
+        assert!(!stage.arena_running);
+        assert_eq!(stage.dummy.combo_hits, 2);
+        assert!(stage.dummy.hp < stage.dummy.max_hp);
+        assert!(stage.dummy.hurt_flash_s > 0.0);
+        assert!(stage.dummy.hitstun_s > 0.0);
+        assert!(!stage.active_hitboxes.is_empty());
+        assert!(stage.in_cancel_window);
+
+        // 3. Mob pose sampling extracts non-zero attack progress for combat clips
+        let jab = clip_lib.find("light_jab").expect("light_jab starter");
+        let mob_pose = build_clip_mob_pose(Some(jab), 0.18);
+        assert!(mob_pose.attack_progress > 0.25 && mob_pose.attack_progress < 0.75);
+        assert!(mob_pose.age_ticks > 3.0);
+
+        // 4. NLA scene demo stages 2 overlapping non-destructive strips cleanly
+        let mut state = StudioState::default();
+        stage_demo_nla_scene(&mut state, false);
+        assert_eq!(state.anim_stage.mode, AnimateStageMode::Scene);
+        assert!(!state.sequence.actors.is_empty());
+        let strips = &state.sequence.actors[0].nla_strips;
+        assert_eq!(strips.len(), 2);
+        assert_eq!(strips[0].clip_id, "walk_cycle");
+        assert_eq!(strips[0].mask, BoneMask::FullBody);
+        assert_eq!(strips[1].clip_id, "light_jab");
+        assert_eq!(strips[1].mask, BoneMask::UpperBody);
+
+        // 5. Project clip & moveset reload purges stale Project assets cleanly
+        let unique = std::env::temp_dir().join(format!(
+            "mc_rust_studio_phase4_reload_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&unique);
+        let global_ms_dir = unique.join("global_movesets");
+        let world_dir = unique.join("world_a");
+        let proj_anim_dir = crate::world_project::animations_dir_for_world(&world_dir);
+        let proj_ms_dir = crate::world_project::movesets_dir_for_world(&world_dir);
+
+        let proj_clip = AnimationClip::empty("World Slam", ClipTargetKind::Humanoid7, 0.5, false);
+        let _ = AnimationClipLibrary::save_clip_to_dir(&proj_clip, &proj_anim_dir)
+            .expect("save project clip");
+
+        let mut clips = AnimationClipLibrary::with_starters();
+        clips.add_or_replace_with_scope(
+            AnimationClip::empty("Global Wave", ClipTargetKind::Humanoid7, 0.6, true),
+            ClipScope::Global,
+        );
+        clips.add_or_replace_with_scope(
+            AnimationClip::empty("Stale Old", ClipTargetKind::Humanoid7, 0.4, false),
+            ClipScope::Project,
+        );
+        reload_project_animation_clips(&mut clips, Some(&world_dir));
+        assert!(clips.find("global_wave").is_some());
+        assert!(clips.find("stale_old").is_none());
+        assert!(clips.find("world_slam").is_some());
+
+        let mut ms_asset = MovesetAsset::brawler_starter();
+        ms_asset.id = "world_samurai".to_owned();
+        ms_asset.name = "World Samurai".to_owned();
+        let _ = ms_asset.save_to_dir(&proj_ms_dir).expect("save project moveset");
+
+        let mut movesets = MovesetLibrary::with_starters();
+        reload_project_movesets(&mut movesets, &global_ms_dir, Some(&world_dir));
+        assert!(movesets.find("brawler_starter").is_some());
+        assert!(movesets.find("world_samurai").is_some());
+        reload_project_movesets(&mut movesets, &global_ms_dir, None);
+        assert!(movesets.find("world_samurai").is_none());
+
+        let _ = std::fs::remove_dir_all(&unique);
     }
 }

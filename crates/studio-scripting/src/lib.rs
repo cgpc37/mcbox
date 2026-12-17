@@ -99,6 +99,29 @@ pub enum ScriptEffect {
     SaveGame(u8),
     /// Loads the RPG session and blackboard from `slot`.
     LoadGame(u8),
+    /// Plays an animation clip on `actor` with cross-fade blend duration and looping flag.
+    PlayAnimation {
+        actor: String,
+        clip: String,
+        blend_in: f32,
+        looping: bool,
+    },
+    /// Triggers a named Moveset combat/action step on `actor`.
+    TriggerAction {
+        actor: String,
+        action: String,
+    },
+    /// Assigns a named Moveset asset to `actor`.
+    SetMoveset {
+        actor: String,
+        moveset: String,
+    },
+    /// Applies a combat hitbox hit (`damage` + 3D `knockback` vector) to `target`.
+    ApplyCombatHit {
+        target: String,
+        damage: f32,
+        knockback: [f32; 3],
+    },
 }
 
 fn dynamic_to_f64(val: Dynamic) -> f64 {
@@ -567,6 +590,77 @@ impl ScriptRuntime {
                         .push(ScriptEffect::LoadGame(slot.clamp(0, i64::from(u8::MAX)) as u8));
                 }
             });
+        }
+        // ── Phase 4 Animation, Moveset & Fighting-Game Host Functions ────────
+        {
+            let b = bus.clone();
+            engine.register_fn("play_animation", move |actor: &str, clip: &str| {
+                if let Ok(mut g) = b.lock() {
+                    g.effects.push(ScriptEffect::PlayAnimation {
+                        actor: actor.to_string(),
+                        clip: clip.to_string(),
+                        blend_in: 0.15,
+                        looping: false,
+                    });
+                }
+            });
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn(
+                "play_animation_ex",
+                move |actor: &str, clip: &str, blend_in: Dynamic, looping: bool| {
+                    if let Ok(mut g) = b.lock() {
+                        g.effects.push(ScriptEffect::PlayAnimation {
+                            actor: actor.to_string(),
+                            clip: clip.to_string(),
+                            blend_in: dynamic_to_f32(blend_in).max(0.0),
+                            looping,
+                        });
+                    }
+                },
+            );
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn("trigger_action", move |actor: &str, action: &str| {
+                if let Ok(mut g) = b.lock() {
+                    g.effects.push(ScriptEffect::TriggerAction {
+                        actor: actor.to_string(),
+                        action: action.to_string(),
+                    });
+                }
+            });
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn("set_moveset", move |actor: &str, moveset: &str| {
+                if let Ok(mut g) = b.lock() {
+                    g.effects.push(ScriptEffect::SetMoveset {
+                        actor: actor.to_string(),
+                        moveset: moveset.to_string(),
+                    });
+                }
+            });
+        }
+        {
+            let b = bus.clone();
+            engine.register_fn(
+                "apply_combat_hit",
+                move |target: &str, damage: Dynamic, kx: Dynamic, ky: Dynamic, kz: Dynamic| {
+                    if let Ok(mut g) = b.lock() {
+                        g.effects.push(ScriptEffect::ApplyCombatHit {
+                            target: target.to_string(),
+                            damage: dynamic_to_f32(damage),
+                            knockback: [
+                                dynamic_to_f32(kx),
+                                dynamic_to_f32(ky),
+                                dynamic_to_f32(kz),
+                            ],
+                        });
+                    }
+                },
+            );
         }
 
         let mut rt = Self {
@@ -1147,6 +1241,64 @@ mod tests {
                     flip_x: true,
                     flip_z: false,
                     skip_air: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn rhai_phase4_animation_moveset_and_combat_host_functions() {
+        let mut rt = ScriptRuntime::default();
+        let eff = rt.eval_snippet(
+            r#"
+            play_animation("Steve", "slash_01");
+            play_animation_ex("Steve", "combat_idle", 0.25, true);
+            play_animation_ex("Alex", "parry_pose", 0, false);
+            trigger_action("Steve", "heavy_uppercut");
+            set_moveset("Steve", "katana_master");
+            apply_combat_hit("zombie_01", 18.5, 2.0, 4.5, -3.0);
+            apply_combat_hit("dummy", 10, 0, 2, -1);
+            "#,
+        );
+        assert!(rt.last_error.is_none(), "unexpected error: {:?}", rt.last_error);
+        assert_eq!(
+            eff,
+            vec![
+                ScriptEffect::PlayAnimation {
+                    actor: "Steve".to_string(),
+                    clip: "slash_01".to_string(),
+                    blend_in: 0.15,
+                    looping: false,
+                },
+                ScriptEffect::PlayAnimation {
+                    actor: "Steve".to_string(),
+                    clip: "combat_idle".to_string(),
+                    blend_in: 0.25,
+                    looping: true,
+                },
+                ScriptEffect::PlayAnimation {
+                    actor: "Alex".to_string(),
+                    clip: "parry_pose".to_string(),
+                    blend_in: 0.0,
+                    looping: false,
+                },
+                ScriptEffect::TriggerAction {
+                    actor: "Steve".to_string(),
+                    action: "heavy_uppercut".to_string(),
+                },
+                ScriptEffect::SetMoveset {
+                    actor: "Steve".to_string(),
+                    moveset: "katana_master".to_string(),
+                },
+                ScriptEffect::ApplyCombatHit {
+                    target: "zombie_01".to_string(),
+                    damage: 18.5,
+                    knockback: [2.0, 4.5, -3.0],
+                },
+                ScriptEffect::ApplyCombatHit {
+                    target: "dummy".to_string(),
+                    damage: 10.0,
+                    knockback: [0.0, 2.0, -1.0],
                 },
             ]
         );

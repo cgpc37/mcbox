@@ -46,6 +46,8 @@ pub mod names {
     pub const PLAYER_LEVEL_UP: &str = "player.level_up";
     pub const PLAYER_ATTACK: &str = "player.attack";
     pub const SCENE_LOADED: &str = "scene.loaded";
+    pub const ANIM_NOTIFY: &str = "anim.notify";
+    pub const HITBOX_HIT: &str = "combat.hitbox_hit";
 }
 
 /// Canonical event envelope routed through [`SignalBus`].
@@ -186,6 +188,19 @@ impl From<LogicEvent> for GameSignal {
             LogicEvent::PlayerRespawned => {
                 GameSignal::new(names::PLAYER_RESPAWNED, SignalSource::Horizon)
             }
+            LogicEvent::AnimNotify { actor, event_name } => {
+                GameSignal::new(names::ANIM_NOTIFY, SignalSource::Sequencer)
+                    .with("actor", Value::Entity(actor))
+                    .with("event_name", Value::Text(event_name))
+            }
+            LogicEvent::HitboxHit {
+                attacker,
+                target,
+                damage,
+            } => GameSignal::new(names::HITBOX_HIT, SignalSource::Viewport)
+                .with("attacker", Value::Entity(attacker))
+                .with("target", Value::Entity(target))
+                .with("damage", Value::Number(f64::from(damage))),
             LogicEvent::Custom { name, payload } => GameSignal {
                 name,
                 source: SignalSource::Graph,
@@ -266,6 +281,15 @@ pub fn to_logic_event(sig: &GameSignal) -> Option<LogicEvent> {
             marker: sig.arg_str("marker"),
         },
         names::PLAYER_RESPAWNED => LogicEvent::PlayerRespawned,
+        names::ANIM_NOTIFY => LogicEvent::AnimNotify {
+            actor: sig.arg_str("actor"),
+            event_name: sig.arg_str("event_name"),
+        },
+        names::HITBOX_HIT => LogicEvent::HitboxHit {
+            attacker: sig.arg_str("attacker"),
+            target: sig.arg_str("target"),
+            damage: sig.arg_f64("damage") as f32,
+        },
         _ => LogicEvent::Custom {
             name: sig.name.clone(),
             payload: sig.args.clone(),

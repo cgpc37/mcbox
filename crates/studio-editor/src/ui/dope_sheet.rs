@@ -7,7 +7,9 @@
 //! - `Ctrl+C`/`Ctrl+V`, `Delete`, and WAV waveform lanes.
 
 use super::theme;
-use super::{AudioBrowserTab, AudioPickerTarget, Selection, StudioCommand, StudioState};
+use super::{
+    AudioBrowserTab, AudioPickerTarget, Selection, StudioCommand, StudioState, Workspace,
+};
 use crate::audio_waveform::{AudioDecodeState, AudioWaveform, generate_demo_wav};
 use egui::{Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, Vec2};
 use glam::Vec3;
@@ -15,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use studio_timeline::{
-    AudioBus, AudioSource, AudioTrackClip, BoneId, CameraPose, Channel, Interpolation, Keyframe,
-    Sequence, SequencerDoc, SequencerEventKind, Vec3Track,
+    AudioBus, AudioSource, AudioTrackClip, BoneId, BoneMask, CameraPose, Channel, Interpolation,
+    Keyframe, NlaStrip, Sequence, SequencerDoc, SequencerEventKind, Vec3Track,
 };
 
 pub use studio_timeline::EnvChannelId;
@@ -129,11 +131,17 @@ pub enum AudioDragMode {
 #[derive(Clone, Debug, Default)]
 pub struct DopeSheetState {
     pub collapsed_actors: BTreeSet<usize>,
+    pub collapsed_nla_actors: BTreeSet<usize>,
     pub collapsed_groups: BTreeSet<DopeGroup>,
     pub selected_keys: BTreeSet<DopeKeyRef>,
     pub selected_cut_ids: BTreeSet<u32>,
     pub selected_event_ids: BTreeSet<u32>,
     pub selected_audio_clip_ids: BTreeSet<u64>,
+    /// Selected non-destructive NLA strip `(actor_idx, strip_id)`.
+    pub selected_nla_strip: Option<(usize, u64)>,
+    pub drag_nla_strip: Option<(usize, u64)>,
+    pub drag_nla_start_x: f32,
+    pub drag_nla_orig_start_s: f32,
     pub active_env_channel: Option<EnvChannelId>,
     pub clipboard: KeyClipboard,
     pub show_all_bones: bool,
@@ -754,6 +762,10 @@ enum DopeRow {
         collapsed: bool,
         summary_frames: Vec<u32>,
     },
+    ActorNlaClips {
+        actor: usize,
+        collapsed: bool,
+    },
     ActorRootPos {
         actor: usize,
         frames: Vec<u32>,
@@ -808,6 +820,24 @@ fn cut_color(camera_id: u32) -> Color32 {
         Color32::from_rgb(76, 188, 206),
     ];
     PALETTE[(camera_id as usize) % PALETTE.len()]
+}
+
+fn nla_mask_short(mask: BoneMask) -> &'static str {
+    match mask {
+        BoneMask::FullBody => "Full",
+        BoneMask::UpperBody => "Upper",
+        BoneMask::LowerBody => "Lower",
+        BoneMask::ArmsOnly => "Arms",
+    }
+}
+
+fn nla_strip_color(mask: BoneMask) -> Color32 {
+    match mask {
+        BoneMask::FullBody => Color32::from_rgb(72, 166, 224),
+        BoneMask::UpperBody => Color32::from_rgb(184, 126, 240),
+        BoneMask::LowerBody => Color32::from_rgb(82, 198, 132),
+        BoneMask::ArmsOnly => Color32::from_rgb(236, 148, 72),
+    }
 }
 
 pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
@@ -899,6 +929,18 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                     seq_doc_dirty = true;
                 }
                 state.dope_sheet.selected_cut_ids.clear();
+            }
+            if let Some((actor_idx, strip_id)) = state.dope_sheet.selected_nla_strip.take()
+                && actor_idx < state.sequence.actors.len()
+            {
+                let before = state.sequence.actors[actor_idx].nla_strips.len();
+                state.begin_doc_edit("Delete NLA Strip");
+                state.sequence.actors[actor_idx]
+                    .nla_strips
+                    .retain(|s| s.id != strip_id);
+                let after = state.sequence.actors[actor_idx].nla_strips.len();
+                state.commit_doc_edit();
+                removed += before.saturating_sub(after);
             }
             if removed > 0 {
                 state.status_message = format!("Deleted {removed} timeline item(s)");
@@ -1216,6 +1258,81 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
             state.commit_doc_edit();
             state.status_message = format!("Added audio track 'Audio {n}'");
         }
+        ui.separator();
+        ui.menu_button(
+            egui::RichText::new("+ Add Clip")
+                .size(11.0)
+                .color(theme::CYAN),
+            |ui| {
+                ui.set_min_width(190.0);
+                let target_actor = match state.selection {
+                    Selection::ActorBone { actor, .. } | Selection::IkTarget { actor, .. }
+                        if actor < state.sequence.actors.len() =>
+                    {
+                        actor
+                    }
+                    _ => state
+                        .dope_sheet
+                        .selected_nla_strip
+                        .map(|(a, _)| a)
+                        .filter(|&a| a < state.sequence.actors.len())
+                        .unwrap_or(0),
+                };
+                if let Some(rig) = state.sequence.actors.get(target_actor) {
+                    ui.label(
+                        egui::RichText::new(format!("Add NLA Clip to {}", rig.name))
+                            .strong()
+                            .size(10.5)
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                    ui.separator();
+                    let clips_list: Vec<(String, String, f32, bool)> = state
+                        .clip_library
+                        .clips
+                        .iter()
+                        .map(|c| (c.id.clone(), c.name.clone(), c.duration_s, c.looping))
+                        .collect();
+                    let mut chosen: Option<(String, String, f32, bool)> = None;
+                    egui::ScrollArea::vertical()
+                        .max_height(240.0)
+                        .show(ui, |ui| {
+                            for entry in &clips_list {
+                                if ui
+                                    .button(format!("{} ({:.2}s)", entry.1, entry.2))
+                                    .clicked()
+                                {
+                                    chosen = Some(entry.clone());
+                                    ui.close();
+                                }
+                            }
+                        });
+                    if let Some((clip_id, clip_name, clip_dur, clip_loop)) = chosen {
+                        let start_s = (state.sequence.current_time as f32).max(0.0);
+                        state.begin_doc_edit("Add NLA Clip Strip");
+                        let strip = NlaStrip {
+                            id: 0,
+                            clip_id,
+                            start_s,
+                            duration_s: clip_dur.max(0.1),
+                            trim_in_s: 0.0,
+                            speed: 1.0,
+                            repeat: clip_loop,
+                            blend_in_s: 0.12_f32.min(clip_dur * 0.25),
+                            blend_out_s: 0.12_f32.min(clip_dur * 0.25),
+                            weight: 1.0,
+                            mask: BoneMask::FullBody,
+                            muted: false,
+                        };
+                        let sid = state.sequence.actors[target_actor].add_nla_strip(strip);
+                        state.dope_sheet.selected_nla_strip = Some((target_actor, sid));
+                        state.commit_doc_edit();
+                        state.status_message = format!("Added NLA strip '{clip_name}' @ {start_s:.2}s");
+                    }
+                } else {
+                    ui.label("No actors in scene");
+                }
+            },
+        );
 
         let sel_total = state.dope_sheet.selected_keys.len()
             + state.dope_sheet.selected_event_ids.len()
@@ -1451,6 +1568,137 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
         });
     }
 
+    // Inline NLA Clip Strip Inspector Bar (when an NLA strip is selected)
+    if let Some((nla_actor, nla_strip_id)) = state.dope_sheet.selected_nla_strip
+        && nla_actor < state.sequence.actors.len()
+        && state.sequence.actors[nla_actor]
+            .nla_strips
+            .iter()
+            .any(|s| s.id == nla_strip_id)
+    {
+        let clip_choices: Vec<(String, String)> = state
+            .clip_library
+            .clips
+            .iter()
+            .map(|c| (c.id.clone(), c.name.clone()))
+            .collect();
+        let seq_dur = state.sequence.duration as f32;
+        let mut delete_strip = false;
+        let mut open_in_clip_studio: Option<String> = None;
+
+        egui::Frame::new()
+            .fill(Color32::from_rgb(26, 31, 40))
+            .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+            .corner_radius(egui::CornerRadius::same(3))
+            .inner_margin(egui::Margin::symmetric(6, 3))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 3.0);
+                    let rig = &mut state.sequence.actors[nla_actor];
+                    let Some(strip) = rig.nla_strips.iter_mut().find(|s| s.id == nla_strip_id) else {
+                        return;
+                    };
+                    let clip_label = clip_choices
+                        .iter()
+                        .find(|(id, _)| id.eq_ignore_ascii_case(&strip.clip_id))
+                        .map(|(_, n)| n.as_str())
+                        .unwrap_or(strip.clip_id.as_str());
+
+                    ui.label(
+                        egui::RichText::new("NLA:")
+                            .strong()
+                            .size(10.5)
+                            .color(theme::CYAN),
+                    );
+                    egui::ComboBox::from_id_salt(("nla_strip_clip_combo", nla_actor, nla_strip_id))
+                        .width(106.0)
+                        .selected_text(clip_label)
+                        .show_ui(ui, |ui| {
+                            for (cid, cname) in &clip_choices {
+                                ui.selectable_value(&mut strip.clip_id, cid.clone(), cname);
+                            }
+                        });
+
+                    ui.add(
+                        egui::DragValue::new(&mut strip.start_s)
+                            .range(0.0..=seq_dur.max(10.0))
+                            .speed(0.05)
+                            .prefix("Start ")
+                            .suffix("s"),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut strip.duration_s)
+                            .range(0.05..=60.0)
+                            .speed(0.05)
+                            .prefix("Dur ")
+                            .suffix("s"),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut strip.speed)
+                            .range(0.1..=4.0)
+                            .speed(0.05)
+                            .prefix("Spd ")
+                            .suffix("x"),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut strip.blend_in_s)
+                            .range(0.0..=5.0)
+                            .speed(0.02)
+                            .prefix("In ")
+                            .suffix("s"),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut strip.blend_out_s)
+                            .range(0.0..=5.0)
+                            .speed(0.02)
+                            .prefix("Out ")
+                            .suffix("s"),
+                    );
+                    egui::ComboBox::from_id_salt(("nla_strip_mask_combo", nla_actor, nla_strip_id))
+                        .width(78.0)
+                        .selected_text(strip.mask.label())
+                        .show_ui(ui, |ui| {
+                            for mask in BoneMask::ALL {
+                                ui.selectable_value(&mut strip.mask, mask, mask.label());
+                            }
+                        });
+                    ui.checkbox(&mut strip.repeat, "Repeat");
+                    ui.checkbox(&mut strip.muted, "Mute");
+                    let edit_clip_id = strip.clip_id.clone();
+
+                    ui.separator();
+                    ui.checkbox(&mut rig.override_additive, "Override Additive")
+                        .on_hover_text(
+                            "Layer scene keyframes additively on top of NLA strips (unchecked = keyframes replace NLA)",
+                        );
+
+                    if ui
+                        .small_button("Edit Clip")
+                        .on_hover_text("Jump straight to Clip Studio editing this base clip")
+                        .clicked()
+                    {
+                        open_in_clip_studio = Some(edit_clip_id);
+                    }
+                    if ui.small_button("Delete").clicked() {
+                        delete_strip = true;
+                    }
+                });
+            });
+
+        if delete_strip {
+            state.begin_doc_edit("Delete NLA Strip");
+            state.sequence.actors[nla_actor]
+                .nla_strips
+                .retain(|s| s.id != nla_strip_id);
+            state.dope_sheet.selected_nla_strip = None;
+            state.commit_doc_edit();
+        } else if let Some(cid) = open_in_clip_studio {
+            state.set_workspace(Workspace::Animate);
+            state.anim_stage.open_clip_in_studio(&cid);
+            state.status_message = format!("Editing clip '{cid}' in Clip Studio");
+        }
+    }
+
     ui.separator();
 
     // Build visible rows grouped by collapsible sections
@@ -1565,6 +1813,11 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
             });
 
             if !collapsed {
+                let nla_collapsed = state.dope_sheet.collapsed_nla_actors.contains(&actor_idx);
+                rows.push(DopeRow::ActorNlaClips {
+                    actor: actor_idx,
+                    collapsed: nla_collapsed,
+                });
                 rows.push(DopeRow::ActorRootPos {
                     actor: actor_idx,
                     frames: root_frames,
@@ -1824,6 +2077,7 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
     let row_height_of = |row: &DopeRow| -> f32 {
         match row {
             DopeRow::AudioTrackLane { .. } => 34.0,
+            DopeRow::ActorNlaClips { collapsed: false, .. } => 26.0,
             _ => row_h,
         }
     };
@@ -1844,12 +2098,14 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
             let mut cut_hits: Vec<(u32, Rect)> = Vec::new();
             let mut event_hits: Vec<(u32, Pos2)> = Vec::new();
             let mut audio_clip_hits: Vec<(u64, Rect, Rect, Rect)> = Vec::new(); // (clip_id, body, left_edge, right_edge)
+            let mut nla_strip_hits: Vec<(usize, u64, String, Rect)> = Vec::new();
             let mut audio_lane_rects: Vec<(u64, Rect)> = Vec::new();
             let mut audio_mute_toggle: Option<u64> = None;
             let mut audio_solo_toggle: Option<u64> = None;
             let mut audio_select_track: Option<u64> = None;
             let mut events_lane_rect: Option<Rect> = None;
             let mut toggle_actor: Option<usize> = None;
+            let mut toggle_nla_actor: Option<usize> = None;
             let mut toggle_group: Option<DopeGroup> = None;
 
             let seq_drag_dx = if state.dope_sheet.drag_seq_start_x.is_some() {
@@ -2182,6 +2438,142 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                         for &kf in summary_frames {
                             let sx = row_frame_to_x(kf);
                             painter.circle_filled(Pos2::new(sx, cy), 2.8, summary_col);
+                        }
+                    }
+                    DopeRow::ActorNlaClips { actor, collapsed } => {
+                        let Some(rig) = state.sequence.actors.get(*actor) else {
+                            continue;
+                        };
+                        let chevron_rect = Rect::from_center_size(
+                            Pos2::new(rect.left() + 26.0, cy),
+                            Vec2::splat(8.5),
+                        );
+                        if *collapsed {
+                            theme::paint_chevron_right(painter, chevron_rect, theme::CYAN);
+                        } else {
+                            theme::paint_chevron_down(painter, chevron_rect, theme::CYAN);
+                        }
+                        let nla_title = if rig.nla_strips.is_empty() {
+                            "NLA Clips".to_string()
+                        } else {
+                            format!("NLA Clips ({})", rig.nla_strips.len())
+                        };
+                        painter.text(
+                            Pos2::new(rect.left() + 34.0, cy),
+                            Align2::LEFT_CENTER,
+                            nla_title,
+                            FontId::proportional(10.5),
+                            theme::CYAN,
+                        );
+                        if response.clicked_by(egui::PointerButton::Primary)
+                            && let Some(p) = response.interact_pointer_pos()
+                            && label_rect.contains(p)
+                        {
+                            toggle_nla_actor = Some(*actor);
+                        }
+
+                        if !*collapsed {
+                            for strip in &rig.nla_strips {
+                                let x0 = row_time_to_x(f64::from(strip.start_s))
+                                    .clamp(row_track_left, row_track_left + track_w - 8.0);
+                                let x1 = row_time_to_x(f64::from(strip.start_s + strip.duration_s))
+                                    .clamp(x0 + 14.0, row_track_left + track_w);
+                                let bar = Rect::from_min_max(
+                                    Pos2::new(x0, y0 + 2.0),
+                                    Pos2::new(x1, y0 + h - 3.0),
+                                );
+                                let is_sel =
+                                    state.dope_sheet.selected_nla_strip == Some((*actor, strip.id));
+                                let base_col = nla_strip_color(strip.mask);
+                                let fill_alpha = if strip.muted { 42 } else if is_sel { 130 } else { 88 };
+                                painter.rect_filled(
+                                    bar,
+                                    3.0,
+                                    Color32::from_rgba_unmultiplied(
+                                        base_col.r(),
+                                        base_col.g(),
+                                        base_col.b(),
+                                        fill_alpha,
+                                    ),
+                                );
+
+                                // Fade-in and fade-out ramp diagonals
+                                if strip.blend_in_s > 0.005 {
+                                    let fw = ((strip.blend_in_s / strip.duration_s.max(0.05))
+                                        * bar.width())
+                                    .min(bar.width() * 0.5);
+                                    painter.line_segment(
+                                        [
+                                            Pos2::new(bar.left(), bar.bottom()),
+                                            Pos2::new(bar.left() + fw, bar.top()),
+                                        ],
+                                        Stroke::new(
+                                            1.2,
+                                            Color32::from_rgba_unmultiplied(255, 255, 255, 165),
+                                        ),
+                                    );
+                                }
+                                if strip.blend_out_s > 0.005 {
+                                    let fw = ((strip.blend_out_s / strip.duration_s.max(0.05))
+                                        * bar.width())
+                                    .min(bar.width() * 0.5);
+                                    painter.line_segment(
+                                        [
+                                            Pos2::new(bar.right() - fw, bar.top()),
+                                            Pos2::new(bar.right(), bar.bottom()),
+                                        ],
+                                        Stroke::new(
+                                            1.2,
+                                            Color32::from_rgba_unmultiplied(255, 255, 255, 165),
+                                        ),
+                                    );
+                                }
+
+                                painter.rect_stroke(
+                                    bar,
+                                    3.0,
+                                    Stroke::new(
+                                        if is_sel { 1.8 } else { 1.0 },
+                                        if is_sel { Color32::WHITE } else { base_col },
+                                    ),
+                                    egui::StrokeKind::Inside,
+                                );
+
+                                if bar.width() > 24.0 {
+                                    let clip_name = state
+                                        .clip_library
+                                        .find(&strip.clip_id)
+                                        .map(|c| c.name.as_str())
+                                        .unwrap_or(strip.clip_id.as_str());
+                                    let loop_tag = if strip.repeat { " [Loop]" } else { "" };
+                                    let mute_tag = if strip.muted { " [M]" } else { "" };
+                                    let lbl = format!(
+                                        "{clip_name} [{}]{loop_tag}{mute_tag}",
+                                        nla_mask_short(strip.mask)
+                                    );
+                                    painter.with_clip_rect(bar.shrink(2.0)).text(
+                                        Pos2::new(bar.left() + 4.0, bar.center().y),
+                                        Align2::LEFT_CENTER,
+                                        lbl,
+                                        FontId::proportional(9.5),
+                                        if strip.muted {
+                                            theme::TEXT_MUTED
+                                        } else {
+                                            Color32::WHITE
+                                        },
+                                    );
+                                }
+                                nla_strip_hits.push((*actor, strip.id, strip.clip_id.clone(), bar));
+                            }
+                            if rig.nla_strips.is_empty() {
+                                painter.text(
+                                    Pos2::new(row_track_left + 8.0, cy),
+                                    Align2::LEFT_CENTER,
+                                    "Click + Add Clip above or '+ Add to Scene NLA' in Clip Studio",
+                                    FontId::proportional(9.5),
+                                    theme::TEXT_MUTED,
+                                );
+                            }
                         }
                     }
                     DopeRow::ActorRootPos { actor, frames } => {
@@ -2617,6 +3009,11 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
             {
                 state.dope_sheet.collapsed_actors.insert(a);
             }
+            if let Some(a) = toggle_nla_actor
+                && !state.dope_sheet.collapsed_nla_actors.remove(&a)
+            {
+                state.dope_sheet.collapsed_nla_actors.insert(a);
+            }
             if let Some(tid) = audio_mute_toggle {
                 state.begin_doc_edit("Toggle Audio Track Mute");
                 if let Some(t) = state.sequence.audio_track_by_id_mut(tid) {
@@ -2719,6 +3116,13 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                     };
                     Some((id, mode))
                 })
+            };
+            let find_hit_nla_strip = |p: Pos2| -> Option<(usize, u64, String)> {
+                nla_strip_hits
+                    .iter()
+                    .rev()
+                    .find(|(_, _, _, r)| r.contains(p))
+                    .map(|(a, id, cid, _)| (*a, *id, cid.clone()))
             };
 
             if response.clicked_by(egui::PointerButton::Secondary)
@@ -2873,7 +3277,19 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                     frame_to_time(target_f, fps).min(state.sequence.duration);
             }
 
-            // Primary click: keyframe / event / cut / scrub
+            // Double-click an NLA strip -> jump straight into Clip Studio editing that base clip!
+            if response.double_clicked_by(egui::PointerButton::Primary)
+                && let Some(pos) = response.interact_pointer_pos()
+                && pos.x >= row_track_left
+                && let Some((actor_idx, strip_id, clip_id)) = find_hit_nla_strip(pos)
+            {
+                state.dope_sheet.selected_nla_strip = Some((actor_idx, strip_id));
+                state.set_workspace(Workspace::Animate);
+                state.anim_stage.open_clip_in_studio(&clip_id);
+                state.status_message = format!("Opened NLA base clip '{clip_id}' in Clip Studio");
+            }
+
+            // Primary click: keyframe / event / cut / NLA strip / audio clip / scrub
             if response.clicked_by(egui::PointerButton::Primary)
                 && let Some(pos) = response.interact_pointer_pos()
                 && pos.x >= row_track_left
@@ -2906,6 +3322,12 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                     } else if !state.dope_sheet.selected_cut_ids.remove(&cut_id) {
                         state.dope_sheet.selected_cut_ids.insert(cut_id);
                     }
+                } else if let Some((actor_idx, strip_id, _)) = find_hit_nla_strip(pos) {
+                    state.dope_sheet.selected_keys.clear();
+                    state.dope_sheet.selected_event_ids.clear();
+                    state.dope_sheet.selected_cut_ids.clear();
+                    state.dope_sheet.selected_audio_clip_ids.clear();
+                    state.dope_sheet.selected_nla_strip = Some((actor_idx, strip_id));
                 } else if let Some((clip_id, _)) = find_hit_audio_clip(pos) {
                     if !shift {
                         state.dope_sheet.selected_keys.clear();
@@ -2923,6 +3345,7 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                         state.dope_sheet.selected_cut_ids.clear();
                         state.dope_sheet.selected_event_ids.clear();
                         state.dope_sheet.selected_audio_clip_ids.clear();
+                        state.dope_sheet.selected_nla_strip = None;
                     }
                     let target_f = x_to_frame(pos.x);
                     state.sequence.current_time =
@@ -2972,6 +3395,24 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                     state.dope_sheet.drag_retime_start_x = None;
                     state.dope_sheet.drag_audio_clip_id = None;
                     state.dope_sheet.box_select_start = None;
+                } else if let Some((actor_idx, strip_id, _)) = find_hit_nla_strip(pos) {
+                    let orig_start_s = state
+                        .sequence
+                        .actors
+                        .get(actor_idx)
+                        .and_then(|r| r.nla_strips.iter().find(|s| s.id == strip_id))
+                        .map(|s| s.start_s);
+                    if let Some(orig_start_s) = orig_start_s {
+                        state.begin_doc_edit("Move NLA Clip Strip");
+                        state.dope_sheet.selected_nla_strip = Some((actor_idx, strip_id));
+                        state.dope_sheet.drag_nla_strip = Some((actor_idx, strip_id));
+                        state.dope_sheet.drag_nla_start_x = pos.x;
+                        state.dope_sheet.drag_nla_orig_start_s = orig_start_s;
+                        state.dope_sheet.drag_retime_start_x = None;
+                        state.dope_sheet.drag_seq_start_x = None;
+                        state.dope_sheet.drag_audio_clip_id = None;
+                        state.dope_sheet.box_select_start = None;
+                    }
                 } else if let Some((clip_id, mode)) = find_hit_audio_clip(pos) {
                     if let Some(clip) = state.sequence.audio_clip_by_id(clip_id).cloned() {
                         let locked = state
@@ -3012,6 +3453,19 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
                 } else if let Some(start_x) = state.dope_sheet.drag_seq_start_x {
                     state.dope_sheet.drag_seq_delta_frames =
                         ((pos.x - start_x) / px_per_frame.max(0.1)).round() as i32;
+                } else if let Some((actor_idx, strip_id)) = state.dope_sheet.drag_nla_strip {
+                    let dt = ((pos.x - state.dope_sheet.drag_nla_start_x)
+                        / track_w.max(1.0))
+                        * (dur as f32);
+                    if let Some(strip) = state
+                        .sequence
+                        .actors
+                        .get_mut(actor_idx)
+                        .and_then(|r| r.nla_strips.iter_mut().find(|s| s.id == strip_id))
+                    {
+                        strip.start_s =
+                            (state.dope_sheet.drag_nla_orig_start_s + dt).clamp(0.0, dur as f32);
+                    }
                 } else if let Some(clip_id) = state.dope_sheet.drag_audio_clip_id {
                     let dt = f64::from(pos.x - state.dope_sheet.drag_audio_start_x)
                         / f64::from(track_w.max(1.0))
@@ -3064,6 +3518,9 @@ pub fn draw_dope_sheet(state: &mut StudioState, ui: &mut egui::Ui) {
             }
 
             if response.drag_stopped() {
+                if state.dope_sheet.drag_nla_strip.take().is_some() {
+                    state.commit_doc_edit();
+                }
                 if state.dope_sheet.drag_audio_clip_id.take().is_some() {
                     state.commit_doc_edit();
                 }

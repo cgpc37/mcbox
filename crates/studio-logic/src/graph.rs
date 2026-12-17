@@ -420,6 +420,26 @@ fn default_chance() -> f32 {
     0.5
 }
 
+/// Default cross-fade blend-in duration (seconds) for [`NodeKind::PlayAnimation`].
+pub const DEFAULT_ANIM_BLEND_IN: f32 = 0.15;
+
+/// Canonical animation combat/timing window kinds checked by [`NodeKind::IsInAnimWindow`].
+pub const ANIM_WINDOW_KINDS: [&str; 5] = [
+    "cancel",
+    "hitbox",
+    "invulnerable",
+    "guard",
+    "parry",
+];
+
+fn default_blend_in() -> f32 {
+    DEFAULT_ANIM_BLEND_IN
+}
+
+fn default_window_kind() -> String {
+    "cancel".to_string()
+}
+
 fn default_paste_skip_air() -> bool {
     true
 }
@@ -503,6 +523,16 @@ pub enum NodeKind {
         zone: String,
     },
     OnPlayerRespawned,
+    OnAnimNotify {
+        #[serde(default)]
+        actor: String,
+        #[serde(default)]
+        event_name: String,
+    },
+    OnHitboxHit {
+        #[serde(default)]
+        actor: String,
+    },
 
     // ── Dialogue ─────────────────────────────────────────────────────────────
     Dialogue {
@@ -546,6 +576,12 @@ pub enum NodeKind {
         count: u32,
     },
     Branch,
+    IsInAnimWindow {
+        #[serde(default)]
+        actor: String,
+        #[serde(default = "default_window_kind")]
+        window_kind: String,
+    },
     Wait {
         #[serde(default = "default_wait_seconds")]
         seconds: f32,
@@ -573,6 +609,22 @@ pub enum NodeKind {
         actor: String,
         #[serde(default)]
         clip: String,
+        #[serde(default = "default_blend_in")]
+        blend_in: f32,
+        #[serde(default)]
+        looping: bool,
+    },
+    TriggerAction {
+        #[serde(default)]
+        actor: String,
+        #[serde(default)]
+        action: String,
+    },
+    SetMoveset {
+        #[serde(default)]
+        actor: String,
+        #[serde(default)]
+        moveset: String,
     },
     SetTimeOfDay {
         #[serde(default = "default_time_of_day")]
@@ -789,6 +841,8 @@ impl NodeKind {
                 | Self::OnCustomEvent { .. }
                 | Self::OnSequencerMarker { .. }
                 | Self::OnPlayerRespawned
+                | Self::OnAnimNotify { .. }
+                | Self::OnHitboxHit { .. }
                 | Self::OnTimer { .. }
         )
     }
@@ -997,6 +1051,28 @@ impl NodeKind {
                 vec![],
                 vec![PortSpec::new("exec", PortKind::Exec)],
             ),
+            Self::OnAnimNotify { .. } => make(
+                "On Anim Notify",
+                NodeCategory::Event,
+                "⚡",
+                vec![],
+                vec![
+                    PortSpec::new("exec", PortKind::Exec),
+                    PortSpec::new("actor", PortKind::Entity),
+                    PortSpec::new("event", PortKind::Text),
+                ],
+            ),
+            Self::OnHitboxHit { .. } => make(
+                "On Hitbox Hit",
+                NodeCategory::Event,
+                "⚡",
+                vec![],
+                vec![
+                    PortSpec::new("exec", PortKind::Exec),
+                    PortSpec::new("target", PortKind::Entity),
+                    PortSpec::new("damage", PortKind::Number),
+                ],
+            ),
             Self::Dialogue { .. } => make(
                 "Dialogue",
                 NodeCategory::Dialogue,
@@ -1073,6 +1149,19 @@ impl NodeKind {
                     PortSpec::new("false", PortKind::Exec),
                 ],
             ),
+            Self::IsInAnimWindow { .. } => make(
+                "Is In Anim Window",
+                NodeCategory::Flow,
+                "?",
+                vec![
+                    PortSpec::new("in", PortKind::Exec),
+                    PortSpec::new("actor", PortKind::Entity),
+                ],
+                vec![
+                    PortSpec::new("true", PortKind::Exec),
+                    PortSpec::new("false", PortKind::Exec),
+                ],
+            ),
             Self::Wait { .. } => make(
                 "Wait",
                 NodeCategory::Flow,
@@ -1108,6 +1197,26 @@ impl NodeKind {
                 "Play Animation",
                 NodeCategory::Action,
                 "*",
+                vec![
+                    PortSpec::new("in", PortKind::Exec),
+                    PortSpec::new("actor", PortKind::Entity),
+                ],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::TriggerAction { .. } => make(
+                "Trigger Action",
+                NodeCategory::Action,
+                "ACT",
+                vec![
+                    PortSpec::new("in", PortKind::Exec),
+                    PortSpec::new("actor", PortKind::Entity),
+                ],
+                vec![PortSpec::new("out", PortKind::Exec)],
+            ),
+            Self::SetMoveset { .. } => make(
+                "Set Moveset",
+                NodeCategory::Action,
+                "MS",
                 vec![
                     PortSpec::new("in", PortKind::Exec),
                     PortSpec::new("actor", PortKind::Entity),
@@ -1441,6 +1550,16 @@ impl NodeKind {
             Self::PlayAnimation {
                 actor: "NPC_Guardian_02".to_string(),
                 clip: "wave".to_string(),
+                blend_in: default_blend_in(),
+                looping: false,
+            },
+            Self::TriggerAction {
+                actor: "player".to_string(),
+                action: "light_attack".to_string(),
+            },
+            Self::SetMoveset {
+                actor: "player".to_string(),
+                moveset: "sword_fighter".to_string(),
             },
             Self::SetTimeOfDay { time: 0.51 },
             Self::GiveItem {
@@ -1550,6 +1669,17 @@ impl NodeKind {
                 marker: "reveal".to_string(),
             },
             Self::OnPlayerRespawned,
+            Self::OnAnimNotify {
+                actor: String::new(),
+                event_name: "slash_hit".to_string(),
+            },
+            Self::OnHitboxHit {
+                actor: String::new(),
+            },
+            Self::IsInAnimWindow {
+                actor: "player".to_string(),
+                window_kind: default_window_kind(),
+            },
             Self::EmitEvent {
                 name: "custom_signal".to_string(),
             },

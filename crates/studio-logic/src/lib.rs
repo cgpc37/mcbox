@@ -23,8 +23,9 @@ pub use dialogue_tree::{
 pub use editor::{DEFAULT_ZOOM, NodeEditorResponse, NodeEditorState, node_editor, node_inspector};
 pub use event_bus::{GameSignal, SignalBus, SignalSource, names as signal_names, to_logic_event};
 pub use graph::{
-    CompareOp, Diagnostic, DiagnosticSeverity, EXTENSION_KEY, Link, MathOperator, Node,
-    NodeCategory, NodeGraph, NodeId, NodeKind, NodeSchema, PortKind, PortSpec, Value, demo_graph,
+    ANIM_WINDOW_KINDS, CompareOp, DEFAULT_ANIM_BLEND_IN, Diagnostic, DiagnosticSeverity,
+    EXTENSION_KEY, Link, MathOperator, Node, NodeCategory, NodeGraph, NodeId, NodeKind, NodeSchema,
+    PortKind, PortSpec, Value, demo_graph,
 };
 pub use runtime::{
     DEFAULT_MAX_STEPS_PER_TICK, DEFAULT_TRAIL_SECONDS, DialogueView, GraphRuntime, LogicEffect,
@@ -859,9 +860,9 @@ Chloe: "Try again."
             }]
         );
 
-        // Palette covers all legacy + real-MC + V8 + PasteSchematic nodes (39 + 21 + 1 = 61)
+        // Palette covers all legacy + real-MC + V8 + PasteSchematic + Phase 4 combat nodes (39 + 21 + 1 + 5 = 66)
         let entries = NodeKind::palette_entries();
-        assert_eq!(entries.len(), 61);
+        assert_eq!(entries.len(), 66);
         assert!(entries.iter().any(|k| matches!(k, NodeKind::OnBlockBreak { .. })));
         assert!(entries.iter().any(|k| matches!(k, NodeKind::OnBlockPlace { .. })));
         assert!(entries.iter().any(|k| matches!(k, NodeKind::OnEntityInteract { .. })));
@@ -1124,6 +1125,15 @@ Chloe: "Try again."
                 marker: "title_hit".into(),
             },
             LogicEvent::PlayerRespawned,
+            LogicEvent::AnimNotify {
+                actor: "Steve".into(),
+                event_name: "slash_hit".into(),
+            },
+            LogicEvent::HitboxHit {
+                attacker: "Steve".into(),
+                target: "Zombie_01".into(),
+                damage: 14.5,
+            },
             LogicEvent::Custom {
                 name: "boss.phase_two".into(),
                 payload: custom_payload,
@@ -1437,6 +1447,555 @@ Chloe: "Try again."
                     count: 2,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn phase4_combat_nodes_serde_legacy_compat_and_headless_ui() {
+        // Legacy PlayAnimation JSON (without blend_in / looping) deserializes cleanly
+        let legacy_play: NodeKind =
+            serde_json::from_str(r#"{"type":"PlayAnimation","actor":"Steve","clip":"wave"}"#)
+                .expect("legacy PlayAnimation deserializes");
+        assert_eq!(
+            legacy_play,
+            NodeKind::PlayAnimation {
+                actor: "Steve".into(),
+                clip: "wave".into(),
+                blend_in: DEFAULT_ANIM_BLEND_IN,
+                looping: false,
+            }
+        );
+
+        // Minimal payloads for all 5 new Phase 4 NodeKinds
+        let min_trigger: NodeKind = serde_json::from_str(r#"{"type":"TriggerAction"}"#).unwrap();
+        assert_eq!(
+            min_trigger,
+            NodeKind::TriggerAction {
+                actor: String::new(),
+                action: String::new(),
+            }
+        );
+        let min_moveset: NodeKind = serde_json::from_str(r#"{"type":"SetMoveset"}"#).unwrap();
+        assert_eq!(
+            min_moveset,
+            NodeKind::SetMoveset {
+                actor: String::new(),
+                moveset: String::new(),
+            }
+        );
+        let min_notify: NodeKind = serde_json::from_str(r#"{"type":"OnAnimNotify"}"#).unwrap();
+        assert_eq!(
+            min_notify,
+            NodeKind::OnAnimNotify {
+                actor: String::new(),
+                event_name: String::new(),
+            }
+        );
+        assert!(min_notify.is_event());
+        let min_hit: NodeKind = serde_json::from_str(r#"{"type":"OnHitboxHit"}"#).unwrap();
+        assert_eq!(
+            min_hit,
+            NodeKind::OnHitboxHit {
+                actor: String::new(),
+            }
+        );
+        assert!(min_hit.is_event());
+        let min_window: NodeKind = serde_json::from_str(r#"{"type":"IsInAnimWindow"}"#).unwrap();
+        assert_eq!(
+            min_window,
+            NodeKind::IsInAnimWindow {
+                actor: String::new(),
+                window_kind: "cancel".into(),
+            }
+        );
+
+        // Legacy LogicEffect::PlayAnimation JSON deserializes with defaults
+        let legacy_eff: LogicEffect =
+            serde_json::from_str(r#"{"type":"PlayAnimation","actor":"Steve","clip":"wave"}"#)
+                .expect("legacy LogicEffect::PlayAnimation deserializes");
+        assert_eq!(
+            legacy_eff,
+            LogicEffect::PlayAnimation {
+                actor: "Steve".into(),
+                clip: "wave".into(),
+                blend_in: DEFAULT_ANIM_BLEND_IN,
+                looping: false,
+            }
+        );
+
+        // Palette contains all 5 new Phase 4 nodes
+        let entries = NodeKind::palette_entries();
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::TriggerAction { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::SetMoveset { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::OnAnimNotify { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::OnHitboxHit { .. })));
+        assert!(entries.iter().any(|k| matches!(k, NodeKind::IsInAnimWindow { .. })));
+
+        // Build a complete Phase 4 graph, validate with 0 diagnostics, round-trip JSON, and render in headless egui
+        let mut g = NodeGraph::new();
+        let on_notify = g.add_node(
+            [0.0, 0.0],
+            NodeKind::OnAnimNotify {
+                actor: "player".into(),
+                event_name: "combo_open".into(),
+            },
+        );
+        let in_win = g.add_node(
+            [260.0, 0.0],
+            NodeKind::IsInAnimWindow {
+                actor: "player".into(),
+                window_kind: "cancel".into(),
+            },
+        );
+        let trigger = g.add_node(
+            [520.0, -60.0],
+            NodeKind::TriggerAction {
+                actor: "player".into(),
+                action: "heavy_slash".into(),
+            },
+        );
+        let set_ms = g.add_node(
+            [520.0, 100.0],
+            NodeKind::SetMoveset {
+                actor: "player".into(),
+                moveset: "greatsword".into(),
+            },
+        );
+        let play = g.add_node(
+            [780.0, 100.0],
+            NodeKind::PlayAnimation {
+                actor: "player".into(),
+                clip: "idle_ready".into(),
+                blend_in: 0.2,
+                looping: true,
+            },
+        );
+        let on_hit = g.add_node(
+            [0.0, 260.0],
+            NodeKind::OnHitboxHit {
+                actor: "player".into(),
+            },
+        );
+        let hit_sub = g.add_node(
+            [260.0, 260.0],
+            NodeKind::ShowSubtitle {
+                text: "hit".into(),
+                seconds: 1.5,
+            },
+        );
+
+        g.connect((on_notify, 0), (in_win, 0)).unwrap();
+        g.connect((in_win, 0), (trigger, 0)).unwrap();
+        g.connect((in_win, 1), (set_ms, 0)).unwrap();
+        g.connect((set_ms, 0), (play, 0)).unwrap();
+        g.connect((on_hit, 0), (hit_sub, 0)).unwrap();
+        g.connect((on_hit, 1), (hit_sub, 1)).unwrap();
+
+        let diags = g.validate();
+        assert!(diags.is_empty(), "expected 0 diagnostics, got: {diags:#?}");
+
+        let back = NodeGraph::from_value(&g.to_value()).expect("roundtrip Phase 4 graph");
+        assert_eq!(back, g);
+
+        let ctx = egui::Context::default();
+        let mut state = NodeEditorState::default();
+        state.select_only(in_win);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1440.0, 860.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = node_editor(ui, &mut g, &mut state, &[on_notify, in_win, trigger]);
+            });
+            egui::Panel::right("phase4_inspector").show(ctx, |ui| {
+                for id in [on_notify, in_win, trigger, set_ms, play, on_hit] {
+                    let _ = node_inspector(ui, &mut g, id);
+                }
+            });
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn phase4_play_animation_trigger_action_and_set_moveset_effects() {
+        let mut g = NodeGraph::new();
+        let start = g.add_node([0.0, 0.0], NodeKind::OnStart);
+        let set_ms = g.add_node(
+            [240.0, 0.0],
+            NodeKind::SetMoveset {
+                actor: "Steve".into(),
+                moveset: "katana_fighter".into(),
+            },
+        );
+        let play = g.add_node(
+            [480.0, 0.0],
+            NodeKind::PlayAnimation {
+                actor: "Steve".into(),
+                clip: "combat_stance".into(),
+                blend_in: 0.25,
+                looping: true,
+            },
+        );
+        let trig = g.add_node(
+            [720.0, 0.0],
+            NodeKind::TriggerAction {
+                actor: "Steve".into(),
+                action: "iaijutsu_draw".into(),
+            },
+        );
+        g.connect((start, 0), (set_ms, 0)).unwrap();
+        g.connect((set_ms, 0), (play, 0)).unwrap();
+        g.connect((play, 0), (trig, 0)).unwrap();
+        assert!(g.validate().is_empty());
+
+        let mut rt = GraphRuntime::new(&g);
+        let eff = rt.fire(LogicEvent::Start);
+        assert_eq!(
+            eff,
+            vec![
+                LogicEffect::SetMoveset {
+                    actor: "Steve".into(),
+                    moveset: "katana_fighter".into(),
+                },
+                LogicEffect::PlayAnimation {
+                    actor: "Steve".into(),
+                    clip: "combat_stance".into(),
+                    blend_in: 0.25,
+                    looping: true,
+                },
+                LogicEffect::TriggerAction {
+                    actor: "Steve".into(),
+                    action: "iaijutsu_draw".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn phase4_on_anim_notify_exact_and_wildcard_matching() {
+        let mut g = NodeGraph::new();
+        // Exact actor + exact event_name
+        let exact = g.add_node(
+            [0.0, 0.0],
+            NodeKind::OnAnimNotify {
+                actor: "Steve".into(),
+                event_name: "footstep_left".into(),
+            },
+        );
+        let exact_sfx = g.add_node(
+            [260.0, 0.0],
+            NodeKind::PlaySound {
+                sound: "step_stone".into(),
+                volume: 0.8,
+                pitch: 1.0,
+            },
+        );
+        g.connect((exact, 0), (exact_sfx, 0)).unwrap();
+
+        // Wildcard actor + specific event_name, forwarding actor to TriggerAction & event to ShowSubtitle
+        let any_actor = g.add_node(
+            [0.0, 180.0],
+            NodeKind::OnAnimNotify {
+                actor: String::new(),
+                event_name: "spawn_vfx".into(),
+            },
+        );
+        let vfx_trigger = g.add_node(
+            [260.0, 180.0],
+            NodeKind::TriggerAction {
+                actor: "fallback".into(),
+                action: "spark_burst".into(),
+            },
+        );
+        let vfx_sub = g.add_node(
+            [520.0, 180.0],
+            NodeKind::ShowSubtitle {
+                text: "fallback".into(),
+                seconds: 1.0,
+            },
+        );
+        g.connect((any_actor, 0), (vfx_trigger, 0)).unwrap();
+        g.connect((any_actor, 1), (vfx_trigger, 1)).unwrap(); // actor -> TriggerAction.actor
+        g.connect((vfx_trigger, 0), (vfx_sub, 0)).unwrap();
+        g.connect((any_actor, 2), (vfx_sub, 1)).unwrap(); // event -> ShowSubtitle.text
+
+        // Specific actor + wildcard event_name
+        let any_event = g.add_node(
+            [0.0, 360.0],
+            NodeKind::OnAnimNotify {
+                actor: "Boss".into(),
+                event_name: String::new(),
+            },
+        );
+        let boss_sub = g.add_node(
+            [260.0, 360.0],
+            NodeKind::ShowSubtitle {
+                text: "boss".into(),
+                seconds: 2.0,
+            },
+        );
+        g.connect((any_event, 0), (boss_sub, 0)).unwrap();
+        g.connect((any_event, 2), (boss_sub, 1)).unwrap();
+
+        assert!(g.validate().is_empty(), "diags: {:?}", g.validate());
+        let mut rt = GraphRuntime::new(&g);
+
+        // Non-matching actor/event fires nothing
+        assert!(
+            rt.fire(LogicEvent::AnimNotify {
+                actor: "Alex".into(),
+                event_name: "footstep_left".into(),
+            })
+            .is_empty()
+        );
+
+        // Exact match fires Steve/footstep_left
+        let eff1 = rt.fire(LogicEvent::AnimNotify {
+            actor: "Steve".into(),
+            event_name: "footstep_left".into(),
+        });
+        assert_eq!(
+            eff1,
+            vec![LogicEffect::PlaySound {
+                sound: "step_stone".into(),
+                volume: 0.8,
+                pitch: 1.0,
+            }]
+        );
+
+        // Wildcard actor matches Alex/spawn_vfx and forwards actor + event_name outputs
+        let eff2 = rt.fire(LogicEvent::AnimNotify {
+            actor: "Alex".into(),
+            event_name: "spawn_vfx".into(),
+        });
+        assert_eq!(
+            eff2,
+            vec![
+                LogicEffect::TriggerAction {
+                    actor: "Alex".into(),
+                    action: "spark_burst".into(),
+                },
+                LogicEffect::ShowSubtitle {
+                    text: "spawn_vfx".into(),
+                    seconds: 1.0,
+                },
+            ]
+        );
+
+        // Wildcard event_name matches Boss/roar via SignalBus too
+        let eff3 = rt.fire_signal(
+            &GameSignal::new(signal_names::ANIM_NOTIFY, SignalSource::Sequencer)
+                .with("actor", Value::Entity("Boss".into()))
+                .with("event_name", Value::Text("roar".into())),
+        );
+        assert_eq!(
+            eff3,
+            vec![LogicEffect::ShowSubtitle {
+                text: "roar".into(),
+                seconds: 2.0,
+            }]
+        );
+    }
+
+    #[test]
+    fn phase4_on_hitbox_hit_filters_and_forwards_target_and_damage() {
+        let mut g = NodeGraph::new();
+        let on_hit = g.add_node(
+            [0.0, 0.0],
+            NodeKind::OnHitboxHit {
+                actor: "Steve".into(),
+            },
+        );
+        let react = g.add_node(
+            [260.0, 0.0],
+            NodeKind::PlayAnimation {
+                actor: "fallback".into(),
+                clip: "hit_stagger".into(),
+                blend_in: 0.05,
+                looping: false,
+            },
+        );
+        let dmg_stat = g.add_node(
+            [520.0, 0.0],
+            NodeKind::ModifyStat {
+                target: "enemy".into(),
+                stat: "damage_taken".into(),
+                delta: 0.0,
+            },
+        );
+        let sub = g.add_node(
+            [780.0, 0.0],
+            NodeKind::ShowSubtitle {
+                text: "fallback".into(),
+                seconds: 1.5,
+            },
+        );
+        g.connect((on_hit, 0), (react, 0)).unwrap();
+        g.connect((on_hit, 1), (react, 1)).unwrap(); // target -> PlayAnimation.actor
+        g.connect((react, 0), (dmg_stat, 0)).unwrap();
+        g.connect((on_hit, 2), (dmg_stat, 1)).unwrap(); // damage -> ModifyStat.delta
+        g.connect((dmg_stat, 0), (sub, 0)).unwrap();
+        g.connect((on_hit, 1), (sub, 1)).unwrap(); // target -> ShowSubtitle.text
+
+        // Wildcard attacker listener
+        let any_hit = g.add_node(
+            [0.0, 220.0],
+            NodeKind::OnHitboxHit {
+                actor: String::new(),
+            },
+        );
+        let any_sfx = g.add_node(
+            [260.0, 220.0],
+            NodeKind::PlaySound {
+                sound: "hit_clang".into(),
+                volume: 1.0,
+                pitch: 1.0,
+            },
+        );
+        g.connect((any_hit, 0), (any_sfx, 0)).unwrap();
+
+        assert!(g.validate().is_empty(), "diags: {:?}", g.validate());
+        let mut rt = GraphRuntime::new(&g);
+
+        // Hit from other attacker fires ONLY wildcard node
+        let other_eff = rt.fire(LogicEvent::HitboxHit {
+            attacker: "Goblin".into(),
+            target: "Steve".into(),
+            damage: 6.0,
+        });
+        assert_eq!(
+            other_eff,
+            vec![LogicEffect::PlaySound {
+                sound: "hit_clang".into(),
+                volume: 1.0,
+                pitch: 1.0,
+            }]
+        );
+
+        // Hit from Steve fires both Steve's node (with target + damage forwarded) and wildcard node
+        let steve_eff = rt.fire(LogicEvent::HitboxHit {
+            attacker: "Steve".into(),
+            target: "Warden_Boss".into(),
+            damage: 22.5,
+        });
+        assert_eq!(
+            steve_eff,
+            vec![
+                LogicEffect::PlayAnimation {
+                    actor: "Warden_Boss".into(),
+                    clip: "hit_stagger".into(),
+                    blend_in: 0.05,
+                    looping: false,
+                },
+                LogicEffect::ModifyStat {
+                    target: "enemy".into(),
+                    stat: "damage_taken".into(),
+                    delta: 22.5,
+                },
+                LogicEffect::ShowSubtitle {
+                    text: "Warden_Boss".into(),
+                    seconds: 1.5,
+                },
+                LogicEffect::PlaySound {
+                    sound: "hit_clang".into(),
+                    volume: 1.0,
+                    pitch: 1.0,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn phase4_is_in_anim_window_branches_true_and_false() {
+        let mut g = NodeGraph::new();
+        let on_key = g.add_node(
+            [0.0, 0.0],
+            NodeKind::OnKeyPressed { key: "j".into() },
+        );
+        let check_cancel = g.add_node(
+            [240.0, 0.0],
+            NodeKind::IsInAnimWindow {
+                actor: "player".into(),
+                window_kind: "cancel".into(),
+            },
+        );
+        let combo_next = g.add_node(
+            [520.0, -60.0],
+            NodeKind::TriggerAction {
+                actor: "player".into(),
+                action: "combo_finisher".into(),
+            },
+        );
+        let locked_sub = g.add_node(
+            [520.0, 80.0],
+            NodeKind::ShowSubtitle {
+                text: "not_cancelable".into(),
+                seconds: 1.0,
+            },
+        );
+        g.connect((on_key, 0), (check_cancel, 0)).unwrap();
+        g.connect((check_cancel, 0), (combo_next, 0)).unwrap();
+        g.connect((check_cancel, 1), (locked_sub, 0)).unwrap();
+
+        assert!(g.validate().is_empty(), "diags: {:?}", g.validate());
+        let mut rt = GraphRuntime::new(&g);
+
+        // 1. No active windows -> takes FALSE branch
+        let eff_false_1 = rt.fire(LogicEvent::KeyPressed { key: "j".into() });
+        assert_eq!(
+            eff_false_1,
+            vec![LogicEffect::ShowSubtitle {
+                text: "not_cancelable".into(),
+                seconds: 1.0,
+            }]
+        );
+        assert!(!rt.is_actor_in_window("player", "cancel"));
+
+        // 2. Different window active ("hitbox", "parry") -> still takes FALSE branch for "cancel"
+        rt.set_actor_anim_windows("player", ["hitbox".to_string(), "parry".to_string()]);
+        assert!(rt.is_actor_in_window("player", "hitbox"));
+        assert!(rt.is_actor_in_window("player", "PARRY"));
+        assert!(!rt.is_actor_in_window("player", "cancel"));
+        let eff_false_2 = rt.fire(LogicEvent::KeyPressed { key: "j".into() });
+        assert_eq!(
+            eff_false_2,
+            vec![LogicEffect::ShowSubtitle {
+                text: "not_cancelable".into(),
+                seconds: 1.0,
+            }]
+        );
+
+        // 3. Cancel window active -> takes TRUE branch!
+        rt.set_actor_anim_windows(
+            "player",
+            ["cancel".to_string(), "invulnerable".to_string(), "guard".to_string()],
+        );
+        assert!(rt.is_actor_in_window("player", "cancel"));
+        assert!(rt.is_actor_in_window("player", "invulnerable"));
+        assert!(rt.is_actor_in_window("player", "guard"));
+        let eff_true = rt.fire(LogicEvent::KeyPressed { key: "j".into() });
+        assert_eq!(
+            eff_true,
+            vec![LogicEffect::TriggerAction {
+                actor: "player".into(),
+                action: "combo_finisher".into(),
+            }]
+        );
+
+        // 4. Clearing windows reverts back to FALSE branch
+        rt.set_actor_anim_windows("player", std::iter::empty());
+        assert!(!rt.is_actor_in_window("player", "cancel"));
+        let eff_cleared = rt.fire(LogicEvent::KeyPressed { key: "j".into() });
+        assert_eq!(
+            eff_cleared,
+            vec![LogicEffect::ShowSubtitle {
+                text: "not_cancelable".into(),
+                seconds: 1.0,
+            }]
         );
     }
 }

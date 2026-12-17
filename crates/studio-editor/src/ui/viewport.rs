@@ -13,8 +13,8 @@ use super::viewport_overlays::{OverlayInteraction, draw_viewport_overlays};
 use super::workbench::{self, UiOutcome};
 use super::workspace::{self, Workspace};
 use super::{
-    AutoSnapPreview, PRIMARY_VIEWPORT_ID, Selection, StudioCommand, StudioState, StudioTab,
-    ViewportCameraBinding, ViewportId, ViewportLayoutPreset, apply_auto_snap_drop,
+    AnimateStageMode, AutoSnapPreview, PRIMARY_VIEWPORT_ID, Selection, StudioCommand, StudioState,
+    StudioTab, ViewportCameraBinding, ViewportId, ViewportLayoutPreset, apply_auto_snap_drop,
     resolve_auto_snap_target,
 };
 use crate::acp_chat::AcpUiAction;
@@ -73,6 +73,20 @@ pub fn draw_viewport_slot(
     // 1. Calm 24px per-viewport header bar (omitted only in fullscreen standalone mode)
     if !state.standalone_mode {
         draw_viewport_header(state, ui, vp_id);
+    }
+
+    // 1b. In `Animate` workspace sub-modes (`Clip Studio` or `Moveset`), swap the primary viewport
+    //     canvas cleanly for the dedicated GPU Animation Stage while keeping Outliner, Dope Sheet,
+    //     Inspector, and Pose Library around it!
+    if vp_id == PRIMARY_VIEWPORT_ID
+        && !state.standalone_mode
+        && !state.is_playing_experience()
+        && state.workspace == Workspace::Animate
+        && state.anim_stage.mode != AnimateStageMode::Scene
+    {
+        let dt = ui.input(|i| i.stable_dt.clamp(0.0, 0.1));
+        super::clip_studio::draw_anim_stage_workspace(ui, state, dt);
+        return;
     }
 
     // 2. Remaining area is the GPU viewport canvas
@@ -1766,6 +1780,9 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
     let mut toggle_mirror_x = false;
     let mut toggle_mirror_z = false;
     let mut requested_open_tab: Option<StudioTab> = None;
+    let mut requested_anim_stage_mode: Option<AnimateStageMode> = None;
+    let is_animate_workspace = state.workspace == Workspace::Animate;
+    let current_anim_stage_mode = state.anim_stage.mode;
 
     let open_tabs_snapshot: Vec<(StudioTab, bool)> = workspace::all_dockable_panels()
         .iter()
@@ -1870,6 +1887,41 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
                         }
                     }
                 });
+
+                // Left 2b: Animate workspace segmented sub-mode switcher (`Scene | Clip Studio | Moveset`)
+                if vp_id == PRIMARY_VIEWPORT_ID && !in_play && is_animate_workspace {
+                    egui::Frame::new()
+                        .fill(theme::BG_VOID)
+                        .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(theme::CHIP_RADIUS_U8))
+                        .inner_margin(egui::Margin::symmetric(2, 1))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                for mode in AnimateStageMode::ALL {
+                                    let active = current_anim_stage_mode == mode;
+                                    let accent = match mode {
+                                        AnimateStageMode::Scene => HeaderPillAccent::Blue,
+                                        AnimateStageMode::ClipStudio => HeaderPillAccent::Cyan,
+                                        AnimateStageMode::Moveset => HeaderPillAccent::Amber,
+                                    };
+                                    if draw_header_pill_button(
+                                        ui,
+                                        mode.label(),
+                                        16.0,
+                                        active,
+                                        accent,
+                                        mode.short_hint(),
+                                    )
+                                    .clicked()
+                                    {
+                                        requested_anim_stage_mode = Some(mode);
+                                        clicked_focus = true;
+                                    }
+                                }
+                            });
+                        });
+                }
 
                 // Left 3: Primary viewport compact Layout Switcher (1x | Dual | Top+3D | Quad)
                 if vp_id == PRIMARY_VIEWPORT_ID && !in_play {
@@ -2324,6 +2376,13 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
         } else {
             "Surface Snap: OFF".to_string()
         };
+    }
+    if let Some(mode) = requested_anim_stage_mode
+        && state.anim_stage.mode != mode
+    {
+        state.anim_stage.mode = mode;
+        state.anim_stage.frame_for_mode();
+        state.status_message = format!("Animate stage -> {}", mode.label());
     }
     if let Some(preset) = requested_layout {
         state.apply_viewport_layout(preset);
@@ -4674,6 +4733,9 @@ mod tests {
                 },
                 TriggerAction::PlayAnimation {
                     sequence_name: "intro".to_string(),
+                    actor: String::new(),
+                    blend_in: 0.15,
+                    looping: false,
                 },
             ],
             ..WorldInteraction::default()

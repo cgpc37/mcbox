@@ -21,11 +21,30 @@ use studio_gameplay::{
     SpeechBubbleState, TitleCardState, read_slot, save_path, write_slot,
 };
 use studio_logic::{
-    GameSignal, LogicEffect, LogicEvent, SignalSource, Value, signal_names, to_logic_event,
+    DEFAULT_ANIM_BLEND_IN, GameSignal, LogicEffect, LogicEvent, SignalSource, Value, signal_names,
+    to_logic_event,
 };
 use studio_scripting::ScriptEffect;
-use studio_timeline::{CameraPose, Interpolation, SequencerDoc, SequencerEvent, SequencerEventKind};
+use studio_timeline::{
+    ActorAnimController, AnimNotifyKind, AnimWindowKind, AnimationClip, BoneId, CameraPose,
+    Interpolation, RigTrack, SequencerDoc, SequencerEvent, SequencerEventKind, hitbox_overlaps_aabb,
+};
 use studio_world::BlockStateSpec;
+
+/// Active Play Mode combat hitbox exposed each frame by [`tick_play_mode_anim_controllers`]
+/// for `studio-engine` world-space hit detection and debug visualization.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayActiveHitbox {
+    pub actor: String,
+    pub window_id: u64,
+    pub bone: String,
+    pub bone_world_matrix: glam::Mat4,
+    pub offset: [f32; 3],
+    pub half_extents: [f32; 3],
+    pub damage: f32,
+    pub knockback: [f32; 3],
+    pub hitstop_s: f32,
+}
 
 /// Default toast display lifetime in seconds.
 const DEFAULT_TOAST_SECONDS: f32 = 4.2;
@@ -555,8 +574,32 @@ pub fn apply_effect(state: &mut StudioState, eff: LogicEffect) {
                 ));
             }
         }
-        LogicEffect::PlayAnimation { actor, clip } => {
-            if let Some(actor_idx) = state.find_actor_index(&actor) {
+        LogicEffect::PlayAnimation {
+            actor,
+            clip,
+            blend_in,
+            looping,
+        } => {
+            let actor_name = resolve_target_actor_name(state, &actor);
+            if let Some(found_clip) = state.clip_library.find(&clip).cloned() {
+                let tags = {
+                    let ctrl = state
+                        .actor_controllers
+                        .entry(actor_name.clone())
+                        .or_default();
+                    ctrl.play_clip(&found_clip.id, blend_in.max(0.0), looping);
+                    ctrl.current_action_id = None;
+                    ctrl.active_window_tags(&state.clip_library)
+                };
+                state
+                    .play_hit_targets
+                    .retain(|(a, _, _)| !a.eq_ignore_ascii_case(&actor_name));
+                sync_actor_windows_to_logic(state, &actor_name, tags);
+                state.push_event_log(format!(
+                    "[anim] Playing clip '{}' on {actor_name} (blend {:.2}s, loop={looping})",
+                    found_clip.name, blend_in
+                ));
+            } else if let Some(actor_idx) = state.find_actor_index(&actor_name) {
                 let q = clip.trim().to_ascii_lowercase();
                 let pose = state
                     .pose_library
@@ -578,8 +621,111 @@ pub fn apply_effect(state: &mut StudioState, eff: LogicEffect) {
                             pose_library::apply_pose_to_actor(rig, &pose, t, interp);
                         }
                     }
-                    state.push_event_log(format!("[anim] Pose '{}' triggered on {actor}", pose.name));
+                    state.push_event_log(format!(
+                        "[anim] Pose '{}' triggered on {actor_name}",
+                        pose.name
+                    ));
+                } else {
+                    state.push_event_log(format!(
+                        "[anim] Clip or pose '{clip}' not found for {actor_name}"
+                    ));
                 }
+            }
+        }
+        LogicEffect::TriggerAction { actor, action } => {
+            let actor_name = resolve_target_actor_name(state, &actor);
+            let moveset_id = state
+                .actor_controllers
+                .get(&actor_name)
+                .and_then(|c| c.moveset_id.clone())
+                .or_else(|| state.actor_moveset_bindings.get(&actor_name).cloned())
+                .unwrap_or_else(|| "brawler_starter".to_string());
+            let resolved_ms = state
+                .moveset_library
+                .find(&moveset_id)
+                .or_else(|| state.moveset_library.movesets.first())
+                .cloned();
+            if let Some(ms) = resolved_ms {
+                let (triggered, tags) = {
+                    let ctrl = state
+                        .actor_controllers
+                        .entry(actor_name.clone())
+                        .or_insert_with(|| ActorAnimController::with_moveset(&ms));
+                    if ctrl.moveset_id.is_none() {
+                        ctrl.set_moveset(&ms);
+                    }
+                    let ok = ctrl.trigger_action(&action, &ms, &state.clip_library);
+                    (ok, ctrl.active_window_tags(&state.clip_library))
+                };
+                if triggered {
+                    state
+                        .play_hit_targets
+                        .retain(|(a, _, _)| !a.eq_ignore_ascii_case(&actor_name));
+                    sync_actor_windows_to_logic(state, &actor_name, tags);
+                    state.push_event_log(format!(
+                        "[anim] Triggered action '{action}' on {actor_name} ({})",
+                        ms.name
+                    ));
+                } else {
+                    state.push_event_log(format!(
+                        "[anim] Action '{action}' not found in moveset '{}' for {actor_name}",
+                        ms.name
+                    ));
+                }
+            }
+        }
+        LogicEffect::SetMoveset { actor, moveset } => {
+            let actor_name = resolve_target_actor_name(state, &actor);
+            if let Some(found) = state.moveset_library.find(&moveset).cloned() {
+                let ctrl = state
+                    .actor_controllers
+                    .entry(actor_name.clone())
+                    .or_insert_with(|| ActorAnimController::with_moveset(&found));
+                ctrl.set_moveset(&found);
+                state
+                    .actor_moveset_bindings
+                    .insert(actor_name.clone(), found.id.clone());
+                state.push_event_log(format!(
+                    "[anim] Set moveset '{}' on {actor_name}",
+                    found.name
+                ));
+            } else {
+                state.push_event_log(format!(
+                    "[anim] Moveset '{moveset}' not found for {actor_name}"
+                ));
+            }
+        }
+        LogicEffect::ApplyCombatHit {
+            target,
+            damage,
+            knockback,
+        } => {
+            let dmg = damage.max(0.0);
+            if let Some(entity_id) = resolve_combat_target_entity_id(state, &target) {
+                state.pending_commands.push(StudioCommand::ApplyCombatHit {
+                    entity_id,
+                    damage: dmg,
+                    knockback: Vec3::from_array(knockback),
+                    hurt_ticks: 10,
+                });
+                state.push_event_log(format!(
+                    "[combat] Applied {dmg:.1} dmg to '{target}' (entity #{entity_id})"
+                ));
+            } else {
+                state.push_event_log(format!(
+                    "[combat] No live entity matched combat hit target '{target}'"
+                ));
+            }
+            if state.rpg_session.is_some()
+                && let Some(agent_id) = match_agent_id(state, &target)
+            {
+                apply_rpg_command(
+                    state,
+                    RpgCommand::DamageAgent {
+                        id: agent_id,
+                        amount: f64::from(dmg),
+                    },
+                );
             }
         }
         LogicEffect::VarChanged { name, value } => {
@@ -980,6 +1126,32 @@ pub fn script_effect_to_logic(eff: ScriptEffect) -> Result<LogicEffect, ScriptEf
             flip_x,
             flip_z,
             skip_air,
+        }),
+        ScriptEffect::PlayAnimation {
+            actor,
+            clip,
+            blend_in,
+            looping,
+        } => Ok(LogicEffect::PlayAnimation {
+            actor,
+            clip,
+            blend_in,
+            looping,
+        }),
+        ScriptEffect::TriggerAction { actor, action } => {
+            Ok(LogicEffect::TriggerAction { actor, action })
+        }
+        ScriptEffect::SetMoveset { actor, moveset } => {
+            Ok(LogicEffect::SetMoveset { actor, moveset })
+        }
+        ScriptEffect::ApplyCombatHit {
+            target,
+            damage,
+            knockback,
+        } => Ok(LogicEffect::ApplyCombatHit {
+            target,
+            damage,
+            knockback,
         }),
         other => Err(other),
     }
@@ -1566,10 +1738,300 @@ pub fn tick_v8_runtime(state: &mut StudioState, dt: f32) {
             execute_load_scene(state, &portal.target_scene, &portal.target_spawn);
         }
 
+        // Tick real-time Play Mode actor animation controllers, notifies, window tags, and hitboxes
+        tick_play_mode_anim_controllers(state, dt);
+
         // Drain any signals emitted during tick
         if !state.signal_bus.is_empty() {
             drain_signal_bus(state);
         }
+    }
+}
+
+/// Resolves a target actor name (falling back to the first authored actor or `"Hero"` when empty).
+fn resolve_target_actor_name(state: &StudioState, raw_actor: &str) -> String {
+    let trimmed = raw_actor.trim();
+    if trimmed.is_empty() {
+        return state
+            .sequence
+            .actors
+            .first()
+            .map(|r| r.name.clone())
+            .unwrap_or_else(|| "Hero".to_string());
+    }
+    if let Some(idx) = state.find_actor_index(trimmed) {
+        return state.sequence.actors[idx].name.clone();
+    }
+    trimmed.to_string()
+}
+
+/// Resolves a combat hit target string against live Horizon entities (by numeric ID, custom name,
+/// entity kind, or nearest live mob as fallback).
+fn resolve_combat_target_entity_id(state: &StudioState, raw_target: &str) -> Option<u32> {
+    let q = raw_target.trim();
+    if !q.is_empty() {
+        if let Ok(num_id) = q.parse::<u32>()
+            && state.telemetry.entities.iter().any(|e| e.id == num_id)
+        {
+            return Some(num_id);
+        }
+        if let Some(ent) = state.telemetry.entities.iter().find(|e| {
+            e.custom_name
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(q))
+        }) {
+            return Some(ent.id);
+        }
+        if let Some(ent) = state.telemetry.entities.iter().find(|e| {
+            let suffix = e.kind.rsplit_once(':').map(|(_, s)| s).unwrap_or(&e.kind);
+            e.kind.eq_ignore_ascii_case(q) || suffix.eq_ignore_ascii_case(q)
+        }) {
+            return Some(ent.id);
+        }
+    }
+    // Fallback: nearest live mob to player position (or first available entity)
+    let origin = if state.telemetry.in_world {
+        state.telemetry.player_pos
+    } else {
+        state.world_spawn
+    };
+    state
+        .telemetry
+        .entities
+        .iter()
+        .filter(|e| e.is_mob)
+        .min_by(|a, b| {
+            a.pos
+                .distance_squared(origin)
+                .total_cmp(&b.pos.distance_squared(origin))
+        })
+        .or_else(|| state.telemetry.entities.first())
+        .map(|e| e.id)
+}
+
+fn sync_actor_windows_to_logic(state: &mut StudioState, actor_name: &str, tags: Vec<String>) {
+    state
+        .logic_runtime
+        .set_actor_anim_windows(actor_name, tags.clone());
+    let short = StudioState::actor_short_id(actor_name);
+    if !short.is_empty() && !short.eq_ignore_ascii_case(actor_name) {
+        state.logic_runtime.set_actor_anim_windows(&short, tags);
+    }
+}
+
+/// Dispatches a [`LogicEvent::HitboxHit`] signal into `studio-logic` / Rhai / Behaviors.
+pub fn emit_hitbox_hit(state: &mut StudioState, attacker: &str, target: &str, damage: f32) {
+    dispatch_logic_event(
+        state,
+        LogicEvent::HitboxHit {
+            attacker: attacker.to_string(),
+            target: target.to_string(),
+            damage,
+        },
+    );
+}
+
+/// Ticks all active Play Mode [`ActorAnimController`]s, syncs `IsInAnimWindow` tags into
+/// `state.logic_runtime`, dispatches crossed [`AnimNotifyKind`] events (`EmitLogicEvent`,
+/// `PlaySfx`, `CameraShake`, `SpawnVfx`, `Footstep`), refreshes `state.active_play_hitboxes`
+/// for `studio-engine`, and checks active hitboxes against live Horizon entities.
+pub fn tick_play_mode_anim_controllers(state: &mut StudioState, dt: f32) {
+    if state.actor_controllers.is_empty() {
+        state.active_play_hitboxes.clear();
+        return;
+    }
+
+    let dt = dt.max(0.0);
+    let actor_keys: Vec<String> = state.actor_controllers.keys().cloned().collect();
+    let mut fired_logic_notifies: Vec<(String, String)> = Vec::new();
+    let mut new_active_hitboxes: Vec<PlayActiveHitbox> = Vec::new();
+    let mut live_window_keys: Vec<(String, u64)> = Vec::new();
+
+    for actor_name in actor_keys {
+        let moveset_id = state
+            .actor_controllers
+            .get(&actor_name)
+            .and_then(|c| c.moveset_id.clone())
+            .or_else(|| state.actor_moveset_bindings.get(&actor_name).cloned());
+        let ms_opt = moveset_id
+            .as_deref()
+            .and_then(|id| state.moveset_library.find(id))
+            .cloned();
+
+        let (out, tags) = {
+            let Some(ctrl) = state.actor_controllers.get_mut(&actor_name) else {
+                continue;
+            };
+            let out = ctrl.tick(dt, ms_opt.as_ref(), &state.clip_library);
+            let tags = ctrl.active_window_tags(&state.clip_library);
+            (out, tags)
+        };
+
+        sync_actor_windows_to_logic(state, &actor_name, tags);
+
+        for notify in out.notifies {
+            match notify.kind {
+                AnimNotifyKind::EmitLogicEvent { event_name } => {
+                    fired_logic_notifies.push((actor_name.clone(), event_name));
+                }
+                AnimNotifyKind::PlaySfx {
+                    sound_id,
+                    volume,
+                    pitch,
+                } => {
+                    state.pending_commands.push(StudioCommand::PlaySoundPitched {
+                        sound: sound_id,
+                        volume,
+                        pitch,
+                        spatial_pos: None,
+                    });
+                }
+                AnimNotifyKind::CameraShake {
+                    intensity,
+                    duration_s,
+                } => {
+                    state.push_event_log(format!(
+                        "[anim/shake] {actor_name}: intensity={intensity:.2} dur={duration_s:.2}s"
+                    ));
+                }
+                AnimNotifyKind::SpawnVfx { kind, bone } => {
+                    state.push_event_log(format!("[anim/vfx] {actor_name}: {kind} @ {bone}"));
+                }
+                AnimNotifyKind::Footstep => {
+                    state.push_event_log(format!("[anim/step] {actor_name}: {}", notify.label));
+                }
+            }
+        }
+
+        if !out.active_hitboxes.is_empty() {
+            // Compute world-space rig pose for this actor so hitboxes carry exact world matrices
+            let actor_rig = if let Some(idx) = state.find_actor_index(&actor_name) {
+                let mut rig = state.sequence.actors[idx].clone();
+                if let Some(&rt_pos) = state.runtime_actor_positions.get(&idx) {
+                    rig.root_position
+                        .set_key(0.0, rt_pos, Interpolation::Linear);
+                }
+                rig
+            } else {
+                let mut rig = RigTrack {
+                    name: actor_name.clone(),
+                    ..Default::default()
+                };
+                let origin = if state.telemetry.in_world {
+                    state.telemetry.player_pos
+                } else {
+                    state.world_spawn
+                };
+                rig.root_position
+                    .set_key(0.0, origin, Interpolation::Linear);
+                rig
+            };
+            let (bones, _) = state
+                .actor_controllers
+                .get(&actor_name)
+                .map(|c| c.evaluate_rig_pose(&actor_rig, &state.clip_library))
+                .unwrap_or_default();
+
+            for win in out.active_hitboxes {
+                live_window_keys.push((actor_name.clone(), win.id));
+                if let AnimWindowKind::Hitbox {
+                    bone,
+                    offset,
+                    half_extents,
+                    damage,
+                    knockback,
+                    hitstop_s,
+                } = win.kind
+                {
+                    let bone_mat = AnimationClip::bone_from_name(&bone)
+                        .and_then(|bid| bones.iter().find(|b| b.id == bid))
+                        .or_else(|| bones.iter().find(|b| b.id == BoneId::RightArm))
+                        .or_else(|| bones.iter().find(|b| b.id == BoneId::Body))
+                        .map(|b| b.world_matrix)
+                        .unwrap_or_else(|| {
+                            glam::Mat4::from_translation(actor_rig.root_position.sample(0.0, Vec3::ZERO))
+                        });
+                    new_active_hitboxes.push(PlayActiveHitbox {
+                        actor: actor_name.clone(),
+                        window_id: win.id,
+                        bone,
+                        bone_world_matrix: bone_mat,
+                        offset,
+                        half_extents,
+                        damage,
+                        knockback,
+                        hitstop_s,
+                    });
+                }
+            }
+        }
+    }
+
+    // Prune hit deduplication entries only once the actor's clip time has actually exited that
+    // hitbox window (so hitstop freeze frames and the exit-from-hitstop boundary never re-hit!).
+    state.play_hit_targets.retain(|(a, wid, _)| {
+        live_window_keys.iter().any(|(la, lw)| la == a && lw == wid)
+            || state.actor_controllers.get(a).is_some_and(|ctrl| {
+                state
+                    .clip_library
+                    .find(&ctrl.current_clip_id)
+                    .is_some_and(|clip| {
+                        clip.active_hitboxes_at(ctrl.current_time_s)
+                            .iter()
+                            .any(|w| w.id == *wid)
+                    })
+            })
+    });
+
+    // Check active Play Mode hitboxes against live Horizon entities
+    let mut hitbox_hits: Vec<(String, String, f32)> = Vec::new();
+    if !new_active_hitboxes.is_empty() && !state.telemetry.entities.is_empty() {
+        let entities = state.telemetry.entities.clone();
+        for hb in &new_active_hitboxes {
+            for ent in &entities {
+                let key = (hb.actor.clone(), hb.window_id, ent.id);
+                if state.play_hit_targets.contains(&key) {
+                    continue;
+                }
+                let ent_min = Vec3::new(ent.pos.x - 0.4, ent.pos.y, ent.pos.z - 0.4);
+                let ent_max = Vec3::new(ent.pos.x + 0.4, ent.pos.y + 1.9, ent.pos.z + 0.4);
+                if hitbox_overlaps_aabb(
+                    hb.bone_world_matrix,
+                    hb.offset,
+                    hb.half_extents,
+                    ent_min,
+                    ent_max,
+                ) {
+                    state.play_hit_targets.insert(key);
+                    if let Some(ctrl) = state.actor_controllers.get_mut(&hb.actor) {
+                        ctrl.mark_hit_confirmed();
+                        ctrl.trigger_hitstop(hb.hitstop_s);
+                    }
+                    state.pending_commands.push(StudioCommand::ApplyCombatHit {
+                        entity_id: ent.id,
+                        damage: hb.damage.max(0.0),
+                        knockback: Vec3::from_array(hb.knockback),
+                        hurt_ticks: 10,
+                    });
+                    let target_label = ent
+                        .custom_name
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| ent.kind.clone());
+                    hitbox_hits.push((hb.actor.clone(), target_label, hb.damage));
+                }
+            }
+        }
+    }
+
+    state.active_play_hitboxes = new_active_hitboxes;
+
+    // Fire AnimNotify & HitboxHit events after releasing mutable borrows
+    for (actor, event_name) in fired_logic_notifies {
+        dispatch_logic_event(state, LogicEvent::AnimNotify { actor, event_name });
+    }
+    for (attacker, target, damage) in hitbox_hits {
+        emit_hitbox_hit(state, &attacker, &target, damage);
     }
 }
 
@@ -1624,7 +2086,15 @@ fn fire_sequencer_event(state: &mut StudioState, ev: SequencerEvent) {
             drain_signal_bus(state);
         }
         SequencerEventKind::PlayActorPose { actor, pose } => {
-            apply_effect(state, LogicEffect::PlayAnimation { actor, clip: pose });
+            apply_effect(
+                state,
+                LogicEffect::PlayAnimation {
+                    actor,
+                    clip: pose,
+                    blend_in: DEFAULT_ANIM_BLEND_IN,
+                    looping: false,
+                },
+            );
         }
         SequencerEventKind::Fade { to_black, seconds } => {
             apply_effect(
@@ -1698,6 +2168,16 @@ pub fn begin_play_session(state: &mut StudioState) {
 
     // Clear isolated play-only state
     state.runtime_actor_positions.clear();
+    state.actor_controllers.clear();
+    state.active_play_hitboxes.clear();
+    state.play_hit_targets.clear();
+    for (actor, ms_id) in state.actor_moveset_bindings.clone() {
+        if let Some(ms) = state.moveset_library.find(&ms_id) {
+            state
+                .actor_controllers
+                .insert(actor, ActorAnimController::with_moveset(ms));
+        }
+    }
     state.rpg_toasts.clear();
     state.rpg_inventory_open = false;
     state.rpg_active_shop = None;
@@ -1749,6 +2229,9 @@ pub fn end_play_session(state: &mut StudioState) {
     state.active_cutscene_lock_camera = false;
     state.rpg_session = None;
     state.runtime_actor_positions.clear();
+    state.actor_controllers.clear();
+    state.active_play_hitboxes.clear();
+    state.play_hit_targets.clear();
     state.rpg_toasts.clear();
     state.rpg_inventory_open = false;
     state.rpg_active_shop = None;
@@ -1979,5 +2462,298 @@ mod tests {
             .expect("ScriptEffect::PasteSchematic should emit BulkVoxelApply");
         // skip_air=false writes full 3x2x1=6 volume including air
         assert_eq!(script_edits.len(), 6);
+    }
+
+    #[test]
+    fn play_mode_anim_effects_scripts_notifies_hitboxes_and_windows_work_end_to_end() {
+        use crate::ui::LiveEntityEntry;
+        use studio_gameplay::TriggerAction;
+        use studio_logic::{NodeGraph, NodeKind};
+
+        let mut state = StudioState::default();
+        state.runtime_mode = StudioRuntimeMode::PlayInHorizon;
+        let actor_name = state.sequence.actors[0].name.clone();
+        // Position actor 0 at origin and place a live mob right in front within jab/launcher reach
+        state.runtime_actor_positions.insert(0, Vec3::ZERO);
+        state.telemetry.in_world = true;
+        state.telemetry.player_pos = Vec3::ZERO;
+        state.telemetry.entities.push(LiveEntityEntry {
+            id: 42,
+            kind: "minecraft:zombie".to_string(),
+            custom_name: Some("ArenaZombie".to_string()),
+            pos: Vec3::new(0.0, 0.0, 1.35),
+            yaw: 180.0,
+            pitch: 0.0,
+            is_mob: true,
+        });
+
+        // Build a NodeGraph wiring OnAnimNotify ("heavy_finisher") -> SetVar & OnHitboxHit -> SetVar
+        let mut graph = NodeGraph::new();
+        let notify_node = graph.add_node(
+            [0.0, 0.0],
+            NodeKind::OnAnimNotify {
+                actor: actor_name.clone(),
+                event_name: "heavy_finisher".to_string(),
+            },
+        );
+        let notify_var = graph.add_node(
+            [200.0, 0.0],
+            NodeKind::SetVar {
+                name: "finisher_fired".to_string(),
+                value: Value::Text("yes".to_string()),
+            },
+        );
+        graph.connect((notify_node, 0), (notify_var, 0)).unwrap();
+
+        let hit_node = graph.add_node(
+            [0.0, 150.0],
+            NodeKind::OnHitboxHit {
+                actor: actor_name.clone(),
+            },
+        );
+        let hit_var = graph.add_node(
+            [200.0, 150.0],
+            NodeKind::SetVar {
+                name: "hitbox_landed".to_string(),
+                value: Value::Text("yes".to_string()),
+            },
+        );
+        graph.connect((hit_node, 0), (hit_var, 0)).unwrap();
+
+        // Also wire an IsInAnimWindow check triggered by custom event "check_cancel"
+        let check_ev = graph.add_node(
+            [0.0, 300.0],
+            NodeKind::OnCustomEvent {
+                name: "check_cancel".to_string(),
+            },
+        );
+        let check_win = graph.add_node(
+            [180.0, 300.0],
+            NodeKind::IsInAnimWindow {
+                actor: actor_name.clone(),
+                window_kind: "cancel".to_string(),
+            },
+        );
+        let cancel_yes = graph.add_node(
+            [380.0, 280.0],
+            NodeKind::SetVar {
+                name: "in_cancel".to_string(),
+                value: Value::Text("true".to_string()),
+            },
+        );
+        graph.connect((check_ev, 0), (check_win, 0)).unwrap();
+        graph.connect((check_win, 0), (cancel_yes, 0)).unwrap();
+
+        state.logic_graph = graph;
+        state.logic_runtime.reload_graph(&state.logic_graph);
+        let _ = state.take_commands();
+
+        // 1. SetMoveset via LogicEffect
+        apply_effect(
+            &mut state,
+            LogicEffect::SetMoveset {
+                actor: String::new(), // empty resolves to first actor
+                moveset: "brawler_starter".to_string(),
+            },
+        );
+        assert_eq!(
+            state
+                .actor_controllers
+                .get(&actor_name)
+                .and_then(|c| c.moveset_id.as_deref()),
+            Some("brawler_starter")
+        );
+
+        // 2. PlayAnimation via LogicEffect
+        apply_effect(
+            &mut state,
+            LogicEffect::PlayAnimation {
+                actor: actor_name.clone(),
+                clip: "light_jab".to_string(),
+                blend_in: 0.08,
+                looping: false,
+            },
+        );
+        assert_eq!(
+            state
+                .actor_controllers
+                .get(&actor_name)
+                .map(|c| c.current_clip_id.as_str()),
+            Some("light_jab")
+        );
+
+        // Tick into light_jab's CancelWindow (0.18..0.38), accounting for 0.04s hitstop on impact!
+        for _ in 0..18 {
+            tick_play_mode_anim_controllers(&mut state, 1.0 / 60.0);
+        }
+        assert!(
+            state.logic_runtime.is_actor_in_window(&actor_name, "cancel"),
+            "expected cancel window active on light_jab around t=0.26s; actor={actor_name:?}, ctrl={:?}, windows={:?}",
+            state.actor_controllers.get(&actor_name),
+            state.logic_runtime.active_anim_windows
+        );
+        dispatch_signal(
+            &mut state,
+            GameSignal::new("check_cancel", SignalSource::Graph),
+        );
+        assert_eq!(
+            state.blackboard.get("in_cancel").map(Value::as_text).as_deref(),
+            Some("true")
+        );
+
+        // 3. TriggerAction (`heavy_launcher`, emits `heavy_finisher` notify @ 0.22s & hitbox @ 0.20..0.36s)
+        apply_effect(
+            &mut state,
+            LogicEffect::TriggerAction {
+                actor: actor_name.clone(),
+                action: "heavy_launcher".to_string(),
+            },
+        );
+        assert_eq!(
+            state
+                .actor_controllers
+                .get(&actor_name)
+                .and_then(|c| c.current_action_id.as_deref()),
+            Some("heavy_launcher")
+        );
+
+        // Step across 0.22s (plus 0.07s hitstop freeze when hitbox connects @ 0.20s) so both HitboxHit & AnimNotify fire!
+        for _ in 0..28 {
+            tick_play_mode_anim_controllers(&mut state, 1.0 / 60.0);
+        }
+        assert_eq!(
+            state
+                .blackboard
+                .get("finisher_fired")
+                .map(Value::as_text)
+                .as_deref(),
+            Some("yes"),
+            "OnAnimNotify('heavy_finisher') should fire during heavy_launcher"
+        );
+        assert_eq!(
+            state
+                .blackboard
+                .get("hitbox_landed")
+                .map(Value::as_text)
+                .as_deref(),
+            Some("yes"),
+            "OnHitboxHit should fire when heavy_launcher overlaps ArenaZombie"
+        );
+        let cmds = state.take_commands();
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, StudioCommand::ApplyCombatHit { entity_id: 42, .. })),
+            "expected StudioCommand::ApplyCombatHit for entity #42"
+        );
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                StudioCommand::PlaySoundPitched { sound, .. } if sound == "combat.heavy_launch"
+            )),
+            "expected PlaySfx notify command from heavy_launcher"
+        );
+
+        // 4. ScriptEffect::{PlayAnimation, TriggerAction, SetMoveset, ApplyCombatHit} funnel cleanly
+        apply_script_effects(
+            &mut state,
+            vec![
+                ScriptEffect::SetMoveset {
+                    actor: actor_name.clone(),
+                    moveset: "brawler_starter".to_string(),
+                },
+                ScriptEffect::PlayAnimation {
+                    actor: actor_name.clone(),
+                    clip: "walk_cycle".to_string(),
+                    blend_in: 0.12,
+                    looping: true,
+                },
+                ScriptEffect::ApplyCombatHit {
+                    target: "ArenaZombie".to_string(),
+                    damage: 7.5,
+                    knockback: [0.0, 0.4, 0.3],
+                },
+            ],
+        );
+        assert_eq!(
+            state
+                .actor_controllers
+                .get(&actor_name)
+                .map(|c| c.current_clip_id.as_str()),
+            Some("walk_cycle")
+        );
+        let script_cmds = state.take_commands();
+        assert!(script_cmds.iter().any(|c| matches!(
+            c,
+            StudioCommand::ApplyCombatHit {
+                entity_id: 42,
+                damage,
+                hurt_ticks: 10,
+                ..
+            } if (*damage - 7.5).abs() < 1e-3
+        )));
+
+        // 5. TriggerAction::PlayAnimation & TriggerMovesetAction execute cleanly
+        state.execute_trigger_actions(
+            &[TriggerAction::TriggerMovesetAction {
+                actor: actor_name.clone(),
+                action: "uppercut".to_string(),
+            }],
+            Vec3::ZERO,
+        );
+        assert_eq!(
+            state
+                .actor_controllers
+                .get(&actor_name)
+                .and_then(|c| c.current_action_id.as_deref()),
+            Some("uppercut")
+        );
+    }
+
+    #[test]
+    fn nla_strips_override_additive_and_moveset_bindings_persist_across_save_load() {
+        use studio_timeline::{BoneMask, NlaStrip, Sequence};
+
+        let mut state = StudioState::default();
+        state.sequence.actors[0].override_additive = false;
+        state.sequence.actors[0].add_nla_strip(NlaStrip {
+            id: 0,
+            clip_id: "walk_cycle".to_string(),
+            start_s: 0.5,
+            duration_s: 2.5,
+            trim_in_s: 0.1,
+            speed: 1.25,
+            repeat: true,
+            blend_in_s: 0.2,
+            blend_out_s: 0.2,
+            weight: 0.9,
+            mask: BoneMask::UpperBody,
+            muted: false,
+        });
+        let actor_name = state.sequence.actors[0].name.clone();
+        state
+            .actor_moveset_bindings
+            .insert(actor_name.clone(), "brawler_starter".to_string());
+        state.sync_extensions_to_sequence();
+
+        let json = serde_json::to_string_pretty(&state.sequence).expect("serialize sequence");
+        let loaded_seq: Sequence = serde_json::from_str(&json).expect("deserialize sequence");
+
+        let mut restored = StudioState::default();
+        restored.sequence = loaded_seq;
+        restored.sync_extensions_from_sequence();
+
+        assert!(!restored.sequence.actors[0].override_additive);
+        assert_eq!(restored.sequence.actors[0].nla_strips.len(), 1);
+        let s = &restored.sequence.actors[0].nla_strips[0];
+        assert_eq!(s.clip_id, "walk_cycle");
+        assert_eq!(s.mask, BoneMask::UpperBody);
+        assert!(s.repeat);
+        assert_eq!(
+            restored
+                .actor_moveset_bindings
+                .get(&actor_name)
+                .map(String::as_str),
+            Some("brawler_starter")
+        );
     }
 }

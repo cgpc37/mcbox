@@ -98,6 +98,32 @@ pub struct PosedCube {
     pub face_uvs: Option<[[f32; 4]; 6]>,
 }
 
+/// A single keyframe parsed from a Blockbench `.bbmodel` animation channel.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImportedBbKeyframe {
+    pub time_s: f32,
+    pub value: [f32; 3],
+    pub interpolation: String,
+}
+
+/// Keyframed position (block units: 16 px = 1.0), rotation (degrees), and scale channels
+/// for a single bone inside an [`ImportedBbAnimation`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImportedBbBoneTrack {
+    pub position: Vec<ImportedBbKeyframe>,
+    pub rotation_deg: Vec<ImportedBbKeyframe>,
+    pub scale: Vec<ImportedBbKeyframe>,
+}
+
+/// An animation clip parsed from Blockbench's `.bbmodel` `"animations"` array.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImportedBbAnimation {
+    pub name: String,
+    pub length_s: f32,
+    pub looping: bool,
+    pub bone_tracks: BTreeMap<String, ImportedBbBoneTrack>,
+}
+
 const BLOCKBENCH_PALETTE: [[f32; 3]; 8] = [
     [0.52, 0.72, 0.92], // 0 light blue
     [0.95, 0.78, 0.35], // 1 yellow
@@ -150,6 +176,8 @@ struct BbModelFile {
     outliner: Vec<Value>,
     #[serde(default)]
     textures: Vec<BbTexture>,
+    #[serde(default)]
+    animations: Value,
 }
 
 #[derive(Deserialize)]
@@ -291,6 +319,21 @@ impl CustomModel {
         })
     }
 
+    /// Returns a depth-first list of all bone names in [`Self::root_bones`].
+    pub fn bone_names(&self) -> Vec<String> {
+        fn collect(bone: &CustomBone, out: &mut Vec<String>) {
+            out.push(bone.name.clone());
+            for child in &bone.children {
+                collect(child, out);
+            }
+        }
+        let mut names = Vec::new();
+        for root in &self.root_bones {
+            collect(root, &mut names);
+        }
+        names
+    }
+
     /// Evaluates forward kinematics for every cube in the model, applying optional per-bone
     /// animation rotation overrides in degrees.
     pub fn evaluate(
@@ -396,8 +439,215 @@ fn parse_vec3(v: Option<&Value>) -> Vec3 {
     let Some(arr) = v.and_then(|x| x.as_array()) else {
         return Vec3::ZERO;
     };
-    let get = |i: usize| arr.get(i).and_then(|n| n.as_f64()).unwrap_or(0.0) as f32;
+    let get = |i: usize| parse_bb_f32(arr.get(i), 0.0);
     Vec3::new(get(0), get(1), get(2))
+}
+
+fn parse_bb_f32(v: Option<&Value>, default: f32) -> f32 {
+    let Some(val) = v else {
+        return default;
+    };
+    match val {
+        Value::Number(n) => n
+            .as_f64()
+            .map(|f| f as f32)
+            .filter(|f| f.is_finite())
+            .unwrap_or(default),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                default
+            } else {
+                trimmed
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|f| f.is_finite())
+                    .unwrap_or(default)
+            }
+        }
+        _ => default,
+    }
+}
+
+fn parse_bb_data_point(dp: &Value, default: f32) -> [f32; 3] {
+    if let Some(obj) = dp.as_object() {
+        [
+            parse_bb_f32(obj.get("x"), default),
+            parse_bb_f32(obj.get("y"), default),
+            parse_bb_f32(obj.get("z"), default),
+        ]
+    } else if let Some(arr) = dp.as_array() {
+        [
+            parse_bb_f32(arr.first(), default),
+            parse_bb_f32(arr.get(1), default),
+            parse_bb_f32(arr.get(2), default),
+        ]
+    } else {
+        [default; 3]
+    }
+}
+
+/// Parses Blockbench's optional `"animations"` array from a `.bbmodel` JSON string.
+///
+/// Position keyframes are converted from Blockbench pixels into Minecraft block units (`16 px = 1.0`),
+/// matching [`CustomModel`]. Returns an empty `Vec` if the `.bbmodel` defines no animations.
+pub fn parse_bbmodel_animations(json_text: &str) -> Result<Vec<ImportedBbAnimation>, String> {
+    let cleaned = json_text.trim_start_matches('\u{feff}');
+    let raw: BbModelFile =
+        serde_json::from_str(cleaned).map_err(|e| format!("Invalid .bbmodel JSON: {e}"))?;
+    let Some(anim_arr) = raw.animations.as_array() else {
+        return Ok(Vec::new());
+    };
+
+    let mut out = Vec::with_capacity(anim_arr.len());
+    for (idx, anim_val) in anim_arr.iter().enumerate() {
+        let Some(anim_obj) = anim_val.as_object() else {
+            continue;
+        };
+        let raw_name = anim_obj
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let name = if raw_name.is_empty() {
+            format!("animation_{}", idx + 1)
+        } else {
+            raw_name.to_string()
+        };
+        let declared_length = parse_bb_f32(anim_obj.get("length"), 0.0).max(0.0);
+        let looping = match anim_obj.get("loop") {
+            Some(Value::String(s)) => s.trim().eq_ignore_ascii_case("loop"),
+            Some(Value::Bool(b)) => *b,
+            _ => false,
+        };
+
+        let mut bone_tracks: BTreeMap<String, ImportedBbBoneTrack> = BTreeMap::new();
+        let mut max_key_time = 0.0f32;
+
+        if let Some(animators) = anim_obj.get("animators").and_then(|v| v.as_object()) {
+            for (uuid, animator_val) in animators {
+                let Some(animator_obj) = animator_val.as_object() else {
+                    continue;
+                };
+                let anim_type = animator_obj
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if !anim_type.is_empty() && !anim_type.eq_ignore_ascii_case("bone") {
+                    continue;
+                }
+                let raw_bone = animator_obj
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                let bone_name = if raw_bone.is_empty() {
+                    uuid.clone()
+                } else {
+                    raw_bone.to_string()
+                };
+
+                let Some(keyframes) = animator_obj.get("keyframes").and_then(|v| v.as_array())
+                else {
+                    continue;
+                };
+                if keyframes.is_empty() {
+                    continue;
+                }
+
+                let track = bone_tracks.entry(bone_name).or_default();
+                for kf_val in keyframes {
+                    let Some(kf_obj) = kf_val.as_object() else {
+                        continue;
+                    };
+                    let channel = kf_obj
+                        .get("channel")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .unwrap_or_default();
+                    let time_s = parse_bb_f32(kf_obj.get("time"), 0.0).max(0.0);
+                    let interp = kf_obj
+                        .get("interpolation")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "linear".to_string());
+                    let first_dp = kf_obj
+                        .get("data_points")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| arr.first());
+
+                    match channel.as_str() {
+                        "position" => {
+                            let px = first_dp
+                                .map(|dp| parse_bb_data_point(dp, 0.0))
+                                .unwrap_or([0.0; 3]);
+                            let value = [px[0] / 16.0, px[1] / 16.0, px[2] / 16.0];
+                            track.position.push(ImportedBbKeyframe {
+                                time_s,
+                                value,
+                                interpolation: interp,
+                            });
+                            max_key_time = max_key_time.max(time_s);
+                        }
+                        "rotation" => {
+                            let value = first_dp
+                                .map(|dp| parse_bb_data_point(dp, 0.0))
+                                .unwrap_or([0.0; 3]);
+                            track.rotation_deg.push(ImportedBbKeyframe {
+                                time_s,
+                                value,
+                                interpolation: interp,
+                            });
+                            max_key_time = max_key_time.max(time_s);
+                        }
+                        "scale" => {
+                            let value = first_dp
+                                .map(|dp| parse_bb_data_point(dp, 1.0))
+                                .unwrap_or([1.0; 3]);
+                            track.scale.push(ImportedBbKeyframe {
+                                time_s,
+                                value,
+                                interpolation: interp,
+                            });
+                            max_key_time = max_key_time.max(time_s);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        for track in bone_tracks.values_mut() {
+            track.position.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+            track
+                .rotation_deg
+                .sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+            track.scale.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+        }
+
+        let length_s = if declared_length > 0.0 {
+            declared_length
+        } else {
+            max_key_time
+        };
+        out.push(ImportedBbAnimation {
+            name,
+            length_s,
+            looping,
+            bone_tracks,
+        });
+    }
+
+    Ok(out)
+}
+
+/// Loads and parses all Blockbench animations from a `.bbmodel` file on disk.
+pub fn load_bbmodel_animations(path: &Path) -> Result<Vec<ImportedBbAnimation>, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    parse_bbmodel_animations(&text)
 }
 
 fn euler_deg_to_quat(deg: Vec3) -> Quat {
@@ -870,5 +1120,149 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn parses_bbmodel_animations_with_string_numeric_data_points_and_interpolations() {
+        let json = r#"{
+            "name": "MechaGolem",
+            "elements": [
+                { "uuid": "c1", "name": "core", "from": [-4, 0, -4], "to": [4, 12, 4] }
+            ],
+            "outliner": [
+                {
+                    "name": "root",
+                    "origin": [0, 0, 0],
+                    "children": [
+                        {
+                            "name": "torso",
+                            "origin": [0, 12, 0],
+                            "children": [
+                                { "name": "head", "origin": [0, 24, 0], "children": ["c1"] },
+                                { "name": "right_arm", "origin": [-6, 22, 0], "children": [] }
+                            ]
+                        }
+                    ]
+                }
+            ],
+            "animations": [
+                {
+                    "name": "idle_loop",
+                    "loop": "loop",
+                    "length": "1.5",
+                    "animators": {
+                        "anim-arm": {
+                            "name": "right_arm",
+                            "type": "bone",
+                            "keyframes": [
+                                {
+                                    "channel": "rotation",
+                                    "time": 0.5,
+                                    "interpolation": "catmullrom",
+                                    "data_points": [{ "x": "-45.5", "y": 10, "z": "2.5" }]
+                                },
+                                {
+                                    "channel": "rotation",
+                                    "time": "0.0",
+                                    "interpolation": "linear",
+                                    "data_points": [{ "x": 0, "y": "0.0", "z": 0 }]
+                                },
+                                {
+                                    "channel": "position",
+                                    "time": 0.25,
+                                    "interpolation": "step",
+                                    "data_points": [{ "x": "16", "y": -8, "z": "4.0" }]
+                                },
+                                {
+                                    "channel": "scale",
+                                    "time": 0.75,
+                                    "interpolation": "linear",
+                                    "data_points": [{ "x": "1.25", "y": "", "z": 0.75 }]
+                                }
+                            ]
+                        },
+                        "anim-effects": {
+                            "name": "Effects",
+                            "type": "effect",
+                            "keyframes": [
+                                { "channel": "sound", "time": 0.1, "data_points": [{ "effect": "boom" }] }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "slam_once",
+                    "loop": "once",
+                    "length": 0.8,
+                    "animators": {}
+                }
+            ]
+        }"#;
+
+        let model = CustomModel::parse_bbmodel_str(json).expect("model parses cleanly with animations");
+        assert_eq!(
+            model.bone_names(),
+            vec![
+                "root".to_string(),
+                "torso".to_string(),
+                "head".to_string(),
+                "right_arm".to_string()
+            ]
+        );
+
+        let anims = parse_bbmodel_animations(json).expect("animations parse");
+        assert_eq!(anims.len(), 2);
+
+        let idle = &anims[0];
+        assert_eq!(idle.name, "idle_loop");
+        assert!((idle.length_s - 1.5).abs() < 1e-5);
+        assert!(idle.looping);
+        assert_eq!(idle.bone_tracks.len(), 1); // effect animator skipped
+
+        let arm = idle.bone_tracks.get("right_arm").expect("right_arm track");
+        assert_eq!(arm.rotation_deg.len(), 2);
+        // Sorted chronologically even though 0.5 came before 0.0 in JSON
+        assert!((arm.rotation_deg[0].time_s - 0.0).abs() < 1e-5);
+        assert_eq!(arm.rotation_deg[0].interpolation, "linear");
+        assert!((arm.rotation_deg[1].time_s - 0.5).abs() < 1e-5);
+        assert_eq!(arm.rotation_deg[1].interpolation, "catmullrom");
+        assert!((arm.rotation_deg[1].value[0] - (-45.5)).abs() < 1e-4);
+        assert!((arm.rotation_deg[1].value[1] - 10.0).abs() < 1e-4);
+        assert!((arm.rotation_deg[1].value[2] - 2.5).abs() < 1e-4);
+
+        assert_eq!(arm.position.len(), 1);
+        assert_eq!(arm.position[0].interpolation, "step");
+        // Converted from Blockbench pixels (/ 16.0) into block units
+        assert!((arm.position[0].value[0] - 1.0).abs() < 1e-4);
+        assert!((arm.position[0].value[1] - (-0.5)).abs() < 1e-4);
+        assert!((arm.position[0].value[2] - 0.25).abs() < 1e-4);
+
+        assert_eq!(arm.scale.len(), 1);
+        assert!((arm.scale[0].value[0] - 1.25).abs() < 1e-4);
+        assert!((arm.scale[0].value[1] - 1.0).abs() < 1e-4); // empty string defaults to 1.0 for scale
+        assert!((arm.scale[0].value[2] - 0.75).abs() < 1e-4);
+
+        let slam = &anims[1];
+        assert_eq!(slam.name, "slam_once");
+        assert!(!slam.looping);
+        assert!((slam.length_s - 0.8).abs() < 1e-5);
+
+        // Disk loader round-trip
+        let tmp = std::env::temp_dir().join("studio_rigging_test_anims.bbmodel");
+        std::fs::write(&tmp, json).expect("write temp bbmodel");
+        let from_disk = load_bbmodel_animations(&tmp).expect("load animations from disk");
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(from_disk, anims);
+    }
+
+    #[test]
+    fn bbmodel_without_animations_is_backward_compatible() {
+        let minimal = r#"{ "name": "StaticProp", "elements": [], "outliner": [] }"#;
+        let model = CustomModel::parse_bbmodel_str(minimal).expect("model parses");
+        assert_eq!(model.name, "StaticProp");
+        assert!(model.bone_names().is_empty());
+
+        let anims = parse_bbmodel_animations(minimal).expect("empty animations");
+        assert!(anims.is_empty());
     }
 }

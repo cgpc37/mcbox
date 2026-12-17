@@ -12,6 +12,7 @@ pub mod ai_chat_panel;
 pub mod audio_browser;
 pub mod block_palette;
 pub mod camera_inspector;
+pub mod clip_studio;
 pub mod command_palette;
 pub mod dope_sheet;
 pub mod graph_editor;
@@ -36,6 +37,7 @@ pub use crate::entity_library::{
     EntityLibraryCategory, EntityLibraryEntry, EntityLibraryState, EntitySpawnKind,
 };
 pub use audio_browser::{AudioBrowserTab, AudioBrowserUiState, AudioPickerTarget};
+pub use clip_studio::{AnimStageState, AnimateStageMode, ClipScopeFilter};
 pub use dope_sheet::{DopeKeyRef, DopeSheetState, DopeTrackId, KeyClipboard, TimelineMarker};
 pub use phase2_snap::{
     AutoSnapPreview, AutoSnapState, AutoSnapTargetKind, CatalogItemEntry,
@@ -104,8 +106,8 @@ use studio_logic::{
 use studio_rigging::{CustomBone, CustomModel, ModelCube};
 use studio_scripting::{ScriptEffect, ScriptRuntime};
 use studio_timeline::{
-    BoneId, CameraPose, CutsceneFrame, CutscenePlayer, Interpolation, RigPalette, RigTrack,
-    Sequence, SequencerDoc,
+    ActorAnimController, AnimationClipLibrary, BoneId, CameraPose, CutsceneFrame, CutscenePlayer,
+    Interpolation, MovesetLibrary, RigPalette, RigTrack, Sequence, SequencerDoc,
 };
 use studio_world::{
     BlockCatalog, BlockStateSpec, CatalogPanelState, NewWorldProjectDraft, SceneRegistry,
@@ -1255,6 +1257,31 @@ pub enum StudioCommand {
         pos: Vec3,
         yaw: f32,
     },
+    /// Saves the animation clip `clip_id` to the user's Global Clip Library on disk.
+    SaveAnimationClipToGlobal {
+        clip_id: String,
+    },
+    /// Saves the animation clip `clip_id` into the active World Project's clips directory.
+    SaveAnimationClipToProject {
+        clip_id: String,
+    },
+    /// Opens a native OS file picker to import a `.bbmodel` or `.mcanim.json` animation clip.
+    ImportAnimationClipDialog,
+    /// Saves the fighting moveset `moveset_id` to the user's Global Moveset Library on disk.
+    SaveMovesetToGlobal {
+        moveset_id: String,
+    },
+    /// Saves the fighting moveset `moveset_id` into the active World Project's movesets directory.
+    SaveMovesetToProject {
+        moveset_id: String,
+    },
+    /// Applies a real combat hit (damage, 3D knockback/juggle impulse, hurt flash) to a live Horizon mob.
+    ApplyCombatHit {
+        entity_id: u32,
+        damage: f32,
+        knockback: Vec3,
+        hurt_ticks: u8,
+    },
 }
 
 /// UI summary of a locally imported Java `.jar` content mod (never redistributed by Studio).
@@ -1620,12 +1647,26 @@ pub struct StudioState {
     pub active_subtitle: Option<(String, f32)>,
     pub active_npc_moves: Vec<ActiveNpcMove>,
 
-    // Animation Workbench: Auto-Key, Playback Range, Dope Sheet, Markers, Pose Library, Graph Editor, Audio
+    // Animation Workbench: Auto-Key, Playback Range, Dope Sheet, Markers, Pose Library, Clip Studio, Moveset, Graph Editor, Audio
     pub auto_key: bool,
     pub play_range: (u32, u32),
     pub markers: Vec<TimelineMarker>,
     pub dope_sheet: DopeSheetState,
     pub pose_library: PoseLibrary,
+    /// Reusable Animation Clip Library (Built-In starters + Global + Project `.mcanim.json` / `.bbmodel`).
+    pub clip_library: AnimationClipLibrary,
+    /// Data-driven Fighting / Action Moveset Library (Built-In `Brawler Starter` + Global + Project).
+    pub moveset_library: MovesetLibrary,
+    /// Live Play Mode per-actor animation state machines driven by Logic/Rhai/Trigger actions.
+    pub actor_controllers: BTreeMap<String, ActorAnimController>,
+    /// Persistent per-actor default moveset assignments (`actor_name -> moveset_id`).
+    pub actor_moveset_bindings: BTreeMap<String, String>,
+    /// Isolated 3D Animation Clip Studio & Fighting Dummy Moveset Stage state.
+    pub anim_stage: AnimStageState,
+    /// Active Play Mode combat hitboxes exposed for `studio-engine` world-space hit detection.
+    pub active_play_hitboxes: Vec<crate::runtime_bridge::PlayActiveHitbox>,
+    /// Per-swing hit deduplication keys `(actor, window_id, target_entity_id)` during Play Mode.
+    pub play_hit_targets: std::collections::BTreeSet<(String, u64, u32)>,
     pub graph_drag: Option<GraphDragTarget>,
     pub graph_axis_filter: Option<usize>,
     pub audio_path_input: String,
@@ -1940,6 +1981,13 @@ impl Default for StudioState {
             markers: Vec::new(),
             dope_sheet: DopeSheetState::with_defaults(actor_count),
             pose_library: PoseLibrary::default(),
+            clip_library: AnimationClipLibrary::with_starters(),
+            moveset_library: MovesetLibrary::with_starters(),
+            actor_controllers: BTreeMap::new(),
+            actor_moveset_bindings: BTreeMap::new(),
+            anim_stage: AnimStageState::default(),
+            active_play_hitboxes: Vec::new(),
+            play_hit_targets: std::collections::BTreeSet::new(),
             graph_drag: None,
             graph_axis_filter: None,
             audio_path_input: ".local/demo_beat.wav".to_string(),
@@ -5135,6 +5183,15 @@ impl StudioState {
                 .extensions
                 .insert("object_parenting".to_string(), val);
         }
+        if !self.actor_moveset_bindings.is_empty()
+            && let Ok(val) = serde_json::to_value(&self.actor_moveset_bindings)
+        {
+            self.sequence
+                .extensions
+                .insert("actor_movesets".to_string(), val);
+        } else {
+            self.sequence.extensions.remove("actor_movesets");
+        }
         self.engine_overrides
             .save_to_extensions(&mut self.sequence.extensions);
         if self.dungeons_active || self.sequence.extensions.contains_key(DUNGEONS_EXTENSION_KEY) {
@@ -5298,6 +5355,13 @@ impl StudioState {
             self.object_parenting = map;
         } else {
             self.object_parenting.clear();
+        }
+        if let Some(val) = self.sequence.extensions.get("actor_movesets")
+            && let Ok(map) = serde_json::from_value::<BTreeMap<String, String>>(val.clone())
+        {
+            self.actor_moveset_bindings = map;
+        } else {
+            self.actor_moveset_bindings.clear();
         }
 
         self.engine_overrides = EngineOverrides::load_from_extensions(&self.sequence.extensions);
@@ -5648,10 +5712,36 @@ impl StudioState {
                         }
                     }
                 }
-                TriggerAction::PlayAnimation { sequence_name } => {
-                    self.sequence.playing = true;
-                    self.sequence.current_time = 0.0;
-                    self.push_event_log(format!("[trigger/anim] Playing '{sequence_name}'"));
+                TriggerAction::PlayAnimation {
+                    sequence_name,
+                    actor,
+                    blend_in,
+                    looping,
+                } => {
+                    if self.clip_library.find(sequence_name).is_some() || !actor.trim().is_empty() {
+                        runtime_bridge::apply_effect(
+                            self,
+                            LogicEffect::PlayAnimation {
+                                actor: actor.clone(),
+                                clip: sequence_name.clone(),
+                                blend_in: *blend_in,
+                                looping: *looping,
+                            },
+                        );
+                    } else {
+                        self.sequence.playing = true;
+                        self.sequence.current_time = 0.0;
+                        self.push_event_log(format!("[trigger/anim] Playing '{sequence_name}'"));
+                    }
+                }
+                TriggerAction::TriggerMovesetAction { actor, action } => {
+                    runtime_bridge::apply_effect(
+                        self,
+                        LogicEffect::TriggerAction {
+                            actor: actor.clone(),
+                            action: action.clone(),
+                        },
+                    );
                 }
                 TriggerAction::PlaySound {
                     sound,
@@ -6321,6 +6411,8 @@ impl StudioState {
             }
 
             // 3. Editor Mode shortcuts
+            let in_anim_stage = self.workspace == Workspace::Animate
+                && self.anim_stage.mode != AnimateStageMode::Scene;
             if i.key_pressed(Key::F5) {
                 enter_play_mode = true;
             }
@@ -6376,7 +6468,12 @@ impl StudioState {
             }
 
             // First-person fly toggle (F) + ALWAYS-ON free-space 3D Editor WASD + Space(Up) / C or solo Ctrl(Down)!
-            if !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.shift && i.key_pressed(Key::F) {
+            if !in_anim_stage
+                && !i.modifiers.ctrl
+                && !i.modifiers.alt
+                && !i.modifiers.shift
+                && i.key_pressed(Key::F)
+            {
                 toggle_fp = true;
             }
             let ctrl_shortcut_pressed = i.modifiers.ctrl
@@ -6476,12 +6573,17 @@ impl StudioState {
             }
 
             // Select 3D Objects mode (V): exits sculpting without overwriting gizmo_mode
-            if !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.shift && i.key_pressed(Key::V) {
+            if !in_anim_stage
+                && !i.modifiers.ctrl
+                && !i.modifiers.alt
+                && !i.modifiers.shift
+                && i.key_pressed(Key::V)
+            {
                 self.enter_object_select_mode();
             }
 
             // Voxel Block Editor shortcuts (B toggle, Alt+1..6 tools, Ctrl+Z/Y undo/redo, [ ] radius)
-            if !i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(Key::B) {
+            if !in_anim_stage && !i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(Key::B) {
                 self.voxel.enabled = !self.voxel.enabled;
                 self.voxel.box_anchor = None;
                 self.voxel.extrude_anchor = None;
@@ -6529,23 +6631,34 @@ impl StudioState {
             }
 
             // Timeline Play/Pause: Shift+Space everywhere in Editor Mode, OR bare Space when NOT over the 3D viewport
-            if (i.modifiers.shift && !i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(Key::Space))
-                || (!i.modifiers.ctrl
-                    && !i.modifiers.alt
-                    && !i.modifiers.shift
-                    && !self.active_viewport_hovered
-                    && !self.first_person_camera
-                    && !i.pointer.secondary_down()
-                    && i.key_pressed(Key::Space))
+            if !in_anim_stage
+                && ((i.modifiers.shift && !i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(Key::Space))
+                    || (!i.modifiers.ctrl
+                        && !i.modifiers.alt
+                        && !i.modifiers.shift
+                        && !self.active_viewport_hovered
+                        && !self.first_person_camera
+                        && !i.pointer.secondary_down()
+                        && i.key_pressed(Key::Space)))
             {
                 self.sequence.playing = !self.sequence.playing;
             }
 
             // Blender manipulation shortcuts (G=Move, R=Rotate or Schematic +90°, T/Alt+S=Scale, E=Extrude)
-            if !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.shift && i.key_pressed(Key::G) {
+            if !in_anim_stage
+                && !i.modifiers.ctrl
+                && !i.modifiers.alt
+                && !i.modifiers.shift
+                && i.key_pressed(Key::G)
+            {
                 self.set_transform_tool(GizmoMode::Translate);
             }
-            if !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.shift && i.key_pressed(Key::R) {
+            if !in_anim_stage
+                && !i.modifiers.ctrl
+                && !i.modifiers.alt
+                && !i.modifiers.shift
+                && i.key_pressed(Key::R)
+            {
                 if self.voxel.is_sculpting() && self.voxel.tool == VoxelEditTool::SchematicPaste {
                     self.voxel.schematic_rotation = (self.voxel.schematic_rotation + 1) % 4;
                     self.status_message = format!(
@@ -6844,10 +6957,11 @@ impl StudioState {
             self.set_workspace(ws);
         }
 
-        // Reset per-frame viewport pointer routing & Schematic Studio visibility before dock render.
+        // Reset per-frame viewport pointer routing & Schematic / Animation Studio visibility before dock render.
         self.active_viewport_hovered = false;
         self.viewport_hover_ray = None;
         self.schematic_studio.is_visible_this_frame = false;
+        self.anim_stage.is_visible_this_frame = false;
         if self.pending_open_schematic_studio {
             self.pending_open_schematic_studio = false;
             self.open_schematic_studio();

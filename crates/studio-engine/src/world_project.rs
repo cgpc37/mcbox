@@ -30,6 +30,12 @@ pub const SCRIPT_FILE: &str = "experience_script.rhai";
 /// Subdirectory inside `<world_dir>/studio/` holding per-project schematics.
 pub const SCHEMATICS_SUBDIR: &str = "schematics";
 
+/// Subdirectory inside `<world_dir>/studio/` holding per-project animation clips (`.mcanim.json`).
+pub const ANIMATIONS_SUBDIR: &str = "animations";
+
+/// Subdirectory inside `<world_dir>/studio/` holding per-project fighting movesets (`.moveset.json`).
+pub const MOVESETS_SUBDIR: &str = "movesets";
+
 /// Returns `<world_dir>/studio`.
 pub fn studio_dir_for_world(world_dir: &Path) -> PathBuf {
     world_dir.join(STUDIO_SUBDIR)
@@ -38,6 +44,16 @@ pub fn studio_dir_for_world(world_dir: &Path) -> PathBuf {
 /// Returns `<world_dir>/studio/schematics`.
 pub fn schematics_dir_for_world(world_dir: &Path) -> PathBuf {
     studio_dir_for_world(world_dir).join(SCHEMATICS_SUBDIR)
+}
+
+/// Returns `<world_dir>/studio/animations`.
+pub fn animations_dir_for_world(world_dir: &Path) -> PathBuf {
+    studio_dir_for_world(world_dir).join(ANIMATIONS_SUBDIR)
+}
+
+/// Returns `<world_dir>/studio/movesets`.
+pub fn movesets_dir_for_world(world_dir: &Path) -> PathBuf {
+    studio_dir_for_world(world_dir).join(MOVESETS_SUBDIR)
 }
 
 /// Returns `<world_dir>/studio/project.mcstudio.json`.
@@ -157,6 +173,19 @@ mod tests {
         assert_eq!(
             schematics_dir_for_world(&world_dir),
             world_dir.join(STUDIO_SUBDIR).join(SCHEMATICS_SUBDIR)
+        );
+    }
+
+    #[test]
+    fn animations_and_movesets_dirs_for_world_append_studio_subdirs() {
+        let world_dir = Path::new("saves").join("EmeraldKingdom");
+        assert_eq!(
+            animations_dir_for_world(&world_dir),
+            world_dir.join(STUDIO_SUBDIR).join(ANIMATIONS_SUBDIR)
+        );
+        assert_eq!(
+            movesets_dir_for_world(&world_dir),
+            world_dir.join(STUDIO_SUBDIR).join(MOVESETS_SUBDIR)
         );
     }
 }
