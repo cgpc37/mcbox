@@ -31,6 +31,9 @@ edition = "2024"
 license = "MIT"
 rust-version = "1.95"
 version = "0.1.0"
+repository = "https://github.com/cgpc37/mcbox"
+homepage = "https://github.com/cgpc37/mcbox"
+description = "MCBOX — Open-source real-time voxel animation, cinematics & interactive game studio in Rust"
 
 [workspace.lints.clippy]
 too_many_arguments = "allow"

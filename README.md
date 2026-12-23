@@ -17,14 +17,14 @@
   <a href="#getting-started">Getting Started</a> ·
   <a href="#controls--shortcuts">Controls</a> ·
   <a href="#live-acp--mcp-ai-integration">ACP / MCP AI</a> ·
-  <a href="#license--legal-notices">License</a>
+  <a href="#legal-minecraft-assets--third-party-mod-policy">Legal &amp; License</a>
 </p>
 
 ---
 
 **MCBOX** is an open-source, GPU-native **voxel animation, cinematics, world-building, and interactive game studio** written in **Rust**. It embeds the real-time [Horizon](https://github.com/horizon-rust/horizon) Minecraft 26.3 engine directly in-process inside a Blender-inspired `egui_dock` multi-viewport IDE sharing a single `winit` window and `wgpu` device — delivering 120+ FPS editing, instant **Play-in-Editor (`F5`)**, articulated **Blockbench `.bbmodel`** rigging, and a live **37-tool ACP/MCP JSON-RPC bridge** for AI-assisted scene creation.
 
-> **Disclaimer:** MCBOX is an independent open-source project. **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.** No Mojang assets or `.jar` files are ever bundled in this repository.
+> **Legal & Clean-Room Notice:** MCBOX is an independent open-source project. **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.** Zero Mojang code/assets and zero third-party mod `.jar`s/code/assets are ever bundled in this repository — see [Legal, Minecraft Assets & Third-Party Mod Policy](#legal-minecraft-assets--third-party-mod-policy).
 
 ---
 
@@ -53,7 +53,7 @@
 ### Interactive Logic, Narrative & Play Mode (`F5`)
 - **Visual Node Logic Graph**, **Twine-style Branching Dialogue Trees**, spatial **Trigger Volumes**, **Embedded Rhai Scripting**, and **1st-Person POV Found-Footage Runtime** (locked in-POV reveals, procedural VHS static transitions, and endings).
 - **Instant Play-in-Editor (`F5`)** with non-destructive session journaling (world edits revert automatically on stop) plus **Standalone Export**.
-- **Java Mod Importer & Horizon WASM Scaffold** (`studio-hmod`) for inspecting mod assets, attaching interactive block behaviors, and scaffolding sandboxed Horizon WASM mods.
+- **Java Mod Importer & Horizon WASM Scaffold** (`studio-hmod`) for clean-room runtime compatibility with user-supplied Java mod `.jar`s downloaded from their official sources (zero third-party mod code or assets redistributed).
 
 ### Live ACP & MCP AI Co-Creation Bridge
 - Built-in localhost **HTTP/1.1 + NDJSON JSON-RPC 2.0 server** (`127.0.0.1:47321`, discovery file `.local/studio_acp.json`) exposing **37 creator tools** to external AI agents (Claude Code, Codex, Antigravity, Gemini CLI, or custom scripts) plus a standard **MCP stdio bridge** (`--mcp-bridge`) and one-shot CLI (`--acp-call`).
@@ -91,22 +91,22 @@ Additional deep-dive architecture documents are available in [`docs/`](docs/):
 
 - **OS:** Windows 10 / 11 (x64) with a **Vulkan** or **DirectX 12** capable GPU.
 - **Rust:** Stable Rust toolchain (`1.95+` / Edition 2024) with the **Visual Studio C++ Build Tools (MSVC)** workload.
-- **Horizon Engine Checkout (`vendor/horizon`):** MCBOX compiles against the [Horizon](https://github.com/horizon-rust/horizon) engine with MCBOX's Studio host bridge commits checked out at `vendor/horizon/`.
-- **Legally Owned Minecraft 26.3 Client Assets:** MCBOX never redistributes Mojang assets. Point `--resources` to your locally prepared Minecraft 26.3 assets folder (default path: `.local/prepared-26.3/`).
+- **Git (with submodules):** Required to fetch the companion [`cgpc37/mcbox-horizon`](https://github.com/cgpc37/mcbox-horizon) engine submodule at `vendor/horizon/`.
+- **Legally Owned Minecraft 26.3 Client Assets:** MCBOX never redistributes Mojang code or assets. Point `--resources` to your locally prepared Minecraft 26.3 assets folder extracted from your own legal Minecraft installation (default path: `.local/prepared-26.3/`).
+- **Third-Party Mods (Optional):** If you use MCBOX's mod compatibility tools, you must download the original base mod `.jar` legally from its official source (Modrinth, CurseForge, or the author's official release) and import it locally.
 - **Optional:** `ffmpeg` on `PATH` for offline `.mp4` video export.
 
 ### Clone & Build
 
 ```bash
-# 1. Clone MCBOX
-git clone https://github.com/cgpc37/mcbox.git
+# 1. Clone MCBOX together with the companion mcbox-horizon submodule
+git clone --recursive https://github.com/cgpc37/mcbox.git
 cd mcbox
 
-# 2. Place the MCBOX-compatible Horizon engine checkout at vendor/horizon
-#    (uses the MIT/LGPL-3.0 Horizon fork with StudioHost bridge hooks)
-git clone <horizon-fork-url> vendor/horizon
+# (If you already cloned without --recursive, initialize the submodule with:)
+# git submodule update --init --recursive
 
-# 3. Build with the optimized incremental `fast` profile (recommended)
+# 2. Build with the optimized incremental `fast` profile (recommended)
 cargo build --profile fast --ignore-rust-version -p studio-engine --bin studio-engine
 ```
 
@@ -201,7 +201,7 @@ mcbox/
 ├── crates/                         # 11-crate Rust workspace (studio-*)
 ├── docs/                           # Architecture & design specifications
 ├── examples/experiences/           # Sample narrative & scene configurations
-├── vendor/horizon/                 # Horizon engine checkout (separate git repo, gitignored)
+├── vendor/horizon/                 # Git submodule -> cgpc37/mcbox-horizon (LGPL-3.0)
 ├── Cargo.toml                      # Workspace manifest & fast build profile
 ├── Launch_MCBOX.bat                # One-click Windows build & launch helper
 ├── CONTRIBUTING.md                 # Contribution guidelines
@@ -212,7 +212,7 @@ mcbox/
 
 ## Roadmap
 
-- [ ] Publish companion `mcbox-horizon` fork as a first-class Git submodule for one-command `git clone --recursive` builds.
+- [x] Publish companion [`cgpc37/mcbox-horizon`](https://github.com/cgpc37/mcbox-horizon) fork as a first-class Git submodule for one-command `git clone --recursive` builds.
 - [ ] Cross-platform Linux & macOS verification (`wgpu` Vulkan / Metal).
 - [ ] Built-in `.bbmodel` bone keyframe inspector & timeline tracks directly in the Dope Sheet.
 - [ ] Expanded standalone game packaging and one-click distribution templates.
@@ -225,8 +225,21 @@ Contributions, bug reports, and ideas are welcome! Please read [CONTRIBUTING.md]
 
 ---
 
-## License & Legal Notices
+## Legal, Minecraft Assets & Third-Party Mod Policy
 
-- **MCBOX** (`crates/studio-*`, original `assets/`, and documentation) is licensed under the **[MIT License](LICENSE)**.
-- **Horizon Engine (`vendor/horizon`)** is based on [horizon-rust/horizon](https://github.com/horizon-rust/horizon) and is licensed under the **GNU Lesser General Public License v3.0 (LGPL-3.0)**.
-- **Minecraft** is a trademark of Mojang Synergies AB / Microsoft Corporation. MCBOX is an independent open-source project and is **not** affiliated with, endorsed by, or associated with Mojang or Microsoft. Users must supply their own legally obtained Minecraft client assets locally.
+MCBOX is built under a strict **clean-room, zero-redistribution policy**:
+
+1. **Minecraft Assets & Code (Mojang Compliance):**
+   - This repository contains **zero Mojang source code, `.jar` files, textures, models, structures, sounds, or other copyrighted Minecraft assets**.
+   - To render vanilla blocks, mobs, structures, fonts, or sounds, users **must legally own Minecraft: Java Edition (26.3)** and supply their own locally prepared Minecraft client assets on their machine (read strictly at runtime via `--resources` / `.local/prepared-26.3/`).
+   - Exported standalone experiences and `.hmod` packages never copy or redistribute Mojang files.
+
+2. **Third-Party Mod Compatibility (Original Source Required):**
+   - This repository contains **zero third-party mod source code, decompiled Java bytecode, textures, GUI sheets, models, sounds, or `.jar` archives**.
+   - Every mod compatibility feature in MCBOX (`studio-hmod`, native JAR GUI/flipbook loaders, declarative block behaviors, and WASM scaffolds) works exclusively as a **clean-room runtime adapter** reading passive metadata/assets locally.
+   - To make any third-party mod compatible or usable inside MCBOX, the user **must download the original base mod `.jar` legally from its official source** (e.g., Modrinth, CurseForge, or the author's official repository/release page) and load it locally on their machine while respecting the original mod author's license and terms.
+
+3. **Open-Source Licenses & Attribution:**
+   - **MCBOX** (`crates/studio-*`, original `assets/`, `examples/`, and documentation) is licensed under the **[MIT License](LICENSE)**.
+   - **Companion Engine Submodule (`vendor/horizon` → [`cgpc37/mcbox-horizon`](https://github.com/cgpc37/mcbox-horizon))** is based on [`horizon-rust/horizon`](https://github.com/horizon-rust/horizon) and is licensed under the **GNU Lesser General Public License v3.0 (LGPL-3.0)** (`vendor/horizon/LICENSE`).
+   - **Minecraft** is a trademark of Mojang Synergies AB / Microsoft Corporation. MCBOX is an independent open-source project and is **not** affiliated with, endorsed by, or associated with Mojang or Microsoft.

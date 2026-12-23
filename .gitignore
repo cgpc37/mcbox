@@ -3,8 +3,9 @@
 **/target/
 Cargo.lock
 
-# Vendor Horizon base (managed separately as MIT upstream checkout)
-/vendor/
+# Vendor dependencies (keep vendor/horizon tracked as official Git submodule)
+/vendor/*
+!/vendor/horizon
 
 # Local runtime, caches, and prepared Mojang resources (NEVER COMMIT)
 /.local/
