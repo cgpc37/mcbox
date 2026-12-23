@@ -1310,16 +1310,46 @@ pub enum GraphDragTarget {
     OutHandle { axis: usize, key_idx: usize },
 }
 
+/// Serializable persistence record for a placed Blockbench `.bbmodel` in `sequence.extensions["placed_models"]`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PlacedModelPersist {
+    pub name: String,
+    pub source_path: String,
+    pub position: [f32; 3],
+    pub rotation_deg: [f32; 3],
+    pub scale: f32,
+    pub transform_track: studio_timeline::ObjectTransformTrack,
+    pub bone_tracks: BTreeMap<String, studio_timeline::BoneTransformTrack>,
+}
+
+/// General project-level Play Mode & found-footage atmosphere settings persisted in
+/// `sequence.extensions["custom_gameplay"]`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CustomGameplayConfig {
+    pub flashlight_enabled: bool,
+    pub flashlight_on: bool,
+    pub found_footage_hud: bool,
+    pub found_footage_label: String,
+}
+
 /// An imported Blockbench `.bbmodel` placed in the scene.
 #[derive(Clone, Debug)]
 pub struct PlacedModel {
     pub model: CustomModel,
     pub position: Vec3,
     pub rotation_deg: Vec3,
+    /// Uniform world scale multiplier (default `1.0`).
+    pub scale: f32,
+    /// Optional workspace-relative or absolute `.bbmodel` source path for project persistence.
+    pub source_path: Option<String>,
     /// Optional GPU atlas slot name when the `.bbmodel` includes an embedded PNG texture.
     pub texture_slot: Option<String>,
     pub parent_track: studio_timeline::ParentConstraintTrack,
     pub transform_track: studio_timeline::ObjectTransformTrack,
+    /// Per-bone continuous-time TRS keyframe tracks (position, rotation_deg, scale).
+    pub bone_tracks: BTreeMap<String, studio_timeline::BoneTransformTrack>,
 }
 
 /// Smooth runtime locomotion animation for `LogicEffect::MoveNpc`.
@@ -1480,6 +1510,11 @@ pub struct StudioState {
     /// Active **Pine Hollow** first-person psychological horror adventure showcase flag + engine.
     pub horror_active: bool,
     pub horror_engine: HorrorEngine,
+    /// General project-level Play Mode flashlight & found-footage camcorder HUD configuration.
+    pub custom_gameplay: CustomGameplayConfig,
+    /// Deferred `.bbmodel` placements restored from `sequence.extensions["placed_models"]` awaiting
+    /// file load by `studio-engine`.
+    pub pending_placed_models_reload: Vec<PlacedModelPersist>,
     /// Real GPU Entity Preview bridge state (populated by `studio-engine`'s `EntityPreviewPass`).
     pub entity_preview_texture: Option<egui::TextureId>,
     pub entity_preview_is_real_gpu: bool,
@@ -1852,6 +1887,8 @@ impl Default for StudioState {
             cave_fall_break_time: 6.2,
             horror_active: false,
             horror_engine: HorrorEngine::new(IVec3::new(0, 64, 0)),
+            custom_gameplay: CustomGameplayConfig::default(),
+            pending_placed_models_reload: Vec::new(),
             entity_preview_texture: None,
             entity_preview_is_real_gpu: false,
             entity_preview_request: None,
@@ -4129,9 +4166,12 @@ impl StudioState {
             model,
             position: world_pos,
             rotation_deg: Vec3::ZERO,
+            scale: 1.0,
+            source_path: None,
             texture_slot: template.texture_slot,
             parent_track: studio_timeline::ParentConstraintTrack::default(),
             transform_track: studio_timeline::ObjectTransformTrack::default(),
+            bone_tracks: BTreeMap::new(),
         });
         let idx = self.custom_models.len() - 1;
         self.selection = Selection::CustomModel(idx);
@@ -4349,9 +4389,12 @@ impl StudioState {
             model,
             position: pos,
             rotation_deg: Vec3::ZERO,
+            scale: 1.0,
+            source_path: None,
             texture_slot: None,
             parent_track: studio_timeline::ParentConstraintTrack::default(),
             transform_track: studio_timeline::ObjectTransformTrack::default(),
+            bone_tracks: BTreeMap::new(),
         });
         let idx = self.custom_models.len() - 1;
         self.selection = Selection::CustomModel(idx);
@@ -5192,6 +5235,40 @@ impl StudioState {
         } else {
             self.sequence.extensions.remove("actor_movesets");
         }
+        if self.custom_gameplay != CustomGameplayConfig::default()
+            && let Ok(val) = serde_json::to_value(&self.custom_gameplay)
+        {
+            self.sequence
+                .extensions
+                .insert("custom_gameplay".to_string(), val);
+        } else {
+            self.sequence.extensions.remove("custom_gameplay");
+        }
+        let persisted_models: Vec<PlacedModelPersist> = self
+            .custom_models
+            .iter()
+            .filter_map(|p| {
+                let source_path = p.source_path.as_ref()?.clone();
+                Some(PlacedModelPersist {
+                    name: p.model.name.clone(),
+                    source_path,
+                    position: p.position.to_array(),
+                    rotation_deg: p.rotation_deg.to_array(),
+                    scale: if p.scale > 1e-4 { p.scale } else { 1.0 },
+                    transform_track: p.transform_track.clone(),
+                    bone_tracks: p.bone_tracks.clone(),
+                })
+            })
+            .collect();
+        if !persisted_models.is_empty()
+            && let Ok(val) = serde_json::to_value(&persisted_models)
+        {
+            self.sequence
+                .extensions
+                .insert("placed_models".to_string(), val);
+        } else {
+            self.sequence.extensions.remove("placed_models");
+        }
         self.engine_overrides
             .save_to_extensions(&mut self.sequence.extensions);
         if self.dungeons_active || self.sequence.extensions.contains_key(DUNGEONS_EXTENSION_KEY) {
@@ -5362,6 +5439,21 @@ impl StudioState {
             self.actor_moveset_bindings = map;
         } else {
             self.actor_moveset_bindings.clear();
+        }
+        if let Some(val) = self.sequence.extensions.get("custom_gameplay")
+            && let Ok(cfg) = serde_json::from_value::<CustomGameplayConfig>(val.clone())
+        {
+            self.custom_gameplay = cfg;
+        } else {
+            self.custom_gameplay = CustomGameplayConfig::default();
+        }
+        if let Some(val) = self.sequence.extensions.get("placed_models")
+            && let Ok(list) = serde_json::from_value::<Vec<PlacedModelPersist>>(val.clone())
+        {
+            self.custom_models.clear();
+            self.pending_placed_models_reload = list;
+        } else {
+            self.pending_placed_models_reload.clear();
         }
 
         self.engine_overrides = EngineOverrides::load_from_extensions(&self.sequence.extensions);

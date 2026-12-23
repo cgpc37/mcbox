@@ -193,9 +193,12 @@ fn draw_file_menu(state: &mut StudioState, ui: &mut egui::Ui) {
                             model,
                             position: state.default_insert_anchor(),
                             rotation_deg: Vec3::ZERO,
+                            scale: 1.0,
+                            source_path: Some(trimmed.to_string()),
                             texture_slot: None,
                             parent_track: studio_timeline::ParentConstraintTrack::default(),
                             transform_track: studio_timeline::ObjectTransformTrack::default(),
+                            bone_tracks: std::collections::BTreeMap::new(),
                         });
                         if has_tex {
                             state

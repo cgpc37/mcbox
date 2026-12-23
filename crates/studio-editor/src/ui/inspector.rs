@@ -1654,9 +1654,12 @@ fn draw_world_stage_inspector(
                             model,
                             position: state.active_camera().target,
                             rotation_deg: Vec3::ZERO,
+                            scale: 1.0,
+                            source_path: Some(state.bbmodel_path_input.trim().to_string()),
                             texture_slot: None,
                             parent_track: studio_timeline::ParentConstraintTrack::default(),
                             transform_track: studio_timeline::ObjectTransformTrack::default(),
+                            bone_tracks: std::collections::BTreeMap::new(),
                         });
                         if has_tex {
                             state

@@ -9799,6 +9799,29 @@ impl McRustStudioHost {
                     self.state.engine_overrides.cinematics_fx = true;
                     changes.push(format!("postfx={preset_name}"));
                 }
+                if let Some(fish) = params
+                    .get("fisheye_curvature")
+                    .and_then(serde_json::Value::as_f64)
+                {
+                    self.state.cinematics.postfx.fisheye_curvature = (fish as f32).clamp(0.0, 1.0);
+                    changes.push(format!("fisheye={fish:.2}"));
+                }
+                if let Some(grain) = params
+                    .get("grain_intensity")
+                    .or_else(|| params.get("film_grain"))
+                    .and_then(serde_json::Value::as_f64)
+                {
+                    self.state.cinematics.postfx.film_grain = (grain as f32).clamp(0.0, 1.0);
+                    changes.push(format!("grain={grain:.2}"));
+                }
+                if let Some(vig) = params
+                    .get("vignette_intensity")
+                    .or_else(|| params.get("vignette"))
+                    .and_then(serde_json::Value::as_f64)
+                {
+                    self.state.cinematics.postfx.vignette = (vig as f32).clamp(0.0, 1.0);
+                    changes.push(format!("vignette={vig:.2}"));
+                }
                 if let Some(dur) = params
                     .get("duration_s")
                     .or_else(|| params.get("duration"))
@@ -11109,6 +11132,905 @@ impl McRustStudioHost {
                     "id": schem.id,
                     "name": schem.name,
                     "blocks_applied": blocks_applied,
+                }))
+            }
+            "studio.create_world" => {
+                let raw_folder = params
+                    .get("folder_name")
+                    .or_else(|| params.get("name"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "studio.create_world requires non-empty string `folder_name`".to_owned()
+                    })?;
+                let folder_name = sanitize_folder_name(raw_folder);
+                let display_name = params
+                    .get("display_name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(raw_folder)
+                    .to_owned();
+                let seed = params
+                    .get("seed")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(1404);
+                let freeze_time_and_weather = params
+                    .get("freeze_time_and_weather")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                let template = match params
+                    .get("template")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("superflat")
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "void" => StudioWorldTemplate::EmptyVoid {
+                        seed,
+                        starter_platform: true,
+                    },
+                    "overworld" | "vanilla" => StudioWorldTemplate::VanillaOverworld {
+                        seed,
+                        structures: true,
+                    },
+                    _ => surface_y64_superflat_template(seed),
+                };
+
+                self.play_cursor_captured = false;
+                bridge.set_cursor_captured(false);
+                self.state.exit_play_mode();
+                self.state.active_showcase = None;
+                self.state.surfer_active = false;
+                self.state.doom_active = false;
+                self.state.fishing_active = false;
+                self.state.sidescroller_active = false;
+                self.state.dungeons_active = false;
+                self.state.cave_fall_active = false;
+                self.state.horror_active = false;
+                self.pending_showcase = None;
+
+                let req = StudioWorldProjectRequest {
+                    folder_name: folder_name.clone(),
+                    display_name: display_name.clone(),
+                    template,
+                    creative: true,
+                    allow_commands: true,
+                    freeze_time_and_weather,
+                };
+                let dir = bridge.create_and_open_world_project(req)?;
+                let mut seq = Sequence::demo();
+                seq.name = display_name.clone();
+                seq.duration = 16.0;
+                seq.current_time = 0.0;
+                seq.playing = false;
+                seq.camera = studio_timeline::CameraTrack::default();
+                seq.actors.clear();
+                seq.world_edits.clear();
+                seq.audio_clips.clear();
+                seq.extra_sequences.clear();
+                seq.extensions.clear();
+                self.state.sequence = seq;
+                self.state.sync_extensions_from_sequence();
+                self.state.cinematics.lighting.lights.clear();
+                self.state.cinematics.lighting.emitters.clear();
+                self.state.custom_models.clear();
+                self.state.pending_placed_models_reload.clear();
+                self.state.active_experience_name = display_name.clone();
+                self.state.show_welcome_on_startup = false;
+                self.state.world_hub_open = false;
+                self.state.world_spawn = Vec3::new(0.5, 64.0, 14.5);
+                self.synced_world_dir = Some(dir.clone());
+                self.world_camera_initialized = true;
+                self.in_world_frames = 0;
+                self.state.voxel.history.clear();
+                self.state.voxel.box_anchor = None;
+                self.refresh_world_projects(bridge);
+                self.state.acp_chat.last_activity_pill =
+                    format!("Created world '{display_name}'");
+                self.state.status_message =
+                    format!("Created Horizon world '{display_name}' ({})", dir.display());
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "folder_name": folder_name,
+                    "display_name": display_name,
+                    "dir": dir.display().to_string(),
+                }))
+            }
+            "studio.import_bbmodel" => {
+                let raw_path = params
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "studio.import_bbmodel requires non-empty string `path`".to_owned()
+                    })?;
+                let candidate = PathBuf::from(raw_path);
+                let resolved = if candidate.is_absolute() {
+                    candidate
+                } else {
+                    self.config.project_root.join(&candidate)
+                };
+                let mut model = studio_rigging::CustomModel::load_bbmodel(&resolved)?;
+                if let Some(name_override) = params
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    model.name = name_override.to_owned();
+                }
+                let position = json_vec3(&params, "position")?;
+                let rotation_deg = if params.get("rotation_deg").is_some() {
+                    json_vec3(&params, "rotation_deg")?
+                } else {
+                    Vec3::ZERO
+                };
+                let scale = params
+                    .get("scale")
+                    .and_then(serde_json::Value::as_f64)
+                    .map(|v| (v as f32).clamp(0.05, 25.0))
+                    .unwrap_or(1.0);
+                let model_name = model.name.clone();
+                let cube_count = model.cubes.len();
+                let bone_names = model.bone_names();
+                let has_tex = model.embedded_texture.is_some();
+                let idx = self.state.custom_models.len();
+                self.state.custom_models.push(studio_editor::ui::PlacedModel {
+                    model,
+                    position,
+                    rotation_deg,
+                    scale,
+                    source_path: Some(raw_path.to_owned()),
+                    texture_slot: None,
+                    parent_track: studio_timeline::ParentConstraintTrack::default(),
+                    transform_track: studio_timeline::ObjectTransformTrack::default(),
+                    bone_tracks: BTreeMap::new(),
+                });
+                if has_tex {
+                    self.state
+                        .pending_commands
+                        .push(StudioCommand::UploadBbModelTexture(idx));
+                }
+                self.state.selection = Selection::CustomModel(idx);
+                self.state.acp_chat.last_activity_pill =
+                    format!("Placed .bbmodel '{model_name}'");
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "index": idx,
+                    "name": model_name,
+                    "position": position.to_array(),
+                    "rotation_deg": rotation_deg.to_array(),
+                    "scale": scale,
+                    "cube_count": cube_count,
+                    "bones": bone_names,
+                    "has_embedded_texture": has_tex,
+                }))
+            }
+            "studio.keyframe_bbmodel" => {
+                if self.state.custom_models.is_empty() {
+                    return Err("No placed .bbmodel objects in scene".to_owned());
+                }
+                let idx = if let Some(i) =
+                    params.get("index").and_then(serde_json::Value::as_u64)
+                {
+                    let i = i as usize;
+                    if i >= self.state.custom_models.len() {
+                        return Err(format!(
+                            "Model index {i} out of range (len={})",
+                            self.state.custom_models.len()
+                        ));
+                    }
+                    i
+                } else if let Some(name) = params.get("name").and_then(serde_json::Value::as_str) {
+                    let q = name.trim();
+                    self.state
+                        .custom_models
+                        .iter()
+                        .position(|p| p.model.name.eq_ignore_ascii_case(q))
+                        .ok_or_else(|| format!("Placed .bbmodel `{q}` not found"))?
+                } else {
+                    0
+                };
+                let time_s = json_req_f64(&params, "time_s")?.max(0.0);
+                let interp = match params
+                    .get("interpolation")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("smooth")
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "constant" | "step" => Interpolation::Constant,
+                    "linear" => Interpolation::Linear,
+                    "catmull_rom" | "catmull" => Interpolation::CatmullRom,
+                    "bezier" => Interpolation::Bezier,
+                    _ => Interpolation::SmoothStep,
+                };
+
+                let pos_opt = if params.get("position").is_some() {
+                    Some(json_vec3(&params, "position")?)
+                } else {
+                    None
+                };
+                let rot_opt = if params.get("rotation_deg").is_some() {
+                    Some(json_vec3(&params, "rotation_deg")?)
+                } else {
+                    None
+                };
+
+                let placed = &mut self.state.custom_models[idx];
+                if let Some(pos) = pos_opt {
+                    placed.transform_track.position.set_key(time_s, pos, interp);
+                }
+                if let Some(rot) = rot_opt {
+                    placed
+                        .transform_track
+                        .rotation_deg
+                        .set_key(time_s, rot, interp);
+                }
+                let mut keyed_bones: Vec<String> = Vec::new();
+                if let Some(bones_obj) = params.get("bones").and_then(serde_json::Value::as_object) {
+                    for (bone_name, bone_val) in bones_obj {
+                        let track = placed
+                            .bone_tracks
+                            .entry(bone_name.clone())
+                            .or_default();
+                        if bone_val.get("pos").is_some() {
+                            let v = json_vec3(bone_val, "pos")?;
+                            track.position.set_key(time_s, v, interp);
+                        }
+                        if bone_val.get("rot_deg").is_some() {
+                            let v = json_vec3(bone_val, "rot_deg")?;
+                            track.rotation_deg.set_key(time_s, v, interp);
+                        }
+                        if bone_val.get("scale").is_some() {
+                            let v = json_vec3(bone_val, "scale")?;
+                            track.scale.set_key(time_s, v, interp);
+                        }
+                        keyed_bones.push(bone_name.clone());
+                    }
+                }
+                if time_s > self.state.sequence.duration {
+                    self.state.sequence.duration = time_s;
+                }
+                let model_name = placed.model.name.clone();
+                self.state.acp_chat.last_activity_pill =
+                    format!("Keyed '{model_name}' @ {time_s:.2}s");
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "index": idx,
+                    "name": model_name,
+                    "time_s": time_s,
+                    "bones_keyed": keyed_bones,
+                }))
+            }
+            "studio.add_trigger" => {
+                let id = params
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "studio.add_trigger requires string `id`".to_owned())?
+                    .to_owned();
+                let label = params
+                    .get("label")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(&id)
+                    .to_owned();
+                let position = json_vec3(&params, "position")?;
+                let radius = params
+                    .get("radius")
+                    .and_then(serde_json::Value::as_f64)
+                    .map(|v| (v as f32).clamp(0.5, 64.0))
+                    .unwrap_or(3.0);
+                let box_size = if params.get("box_size").is_some() {
+                    Some(json_vec3(&params, "box_size")?)
+                } else {
+                    None
+                };
+                let kind = match params
+                    .get("kind")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("zone")
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "inspect" | "inspect_point" => InteractionKind::InspectPoint,
+                    "npc_talk" | "talk" => InteractionKind::NpcTalk {
+                        npc_name: params
+                            .get("npc_name")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or(&label)
+                            .to_owned(),
+                    },
+                    "command" => InteractionKind::CommandTrigger {
+                        auto_trigger: params
+                            .get("auto_trigger")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(true),
+                    },
+                    _ => InteractionKind::ZoneTrigger,
+                };
+                let mut actions: Vec<studio_gameplay::TriggerAction> = Vec::new();
+                if let Some(arr) = params.get("actions").and_then(serde_json::Value::as_array) {
+                    for a in arr {
+                        let ty = a
+                            .get("type")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase();
+                        match ty.as_str() {
+                            "start_dialogue" | "show_dialogue" | "dialogue" => {
+                                let title = a
+                                    .get("passage_title")
+                                    .or_else(|| a.get("title"))
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("")
+                                    .to_owned();
+                                actions.push(studio_gameplay::TriggerAction::StartDialogueTree {
+                                    passage_title: title,
+                                });
+                            }
+                            "play_cutscene" | "cutscene" => {
+                                actions.push(studio_gameplay::TriggerAction::PlayCutscene {
+                                    sequence_name: a
+                                        .get("sequence_name")
+                                        .or_else(|| a.get("name"))
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("Cutscene")
+                                        .to_owned(),
+                                    lock_camera: a
+                                        .get("lock_camera")
+                                        .and_then(serde_json::Value::as_bool)
+                                        .unwrap_or(true),
+                                    duration_s: a
+                                        .get("duration_s")
+                                        .and_then(serde_json::Value::as_f64)
+                                        .unwrap_or(8.0)
+                                        as f32,
+                                });
+                            }
+                            "play_sound" | "sound" | "sfx" => {
+                                actions.push(studio_gameplay::TriggerAction::PlaySound {
+                                    sound: a
+                                        .get("sound")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("minecraft:ambient.cave")
+                                        .to_owned(),
+                                    volume: a
+                                        .get("volume")
+                                        .and_then(serde_json::Value::as_f64)
+                                        .unwrap_or(1.0)
+                                        as f32,
+                                    pitch: a
+                                        .get("pitch")
+                                        .and_then(serde_json::Value::as_f64)
+                                        .unwrap_or(1.0)
+                                        as f32,
+                                    spatial_pos: None,
+                                });
+                            }
+                            "show_overlay" | "overlay" | "subtitle" => {
+                                actions.push(studio_gameplay::TriggerAction::ShowOverlayText {
+                                    text: a
+                                        .get("text")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("")
+                                        .to_owned(),
+                                    duration_s: a
+                                        .get("duration_s")
+                                        .and_then(serde_json::Value::as_f64)
+                                        .unwrap_or(4.0)
+                                        as f32,
+                                });
+                            }
+                            "transition_postfx" | "postfx" => {
+                                actions.push(studio_gameplay::TriggerAction::TransitionPostFx {
+                                    preset: a
+                                        .get("preset")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("vhs")
+                                        .to_owned(),
+                                    duration_s: a
+                                        .get("duration_s")
+                                        .and_then(serde_json::Value::as_f64)
+                                        .unwrap_or(1.2)
+                                        as f32,
+                                });
+                            }
+                            "transition_time" | "set_time" => {
+                                actions.push(studio_gameplay::TriggerAction::TransitionTimeOfDay {
+                                    target_ticks: a
+                                        .get("target_ticks")
+                                        .and_then(serde_json::Value::as_i64)
+                                        .unwrap_or(18_000),
+                                    duration_s: a
+                                        .get("duration_s")
+                                        .and_then(serde_json::Value::as_f64)
+                                        .unwrap_or(1.0)
+                                        as f32,
+                                });
+                            }
+                            "run_command" | "mc_command" => {
+                                actions.push(studio_gameplay::TriggerAction::RunMcCommand {
+                                    command: a
+                                        .get("command")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("")
+                                        .to_owned(),
+                                });
+                            }
+                            "run_rhai" | "rhai" => {
+                                actions.push(studio_gameplay::TriggerAction::RunRhai {
+                                    snippet: a
+                                        .get("snippet")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("")
+                                        .to_owned(),
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let inter = WorldInteraction {
+                    id: id.clone(),
+                    label: label.clone(),
+                    kind,
+                    position,
+                    radius,
+                    box_size,
+                    event_name: params
+                        .get("event_name")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(&id)
+                        .to_owned(),
+                    one_shot: params
+                        .get("one_shot")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(true),
+                    triggered: false,
+                    mc_command: params
+                        .get("mc_command")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    rhai_snippet: params
+                        .get("rhai_snippet")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    color_rgb: [232, 74, 74],
+                    invisible_in_play: true,
+                    repeatable: params
+                        .get("repeatable")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
+                    inside_last_frame: false,
+                    actions,
+                };
+                if let Some(existing) = self
+                    .state
+                    .npc_world
+                    .interactions
+                    .iter_mut()
+                    .find(|i| i.id == id)
+                {
+                    *existing = inter;
+                } else {
+                    self.state.npc_world.interactions.push(inter);
+                }
+                self.state.sync_extensions_to_sequence();
+                self.state.acp_chat.last_activity_pill = format!("Added trigger '{label}'");
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "id": id,
+                    "label": label,
+                    "trigger_count": self.state.npc_world.interactions.len(),
+                }))
+            }
+            "studio.add_dialogue" => {
+                let title = params
+                    .get("title")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "studio.add_dialogue requires non-empty string `title`".to_owned())?
+                    .to_owned();
+                let speaker = params
+                    .get("speaker")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("Narrador")
+                    .to_owned();
+                let text = params
+                    .get("text")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let portrait_skin = params
+                    .get("portrait_skin")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("steve")
+                    .to_owned();
+                let is_entry = params
+                    .get("is_entry")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+
+                let parse_narrative_actions =
+                    |arr_opt: Option<&Vec<serde_json::Value>>| -> Vec<studio_logic::NarrativeAction> {
+                        let mut out = Vec::new();
+                        let Some(arr) = arr_opt else {
+                            return out;
+                        };
+                        for a in arr {
+                            let ty = a
+                                .get("type")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("")
+                                .trim()
+                                .to_ascii_lowercase();
+                            match ty.as_str() {
+                                "set_objective" | "objective" => {
+                                    out.push(studio_logic::NarrativeAction::SetObjective {
+                                        text: a
+                                            .get("text")
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or("")
+                                            .to_owned(),
+                                    });
+                                }
+                                "play_cutscene" | "cutscene" => {
+                                    out.push(studio_logic::NarrativeAction::PlayCutscene {
+                                        name: a
+                                            .get("name")
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or("Cutscene")
+                                            .to_owned(),
+                                        lock_camera: a
+                                            .get("lock_camera")
+                                            .and_then(serde_json::Value::as_bool)
+                                            .unwrap_or(true),
+                                        duration_s: a
+                                            .get("duration_s")
+                                            .and_then(serde_json::Value::as_f64)
+                                            .unwrap_or(8.0)
+                                            as f32,
+                                    });
+                                }
+                                "play_sound" | "sound" | "sfx" => {
+                                    out.push(studio_logic::NarrativeAction::PlaySound {
+                                        sound: a
+                                            .get("sound")
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or("minecraft:ambient.cave")
+                                            .to_owned(),
+                                    });
+                                }
+                                "transition_postfx" | "postfx" => {
+                                    out.push(studio_logic::NarrativeAction::TransitionPostFx {
+                                        preset: a
+                                            .get("preset")
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or("vhs")
+                                            .to_owned(),
+                                        duration_s: a
+                                            .get("duration_s")
+                                            .and_then(serde_json::Value::as_f64)
+                                            .unwrap_or(1.0)
+                                            as f32,
+                                    });
+                                }
+                                "show_overlay" | "overlay" => {
+                                    out.push(studio_logic::NarrativeAction::ShowOverlayText {
+                                        text: a
+                                            .get("text")
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or("")
+                                            .to_owned(),
+                                        duration_s: a
+                                            .get("duration_s")
+                                            .and_then(serde_json::Value::as_f64)
+                                            .unwrap_or(3.5)
+                                            as f32,
+                                    });
+                                }
+                                "set_variable" | "var" => {
+                                    out.push(studio_logic::NarrativeAction::SetVariable {
+                                        key: a
+                                            .get("key")
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or("")
+                                            .to_owned(),
+                                        value: a
+                                            .get("value")
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or("")
+                                            .to_owned(),
+                                    });
+                                }
+                                _ => {}
+                            }
+                        }
+                        out
+                    };
+
+                let on_enter_actions = parse_narrative_actions(
+                    params
+                        .get("on_enter_actions")
+                        .and_then(serde_json::Value::as_array),
+                );
+                let tree = &mut self.state.dialogue_tree;
+                if tree.name == "Untitled Dialogue" || tree.name.trim().is_empty() {
+                    tree.name = self.state.sequence.name.clone();
+                }
+                let mut alloc_next = || {
+                    let max_id = tree
+                        .passages
+                        .iter()
+                        .flat_map(|p| std::iter::once(p.id).chain(p.choices.iter().map(|c| c.id)))
+                        .max()
+                        .unwrap_or(0);
+                    let id = tree.next_id.max(max_id + 1);
+                    tree.next_id = id + 1;
+                    id
+                };
+                let existing_id = tree
+                    .passages
+                    .iter()
+                    .find(|p| p.title.eq_ignore_ascii_case(&title))
+                    .map(|p| p.id);
+                let passage_id = existing_id.unwrap_or_else(&mut alloc_next);
+                let auto_next_passage_id = params
+                    .get("auto_next_title")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|t| {
+                        tree.passages
+                            .iter()
+                            .find(|p| p.title.eq_ignore_ascii_case(t.trim()))
+                            .map(|p| p.id)
+                    });
+                let mut choices = Vec::new();
+                if let Some(arr) = params.get("choices").and_then(serde_json::Value::as_array) {
+                    for c in arr {
+                        let target_passage_id = c
+                            .get("target_title")
+                            .and_then(serde_json::Value::as_str)
+                            .and_then(|t| {
+                                tree.passages
+                                    .iter()
+                                    .find(|p| p.title.eq_ignore_ascii_case(t.trim()))
+                                    .map(|p| p.id)
+                            });
+                        let choice_id = alloc_next();
+                        choices.push(studio_logic::DialogueTreeChoice {
+                            id: choice_id,
+                            label: c
+                                .get("label")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("Continuar")
+                                .to_owned(),
+                            target_passage_id,
+                            condition_var: String::new(),
+                            condition_equals: String::new(),
+                            actions: parse_narrative_actions(
+                                c.get("actions").and_then(serde_json::Value::as_array),
+                            ),
+                        });
+                    }
+                }
+                let col = (tree.passages.len() % 3) as f32;
+                let row = (tree.passages.len() / 3) as f32;
+                let passage = studio_logic::DialoguePassage {
+                    id: passage_id,
+                    title: title.clone(),
+                    speaker,
+                    portrait_skin,
+                    text,
+                    pos: [80.0 + col * 320.0, 80.0 + row * 220.0],
+                    choices,
+                    on_enter_actions,
+                    auto_next_passage_id,
+                    text_preset_override: None,
+                };
+                if let Some(slot) = tree.passages.iter_mut().find(|p| p.id == passage_id) {
+                    *slot = passage;
+                } else {
+                    tree.passages.push(passage);
+                }
+                if is_entry || tree.entry_passage_id == 0 {
+                    tree.entry_passage_id = passage_id;
+                }
+                let count = tree.passages.len();
+                self.state.sync_extensions_to_sequence();
+                self.state.acp_chat.last_activity_pill = format!("Added dialogue '{title}'");
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "id": passage_id,
+                    "title": title,
+                    "passage_count": count,
+                }))
+            }
+            "studio.configure_gameplay" => {
+                if let Some(obj) = params.get("objective").and_then(serde_json::Value::as_str) {
+                    self.state.ui_config.hud.objective_text = obj.to_owned();
+                    self.state.ui_config.hud.show_objective = !obj.trim().is_empty();
+                    if self.state.engine_overrides.hud_mode == HudOverrideMode::Vanilla1To1 {
+                        self.state.engine_overrides.hud_mode = HudOverrideMode::SelectiveLayers;
+                    }
+                }
+                if let Some(show_obj) = params
+                    .get("show_objective")
+                    .and_then(serde_json::Value::as_bool)
+                {
+                    self.state.ui_config.hud.show_objective = show_obj;
+                }
+                if params.get("player_spawn").is_some() {
+                    let spawn = json_vec3(&params, "player_spawn")?;
+                    self.state.world_spawn = spawn;
+                    let yaw = params
+                        .get("player_yaw_deg")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(180.0) as f32;
+                    if bridge.is_in_world() {
+                        bridge.set_player_pose(spawn.as_dvec3(), yaw, 0.0, Some(DVec3::ZERO));
+                    }
+                }
+                if let Some(v) = params
+                    .get("flashlight_enabled")
+                    .and_then(serde_json::Value::as_bool)
+                {
+                    self.state.custom_gameplay.flashlight_enabled = v;
+                }
+                if let Some(v) = params
+                    .get("flashlight_on")
+                    .and_then(serde_json::Value::as_bool)
+                {
+                    self.state.custom_gameplay.flashlight_on = v;
+                }
+                if let Some(v) = params
+                    .get("found_footage_hud")
+                    .and_then(serde_json::Value::as_bool)
+                {
+                    self.state.custom_gameplay.found_footage_hud = v;
+                }
+                if let Some(label) = params
+                    .get("found_footage_label")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    self.state.custom_gameplay.found_footage_label = label.to_owned();
+                }
+                if let Some(hide) = params
+                    .get("hide_vanilla_hud")
+                    .and_then(serde_json::Value::as_bool)
+                {
+                    self.state.engine_overrides.hud_mode = if hide {
+                        HudOverrideMode::CustomOnly
+                    } else {
+                        HudOverrideMode::SelectiveLayers
+                    };
+                }
+                if params
+                    .get("dismiss_welcome")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    self.state.show_welcome_on_startup = false;
+                    self.state.world_hub_open = false;
+                }
+                if let Some(show_gizmos) = params
+                    .get("show_gizmos")
+                    .and_then(serde_json::Value::as_bool)
+                {
+                    self.state.primary_viewport_mut().show_gizmos = show_gizmos;
+                }
+                if params
+                    .get("clear_selection")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    self.state.selection = Selection::WorldStage;
+                    self.state.selection_set.clear();
+                }
+                if let Some(ws) = params.get("workspace").and_then(serde_json::Value::as_str) {
+                    let target_ws = match ws.trim().to_ascii_lowercase().as_str() {
+                        "build" => Some(Workspace::Build),
+                        "animate" | "cinematics" => Some(Workspace::Animate),
+                        "logic" => Some(Workspace::Logic),
+                        "ui" => Some(Workspace::Ui),
+                        "game" | "gameplay" => Some(Workspace::Game),
+                        "play" | "playtest" => Some(Workspace::Playtest),
+                        "ai" | "ai_chat" | "chat" => Some(Workspace::AiChat),
+                        _ => None,
+                    };
+                    if let Some(w) = target_ws {
+                        self.state.set_workspace(w);
+                    }
+                }
+                if let Some(vm) = params
+                    .get("viewport_mode")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    self.state.primary_viewport_mut().camera_binding =
+                        match vm.trim().to_ascii_lowercase().as_str() {
+                            "director" | "director_cam" | "director_timeline" => {
+                                ViewportCameraBinding::DirectorTimeline
+                            }
+                            "player" | "live_player" => ViewportCameraBinding::LiveMinecraftPlayer,
+                            _ => ViewportCameraBinding::EditorPerspective,
+                        };
+                }
+                if let Some(cam_obj) = params
+                    .get("viewport_camera")
+                    .and_then(serde_json::Value::as_object)
+                {
+                    let cam_val = serde_json::Value::Object(cam_obj.clone());
+                    let pos = json_vec3(&cam_val, "position")?;
+                    let target = json_vec3(&cam_val, "target")?;
+                    let offset = pos - target;
+                    let dist = offset.length().max(0.25);
+                    let yaw = offset.x.atan2(offset.z);
+                    let pitch = (offset.y / dist).clamp(-0.999, 0.999).asin();
+                    let cam = self.state.active_camera_mut();
+                    cam.target = target;
+                    cam.distance = dist;
+                    cam.yaw = yaw;
+                    cam.pitch = pitch;
+                    if let Some(fov) = cam_obj.get("fov_deg").and_then(serde_json::Value::as_f64) {
+                        cam.fov_degrees = (fov as f32).clamp(18.0, 115.0);
+                    }
+                    self.world_camera_initialized = true;
+                }
+                self.state.sync_extensions_to_sequence();
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "objective": self.state.ui_config.hud.objective_text,
+                    "flashlight_enabled": self.state.custom_gameplay.flashlight_enabled,
+                    "flashlight_on": self.state.custom_gameplay.flashlight_on,
+                    "found_footage_hud": self.state.custom_gameplay.found_footage_hud,
+                    "world_spawn": self.state.world_spawn.to_array(),
+                }))
+            }
+            "studio.save_project" => {
+                self.state.sync_extensions_to_sequence();
+                let mut saved_paths: Vec<String> = Vec::new();
+                if let Some(world_dir) = bridge.active_world_dir() {
+                    let saved = save_world_studio_project(
+                        &world_dir,
+                        &self.state.sequence,
+                        &self.state.scripts.source,
+                    )?;
+                    saved_paths.push(saved.display().to_string());
+                    self.refresh_world_projects(bridge);
+                }
+                if let Some(extra) = params
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let p = PathBuf::from(extra);
+                    let abs = if p.is_absolute() {
+                        p
+                    } else {
+                        self.config.project_root.join(p)
+                    };
+                    self.state.sequence.save_json(&abs)?;
+                    saved_paths.push(abs.display().to_string());
+                }
+                self.state.acp_chat.last_activity_pill = "Saved Studio project".to_owned();
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "saved": saved_paths,
+                    "placed_models": self.state.custom_models.len(),
+                    "triggers": self.state.npc_world.interactions.len(),
+                    "dialogues": self.state.dialogue_tree.passages.len(),
                 }))
             }
             other => Err(format!("Unknown Studio RPC method `{other}`")),
@@ -14660,6 +15582,45 @@ impl McRustStudioHost {
             }
         }
 
+        // General project-level GPU Directional Flashlight Spotlight (`custom_gameplay.flashlight_enabled`)!
+        // Works seamlessly in both Play Mode (`[T]` toggle, sub-tick camera attach) AND Director Cam /
+        // Found-Footage playback (world-space origin + forward vector straight out of the Director Cam!).
+        let main_cam_fwd = main_cam_up.cross(main_cam_right).normalize_or(Vec3::NEG_Z);
+        let active_custom_flashlight = !self.state.horror_active
+            && self.state.custom_gameplay.flashlight_enabled
+            && self.state.custom_gameplay.flashlight_on
+            && (is_play
+                || self.state.sequence.playing
+                || self.state.primary_viewport().camera_binding
+                    == ViewportCameraBinding::DirectorTimeline);
+        if active_custom_flashlight {
+            let fl_flicker = if (self.elapsed_time * 29.0).sin() > 0.965 {
+                0.68
+            } else {
+                1.0
+            };
+            inject.spotlight = Some(StudioSpotlight {
+                position: main_cam_pos + (main_cam_right * 0.16 - main_cam_up * 0.12).as_dvec3(),
+                direction: main_cam_fwd,
+                follow_camera: is_play,
+                camera_offset: [0.20, -0.14, 0.12],
+                range: 40.0,
+                inner_cos: 18.0_f32.to_radians().cos(),
+                outer_cos: 42.0_f32.to_radians().cos(),
+                color: [0.97, 0.98, 1.0],
+                intensity: 2.65 * fl_flicker,
+            });
+            // Subtle atmospheric flashlight bounce fill ahead of the beam so damp tunnel walls & props
+            // read with authentic camcorder bounce illumination while distant darkness stays pitch black!
+            let bounce_pos = main_cam_pos + (main_cam_fwd * 5.2).as_dvec3();
+            raw_light_sources.push((
+                [bounce_pos.x, bounce_pos.y, bounce_pos.z],
+                0x00E8_F0F8,
+                14.0,
+                0.78 * fl_flicker,
+            ));
+        }
+
         if !raw_light_sources.is_empty() {
             inject.colored_lights =
                 dynamic_light::select_colored(raw_light_sources.into_iter(), main_cam_pos);
@@ -15105,26 +16066,114 @@ impl McRustStudioHost {
                 );
             }
         }
+        // General project-level 1st-person held tactical flashlight viewmodel in Play Mode (`[T]` toggle)
+        if !self.state.horror_active
+            && is_play
+            && self.state.custom_gameplay.flashlight_enabled
+            && self.state.custom_gameplay.flashlight_on
+            && !self.state.surfer_active
+            && !self.state.doom_active
+            && !self.state.fishing_active
+            && !self.state.sidescroller_active
+            && !self.state.dungeons_active
+        {
+            let breathe_y = (self.elapsed_time * 1.8).sin() * 0.005;
+            let fl_scale = 0.94;
+            let fl_pos = Vec3::new(0.285, -0.22 + breathe_y, -0.74);
+            let fl_rot = Vec3::new(-5.0, 13.0, -4.0);
+            let mut fl_cubes =
+                self.horror_flashlight_model
+                    .evaluate(fl_pos, fl_rot, &empty_overrides);
+            for c in &mut fl_cubes {
+                let rel = c.world_matrix.w_axis.truncate() - fl_pos;
+                c.world_matrix.w_axis = (fl_pos + rel * fl_scale).extend(1.0);
+                c.size *= fl_scale;
+            }
+            let mut hand_verts = Vec::new();
+            let mut hand_emissive = Vec::new();
+            push_bbmodel_viewspace_hand_cubes(
+                &mut hand_verts,
+                &mut hand_emissive,
+                &fl_cubes,
+                white_uv,
+                true,
+            );
+            inject.first_person_mode = StudioFirstPersonMode::AdaptMinecraftHands {
+                left_arm: None,
+                right_arm: Some(StudioFirstPersonArmPose {
+                    visible: true,
+                    translation: [0.43, -0.52 + breathe_y, -0.45],
+                    rotation_deg: [-70.0, 17.0, -6.0],
+                    scale: [0.86, 1.0, 0.86],
+                    z_rot_rad: 0.06,
+                }),
+                extra_hand_verts: hand_verts,
+                extra_hand_additive_verts: hand_emissive,
+                bob_scale: 0.92,
+            };
+        }
+
+        let dark_bbmodel_scene = self.state.custom_gameplay.flashlight_enabled
+            || (self.state.time_of_day >= 0.56 && self.state.time_of_day <= 0.94);
+        let fl_inner_cos = 18.0_f32.to_radians().cos();
+        let fl_outer_cos = 44.0_f32.to_radians().cos();
         for (idx, placed) in self.state.custom_models.iter().enumerate() {
             let (world_pos, world_rot_deg) = self
                 .state
                 .evaluate_custom_model_world_pose(idx, eval_time_s)
                 .unwrap_or((placed.position, placed.rotation_deg));
-            let cubes = placed
-                .model
-                .evaluate(world_pos, world_rot_deg, &empty_overrides);
-            for cube in cubes {
-                let col = pack_rgba8(cube.color[0], cube.color[1], cube.color[2], 1.0);
-                push_entity_box_uv(
-                    &mut inject.extra_entity_verts,
-                    cube.world_matrix,
-                    cube.size,
-                    cam_pos_f32,
-                    [white_uv; 6],
-                    col,
-                    crate::overlay_geometry::FULL_BRIGHT_LIGHT,
+            let mut bone_trs: BTreeMap<String, studio_rigging::BoneTrsOverride> = BTreeMap::new();
+            for (bname, btrack) in &placed.bone_tracks {
+                bone_trs.insert(
+                    bname.clone(),
+                    studio_rigging::BoneTrsOverride {
+                        position: btrack.sample_pos(eval_time_s),
+                        rotation_deg: btrack.sample_rot(eval_time_s),
+                        scale: btrack.sample_scale(eval_time_s),
+                    },
                 );
             }
+            let scale = if placed.scale > 1e-4 {
+                placed.scale
+            } else {
+                1.0
+            };
+            let cubes = placed
+                .model
+                .evaluate_trs(world_pos, world_rot_deg, scale, &bone_trs);
+            let (bbmodel_light, bbmodel_shade) = if dark_bbmodel_scene {
+                // Evaluate live directional flashlight cone illumination on each placed .bbmodel so
+                // props & characters emerge dramatically out of pitch-black shadow when lit by the beam!
+                let mut lit = 0.0_f32;
+                if active_custom_flashlight {
+                    let target_pt = world_pos + Vec3::new(0.0, 1.15 * scale, 0.0);
+                    let to_model = target_pt - cam_pos_f32;
+                    let dist = to_model.length().max(0.01);
+                    if dist < 38.0 {
+                        let cos_a = (to_model / dist).dot(main_cam_fwd);
+                        let cone = ((cos_a - fl_outer_cos) / (fl_inner_cos - fl_outer_cos))
+                            .clamp(0.0, 1.0);
+                        let atten = (1.0 - (dist / 38.0).powf(1.35)).clamp(0.0, 1.0);
+                        lit = (cone * atten * 1.35).clamp(0.0, 1.0);
+                    }
+                }
+                let blk_byte = (42.0 + lit * 198.0).round().clamp(32.0, 240.0) as u32;
+                let sky_byte = (36.0 + lit * 192.0).round().clamp(28.0, 240.0) as u32;
+                let packed_light = (blk_byte << 8) | sky_byte;
+                let shade = 0.42 + lit * 0.68;
+                (Some(packed_light), shade)
+            } else {
+                (Some(0x0000_D0D0), 0.95)
+            };
+            push_bbmodel_shaded_cubes(
+                &mut inject.extra_entity_verts,
+                &mut inject.additive_verts,
+                &cubes,
+                white_uv,
+                cam_pos_f32,
+                bbmodel_light,
+                bbmodel_shade,
+            );
         }
 
         // 5a. Standalone 3D Minecraft Item Props (`state.item_props`) with evaluated Parenting &
@@ -16731,6 +17780,20 @@ impl StudioHost for McRustStudioHost {
                 }
             }
 
+            // General project-level Play Mode tactical flashlight toggle (`[T]`)
+            if !self.state.horror_active
+                && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+                && self.state.custom_gameplay.flashlight_enabled
+                && *code == KeyCode::KeyT
+            {
+                if pressed && !repeat {
+                    self.state.custom_gameplay.flashlight_on =
+                        !self.state.custom_gameplay.flashlight_on;
+                    self.audio.play(StudioSfx::UiClick);
+                }
+                return true;
+            }
+
             // ── Custom Play Gamemode & Input Locks (Surfer / Fishing / DOOM / Adventure / RPG) ──
             if self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon {
                 let effective_gm = self.state.effective_play_gamemode();
@@ -17924,6 +18987,42 @@ impl StudioHost for McRustStudioHost {
 
         // 9. Execute all queued StudioCommands against live Horizon
         self.process_commands(bridge);
+
+        // 9b. Reload any persisted `.bbmodel` placements restored from project sidecar
+        if !self.state.pending_placed_models_reload.is_empty() {
+            let pending = std::mem::take(&mut self.state.pending_placed_models_reload);
+            for rec in pending {
+                let candidate = PathBuf::from(&rec.source_path);
+                let resolved = if candidate.is_absolute() {
+                    candidate
+                } else {
+                    self.config.project_root.join(&candidate)
+                };
+                if let Ok(mut model) = studio_rigging::CustomModel::load_bbmodel(&resolved) {
+                    if !rec.name.trim().is_empty() {
+                        model.name = rec.name;
+                    }
+                    let has_tex = model.embedded_texture.is_some();
+                    let idx = self.state.custom_models.len();
+                    self.state.custom_models.push(studio_editor::ui::PlacedModel {
+                        model,
+                        position: Vec3::from_array(rec.position),
+                        rotation_deg: Vec3::from_array(rec.rotation_deg),
+                        scale: if rec.scale > 1e-4 { rec.scale } else { 1.0 },
+                        source_path: Some(rec.source_path),
+                        texture_slot: None,
+                        parent_track: studio_timeline::ParentConstraintTrack::default(),
+                        transform_track: rec.transform_track,
+                        bone_tracks: rec.bone_tracks,
+                    });
+                    if has_tex {
+                        self.state
+                            .pending_commands
+                            .push(StudioCommand::UploadBbModelTexture(idx));
+                    }
+                }
+            }
+        }
 
         // 10. Build StudioFrameInject
         self.build_frame_inject(bridge)

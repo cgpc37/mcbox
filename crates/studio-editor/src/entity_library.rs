@@ -5578,9 +5578,12 @@ mod tests {
             model: custom,
             position: target,
             rotation_deg: Vec3::ZERO,
+            scale: 1.0,
+            source_path: None,
             texture_slot: Some("hoverbike_tex".to_string()),
             parent_track: studio_timeline::ParentConstraintTrack::default(),
             transform_track: studio_timeline::ObjectTransformTrack::default(),
+            bone_tracks: BTreeMap::new(),
         });
 
         state.open_entity_library_picker(target, Pos2::new(260.0, 140.0));
@@ -5615,9 +5618,12 @@ mod tests {
             model: custom,
             position: target,
             rotation_deg: Vec3::ZERO,
+            scale: 1.0,
+            source_path: None,
             texture_slot: Some("statue_tex".to_string()),
             parent_track: studio_timeline::ParentConstraintTrack::default(),
             transform_track: studio_timeline::ObjectTransformTrack::default(),
+            bone_tracks: BTreeMap::new(),
         });
 
         // Exercise narrow sidebar (280px), wide dock (640px), and floating modal at varied 360° orbit angles
@@ -5730,9 +5736,12 @@ mod tests {
             model: custom,
             position: Vec3::new(0.0, 64.0, 0.0),
             rotation_deg: Vec3::ZERO,
+            scale: 1.0,
+            source_path: None,
             texture_slot: Some("chalice_tex".to_string()),
             parent_track: studio_timeline::ParentConstraintTrack::default(),
             transform_track: studio_timeline::ObjectTransformTrack::default(),
+            bone_tracks: BTreeMap::new(),
         });
 
         let raw = egui::RawInput {

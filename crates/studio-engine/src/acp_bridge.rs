@@ -723,6 +723,13 @@ pub fn mcp_tool_name_to_rpc_method(tool_name: &str) -> String {
         "studio_list_schematics" => "studio.list_schematics".to_string(),
         "studio_capture_schematic" => "studio.capture_schematic".to_string(),
         "studio_paste_schematic" => "studio.paste_schematic".to_string(),
+        "studio_create_world" => "studio.create_world".to_string(),
+        "studio_import_bbmodel" => "studio.import_bbmodel".to_string(),
+        "studio_keyframe_bbmodel" => "studio.keyframe_bbmodel".to_string(),
+        "studio_add_trigger" => "studio.add_trigger".to_string(),
+        "studio_add_dialogue" => "studio.add_dialogue".to_string(),
+        "studio_configure_gameplay" => "studio.configure_gameplay".to_string(),
+        "studio_save_project" => "studio.save_project".to_string(),
         other => {
             if let Some(rest) = other.strip_prefix("studio_") {
                 format!("studio.{rest}")
@@ -733,7 +740,7 @@ pub fn mcp_tool_name_to_rpc_method(tool_name: &str) -> String {
     }
 }
 
-/// Returns the complete MCP-compliant JSON array of all 30 MC Rust Studio tools
+/// Returns the complete MCP-compliant JSON array of all 37 MC Rust Studio tools
 /// (`name`, `description`, and JSON Schema `inputSchema`).
 pub fn studio_mcp_tool_definitions() -> Value {
     let vec3_number = || {
@@ -1448,6 +1455,129 @@ pub fn studio_mcp_tool_definitions() -> Value {
                     }
                 },
                 "required": ["name", "origin"]
+            }
+        }));
+        arr.push(json!({
+            "name": "studio_create_world",
+            "description": "Create and open a clean new Horizon Minecraft 26.3 world project in the live Studio window, resetting active scene state for authoring (RPC: studio.create_world).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "folder_name": { "type": "string", "description": "Sanitized world directory slug (e.g. 'tunel_km14_cinta04')." },
+                    "display_name": { "type": "string", "description": "Human-readable project title (e.g. 'Túnel Km. 14 — Cinta #04')." },
+                    "template": { "type": "string", "enum": ["superflat", "void", "overworld"], "description": "World generator preset (default 'superflat' with surface at Y=64)." },
+                    "seed": { "type": "integer", "description": "Optional world seed (default 1404)." },
+                    "freeze_time_and_weather": { "type": "boolean", "description": "Freeze daylight cycle and weather (default true)." }
+                },
+                "required": ["folder_name"]
+            }
+        }));
+        arr.push(json!({
+            "name": "studio_import_bbmodel",
+            "description": "Import and place an articulated Blockbench .bbmodel asset into the live 3D scene with world position, Euler rotation, uniform scale, and embedded PNG texture support (RPC: studio.import_bbmodel).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Workspace-relative or absolute path to the .bbmodel file." },
+                    "name": { "type": "string", "description": "Optional override display name for this placed instance." },
+                    "position": vec3_number(),
+                    "rotation_deg": vec3_number(),
+                    "scale": { "type": "number", "description": "Uniform world scale multiplier (default 1.0)." }
+                },
+                "required": ["path", "position"]
+            }
+        }));
+        arr.push(json!({
+            "name": "studio_keyframe_bbmodel",
+            "description": "Keyframe a placed Blockbench .bbmodel's root transform and/or named bone position, Euler rotation (degrees), and non-uniform scale at time_s (RPC: studio.keyframe_bbmodel).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Placed model name (case-insensitive)." },
+                    "index": { "type": "integer", "description": "Optional placed model index (alternative to name)." },
+                    "time_s": { "type": "number", "description": "Keyframe time in seconds." },
+                    "interpolation": { "type": "string", "enum": ["linear", "smooth", "constant", "catmull_rom", "bezier"] },
+                    "position": vec3_number(),
+                    "rotation_deg": vec3_number(),
+                    "bones": {
+                        "type": "object",
+                        "description": "Map of bone name -> { pos?: [x,y,z], rot_deg?: [rx,ry,rz], scale?: [sx,sy,sz] }."
+                    }
+                },
+                "required": ["time_s"]
+            }
+        }));
+        arr.push(json!({
+            "name": "studio_add_trigger",
+            "description": "Add or update a spatial WorldInteraction trigger (zone enter, inspect point, NPC talk, or command trigger) with declarative actions (RPC: studio.add_trigger).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Unique trigger ID." },
+                    "label": { "type": "string", "description": "Display label / interaction prompt." },
+                    "kind": { "type": "string", "enum": ["zone", "enter_zone", "inspect", "npc_talk", "command"], "description": "Trigger kind (default 'zone')." },
+                    "position": vec3_number(),
+                    "radius": { "type": "number", "description": "Sphere trigger radius in blocks (default 3.0)." },
+                    "box_size": vec3_number(),
+                    "event_name": { "type": "string" },
+                    "one_shot": { "type": "boolean" },
+                    "repeatable": { "type": "boolean" },
+                    "npc_name": { "type": "string" },
+                    "actions": { "type": "array", "items": { "type": "object" }, "description": "Ordered list of TriggerAction objects." }
+                },
+                "required": ["id", "label", "position"]
+            }
+        }));
+        arr.push(json!({
+            "name": "studio_add_dialogue",
+            "description": "Add or update a Twine-style DialoguePassage node with speaker, text, choices, and on-enter NarrativeActions (set_objective, play_cutscene, play_sound, transition_postfx, show_overlay) (RPC: studio.add_dialogue).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "Unique passage title referenced by triggers and choices." },
+                    "speaker": { "type": "string", "description": "Speaker display name." },
+                    "text": { "type": "string", "description": "Dialogue text body." },
+                    "portrait_skin": { "type": "string", "description": "Optional Minecraft skin portrait name." },
+                    "is_entry": { "type": "boolean", "description": "Mark as dialogue tree entry passage." },
+                    "auto_next_title": { "type": "string", "description": "Optional next passage title." },
+                    "choices": { "type": "array", "items": { "type": "object" } },
+                    "on_enter_actions": { "type": "array", "items": { "type": "object" } }
+                },
+                "required": ["title", "text"]
+            }
+        }));
+        arr.push(json!({
+            "name": "studio_configure_gameplay",
+            "description": "Configure live Play Mode gameplay & found-footage atmosphere: active objective, player spawn, real GPU tactical flashlight, found-footage camcorder HUD, viewport camera/mode, workspace, and vanilla HUD visibility (RPC: studio.configure_gameplay).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "objective": { "type": "string" },
+                    "show_objective": { "type": "boolean" },
+                    "player_spawn": vec3_number(),
+                    "player_yaw_deg": { "type": "number" },
+                    "flashlight_enabled": { "type": "boolean" },
+                    "flashlight_on": { "type": "boolean" },
+                    "found_footage_hud": { "type": "boolean" },
+                    "found_footage_label": { "type": "string" },
+                    "viewport_camera": { "type": "object", "description": "{ position: [x,y,z], target: [x,y,z], fov_deg?: number }" },
+                    "viewport_mode": { "type": "string", "enum": ["editor", "director", "player"] },
+                    "workspace": { "type": "string", "enum": ["build", "animate", "cinematics", "logic", "gameplay", "play"] },
+                    "hide_vanilla_hud": { "type": "boolean" },
+                    "dismiss_welcome": { "type": "boolean" }
+                },
+                "required": []
+            }
+        }));
+        arr.push(json!({
+            "name": "studio_save_project",
+            "description": "Sync all Studio extensions (models, bone tracks, triggers, dialogues, lighting, PostFX, gameplay config) and save the active Horizon world Studio sidecar to disk (RPC: studio.save_project).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Optional extra standalone .studio.json export path." }
+                },
+                "required": []
             }
         }));
     }
@@ -3508,10 +3638,10 @@ mod tests {
     }
 
     #[test]
-    fn mcp_tool_catalog_has_all_30_tools_with_valid_schemas() {
+    fn mcp_tool_catalog_has_all_37_tools_with_valid_schemas() {
         let catalog = studio_mcp_tool_definitions();
         let tools = catalog.as_array().expect("tool catalog must be a JSON array");
-        assert_eq!(tools.len(), 30);
+        assert_eq!(tools.len(), 37);
 
         let expected = [
             ("studio_get_state", "studio.get_state"),
@@ -3547,6 +3677,13 @@ mod tests {
             ("studio_list_schematics", "studio.list_schematics"),
             ("studio_capture_schematic", "studio.capture_schematic"),
             ("studio_paste_schematic", "studio.paste_schematic"),
+            ("studio_create_world", "studio.create_world"),
+            ("studio_import_bbmodel", "studio.import_bbmodel"),
+            ("studio_keyframe_bbmodel", "studio.keyframe_bbmodel"),
+            ("studio_add_trigger", "studio.add_trigger"),
+            ("studio_add_dialogue", "studio.add_dialogue"),
+            ("studio_configure_gameplay", "studio.configure_gameplay"),
+            ("studio_save_project", "studio.save_project"),
         ];
 
         for (idx, (expected_name, expected_rpc)) in expected.iter().enumerate() {

@@ -619,9 +619,21 @@ fn draw_viewport_slot_body(
 
     // 7. PlayInHorizon: ONLY Studio custom overlays (real Horizon paints Minecraft world & vanilla HUD!)
     let mut opened_context_menu_this_frame = false;
+    let show_found_footage = state.custom_gameplay.found_footage_hud
+        && owns_story_overlays
+        && !state.horror_active
+        && (in_play
+            || state.sequence.playing
+            || camera_binding == ViewportCameraBinding::DirectorTimeline)
+        && rect.width() >= 320.0
+        && rect.height() >= 180.0;
+    if show_found_footage {
+        draw_found_footage_hud_overlay(ui.painter(), rect, state);
+    }
     if in_play {
         if owns_story_overlays {
-            if state.engine_overrides.should_draw_custom_hud()
+            if !show_found_footage
+                && state.engine_overrides.should_draw_custom_hud()
                 && rect.width() >= 320.0
                 && rect.height() >= 180.0
             {
@@ -4396,6 +4408,151 @@ fn draw_cave_fall_volumetric_spotlight(
             fan.add_triangle(0, 1 + i, 1 + next);
         }
         p.add(egui::Shape::mesh(fan));
+    }
+}
+
+/// Renders an authentic found-footage VHS camcorder viewfinder HUD (`● REC`, tape label,
+/// live `02:14:XX` timecode, flashlight status, and active mission/objective) cleanly on top
+/// of the 3D viewport when `state.custom_gameplay.found_footage_hud` is active.
+fn draw_found_footage_hud_overlay(painter: &egui::Painter, rect: Rect, state: &StudioState) {
+    let margin = 18.0_f32;
+    let arm = 24.0_f32;
+    let inner = rect.shrink(margin);
+    let bracket_stroke = Stroke::new(2.0, Color32::from_rgba_unmultiplied(235, 240, 238, 165));
+
+    // Four crisp L-shaped camcorder viewfinder corner brackets
+    let corners = [
+        (inner.left_top(), Vec2::new(arm, 0.0), Vec2::new(0.0, arm)),
+        (inner.right_top(), Vec2::new(-arm, 0.0), Vec2::new(0.0, arm)),
+        (inner.left_bottom(), Vec2::new(arm, 0.0), Vec2::new(0.0, -arm)),
+        (inner.right_bottom(), Vec2::new(-arm, 0.0), Vec2::new(0.0, -arm)),
+    ];
+    for (origin, dx, dy) in corners {
+        painter.line_segment([origin, origin + dx], bracket_stroke);
+        painter.line_segment([origin, origin + dy], bracket_stroke);
+    }
+
+    // Subtle center camcorder crosshair reticle
+    let center = rect.center();
+    let cross_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(230, 235, 230, 75));
+    painter.line_segment(
+        [Pos2::new(center.x - 10.0, center.y), Pos2::new(center.x - 3.0, center.y)],
+        cross_stroke,
+    );
+    painter.line_segment(
+        [Pos2::new(center.x + 3.0, center.y), Pos2::new(center.x + 10.0, center.y)],
+        cross_stroke,
+    );
+    painter.line_segment(
+        [Pos2::new(center.x, center.y - 10.0), Pos2::new(center.x, center.y - 3.0)],
+        cross_stroke,
+    );
+    painter.line_segment(
+        [Pos2::new(center.x, center.y + 3.0), Pos2::new(center.x, center.y + 10.0)],
+        cross_stroke,
+    );
+
+    // Top-left blinking red REC indicator + tape label
+    let t = state.sequence.current_time.max(0.0) + (state.play_frame_counter as f64 / 60.0);
+    let blink_on = ((t * 1.6) as u64).is_multiple_of(2);
+    let rec_dot_pos = Pos2::new(inner.left() + 18.0, inner.top() + 18.0);
+    painter.circle_filled(
+        rec_dot_pos,
+        5.5,
+        if blink_on {
+            Color32::from_rgb(235, 38, 38)
+        } else {
+            Color32::from_rgba_unmultiplied(150, 24, 24, 110)
+        },
+    );
+    let label = if state.custom_gameplay.found_footage_label.trim().is_empty() {
+        "REC  VHS-C  CAM #04".to_string()
+    } else {
+        state.custom_gameplay.found_footage_label.clone()
+    };
+    let shadow_col = Color32::from_rgba_unmultiplied(0, 0, 0, 200);
+    let text_col = Color32::from_rgba_unmultiplied(238, 242, 236, 232);
+    let mono_14 = FontId::monospace(14.0);
+    let mono_12 = FontId::monospace(12.0);
+    let label_pos = Pos2::new(rec_dot_pos.x + 14.0, inner.top() + 10.0);
+    painter.text(label_pos + Vec2::splat(1.0), Align2::LEFT_TOP, &label, mono_14.clone(), shadow_col);
+    painter.text(label_pos, Align2::LEFT_TOP, &label, mono_14.clone(), text_col);
+
+    // Top-right live timecode `02:14:XX` + flashlight pill (shifted left in Editor so it never overlaps the XYZ compass!)
+    let right_pad = if state.runtime_mode == super::StudioRuntimeMode::PlayInHorizon {
+        12.0
+    } else {
+        76.0
+    };
+    let secs = (t as u64) % 60;
+    let mins = 14 + ((t as u64) / 60) % 45;
+    let frames = ((t.fract() * 30.0) as u64) % 30;
+    let tc = format!("SP  02:{mins:02}:{secs:02}:{frames:02}");
+    let tc_pos = Pos2::new(inner.right() - right_pad, inner.top() + 10.0);
+    painter.text(tc_pos + Vec2::splat(1.0), Align2::RIGHT_TOP, &tc, mono_14.clone(), shadow_col);
+    painter.text(tc_pos, Align2::RIGHT_TOP, &tc, mono_14, text_col);
+
+    if state.custom_gameplay.flashlight_enabled {
+        let fl_text = if state.custom_gameplay.flashlight_on {
+            "[T] LINTERNA: ON"
+        } else {
+            "[T] LINTERNA: OFF"
+        };
+        let fl_col = if state.custom_gameplay.flashlight_on {
+            Color32::from_rgb(245, 224, 152)
+        } else {
+            Color32::from_rgb(165, 170, 175)
+        };
+        let fl_pos = Pos2::new(inner.right() - right_pad, inner.top() + 30.0);
+        painter.text(fl_pos + Vec2::splat(1.0), Align2::RIGHT_TOP, fl_text, mono_12.clone(), shadow_col);
+        painter.text(fl_pos, Align2::RIGHT_TOP, fl_text, mono_12.clone(), fl_col);
+    }
+
+    // Bottom-left VHS date stamp
+    let date_pos = Pos2::new(inner.left() + 12.0, inner.bottom() - 10.0);
+    let date_str = "OCT 31 1998   02:14 AM   KM 14";
+    painter.text(date_pos + Vec2::splat(1.0), Align2::LEFT_BOTTOM, date_str, mono_12.clone(), shadow_col);
+    painter.text(
+        date_pos,
+        Align2::LEFT_BOTTOM,
+        date_str,
+        mono_12.clone(),
+        Color32::from_rgba_unmultiplied(215, 222, 214, 195),
+    );
+
+    // Top-center active horror mission / objective banner
+    if state.ui_config.hud.show_objective && !state.ui_config.hud.objective_text.trim().is_empty() {
+        let obj = state.ui_config.hud.objective_text.trim();
+        let is_urgent = obj.contains("CORRE") || obj.contains("ESCAPA") || obj.contains("RUN");
+        let accent = if is_urgent {
+            Color32::from_rgb(235, 58, 52)
+        } else {
+            Color32::from_rgb(222, 206, 150)
+        };
+        let max_w = (rect.width() * 0.56).clamp(220.0, 560.0);
+        let galley = painter.layout(obj.to_string(), FontId::monospace(13.5), Color32::WHITE, max_w - 28.0);
+        let box_w = (galley.size().x + 28.0).max(200.0);
+        let box_h = galley.size().y + 18.0;
+        let box_rect = Rect::from_center_size(
+            Pos2::new(rect.center().x, inner.top() + 44.0 + box_h * 0.5),
+            Vec2::new(box_w, box_h),
+        );
+        painter.rect_filled(
+            box_rect,
+            CornerRadius::same(3),
+            Color32::from_rgba_unmultiplied(6, 8, 10, 195),
+        );
+        painter.rect_stroke(
+            box_rect,
+            CornerRadius::same(3),
+            Stroke::new(1.2, accent),
+            StrokeKind::Inside,
+        );
+        painter.galley(
+            Pos2::new(box_rect.left() + 14.0, box_rect.top() + 9.0),
+            galley,
+            if is_urgent { Color32::from_rgb(255, 210, 205) } else { Color32::WHITE },
+        );
     }
 }
 

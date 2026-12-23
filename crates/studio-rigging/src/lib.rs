@@ -82,6 +82,27 @@ pub struct CustomModel {
     pub embedded_texture: Option<EmbeddedTexture>,
 }
 
+/// Per-bone TRS (Translation, Rotation in degrees, Scale) animation override for [`CustomModel::evaluate_trs`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoneTrsOverride {
+    /// Local bone translation offset in Minecraft block units.
+    pub position: Vec3,
+    /// Local bone Euler rotation delta in degrees `(pitch_x, yaw_y, roll_z)`.
+    pub rotation_deg: Vec3,
+    /// Local bone non-uniform scale around the bone's pivot origin (default `Vec3::ONE`).
+    pub scale: Vec3,
+}
+
+impl Default for BoneTrsOverride {
+    fn default() -> Self {
+        Self {
+            position: Vec3::ZERO,
+            rotation_deg: Vec3::ZERO,
+            scale: Vec3::ONE,
+        }
+    }
+}
+
 /// A posed world-space cube ready for submission to Horizon's entity vertex buffer.
 #[derive(Clone, Debug)]
 pub struct PosedCube {
@@ -342,26 +363,58 @@ impl CustomModel {
         root_rot_deg: Vec3,
         bone_overrides_deg: &BTreeMap<String, Vec3>,
     ) -> Vec<PosedCube> {
+        let trs: BTreeMap<String, BoneTrsOverride> = bone_overrides_deg
+            .iter()
+            .map(|(k, &rot)| {
+                (
+                    k.clone(),
+                    BoneTrsOverride {
+                        rotation_deg: rot,
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        self.evaluate_trs(root_pos, root_rot_deg, 1.0, &trs)
+    }
+
+    /// Evaluates forward kinematics for every cube in the model with uniform `root_scale` and
+    /// full per-bone TRS overrides (position offset, rotation delta in degrees, and non-uniform
+    /// scale around each bone's pivot origin — e.g. stretching limbs or unhinging jaws).
+    pub fn evaluate_trs(
+        &self,
+        root_pos: Vec3,
+        root_rot_deg: Vec3,
+        root_scale: f32,
+        bone_overrides: &BTreeMap<String, BoneTrsOverride>,
+    ) -> Vec<PosedCube> {
         let root_q = euler_deg_to_quat(root_rot_deg);
-        let root_mat = Mat4::from_rotation_translation(root_q, root_pos);
+        let s = root_scale.clamp(0.02, 50.0);
+        let root_mat = Mat4::from_scale_rotation_translation(Vec3::splat(s), root_q, root_pos);
         let mut out = Vec::with_capacity(self.cubes.len());
         for bone in &self.root_bones {
-            self.eval_bone(bone, root_mat, bone_overrides_deg, &mut out);
+            self.eval_bone_trs(bone, root_mat, bone_overrides, &mut out);
         }
         out
     }
 
-    fn eval_bone(
+    fn eval_bone_trs(
         &self,
         bone: &CustomBone,
         parent_mat: Mat4,
-        overrides: &BTreeMap<String, Vec3>,
+        overrides: &BTreeMap<String, BoneTrsOverride>,
         out: &mut Vec<PosedCube>,
     ) {
-        let anim_rot = overrides.get(&bone.name).copied().unwrap_or(Vec3::ZERO);
-        let total_rot = euler_deg_to_quat(bone.rest_rotation_deg + anim_rot);
-        let pivot_mat = Mat4::from_translation(bone.origin)
+        let ov = overrides.get(&bone.name).copied().unwrap_or_default();
+        let total_rot = euler_deg_to_quat(bone.rest_rotation_deg + ov.rotation_deg);
+        let safe_scale = Vec3::new(
+            ov.scale.x.clamp(0.01, 20.0),
+            ov.scale.y.clamp(0.01, 20.0),
+            ov.scale.z.clamp(0.01, 20.0),
+        );
+        let pivot_mat = Mat4::from_translation(bone.origin + ov.position)
             * Mat4::from_quat(total_rot)
+            * Mat4::from_scale(safe_scale)
             * Mat4::from_translation(-bone.origin);
         let bone_mat = parent_mat * pivot_mat;
 
@@ -386,7 +439,7 @@ impl CustomModel {
         }
 
         for child in &bone.children {
-            self.eval_bone(child, bone_mat, overrides, out);
+            self.eval_bone_trs(child, bone_mat, overrides, out);
         }
     }
 }
