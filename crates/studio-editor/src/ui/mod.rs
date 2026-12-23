@@ -1334,6 +1334,129 @@ pub struct CustomGameplayConfig {
     pub found_footage_label: String,
 }
 
+/// Configuration for a playable 1st-person POV found-footage horror sequence
+/// (forest highway approach -> deep tunnel exploration -> in-POV locked reveal ->
+/// free escape run -> fake-out relief -> VHS static teleport back inside ->
+/// disoriented beat -> 180° turn-around jumpscare -> end tape).
+/// Persisted in `sequence.extensions["pov_horror"]`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PovHorrorConfig {
+    pub enabled: bool,
+    pub entity_model_name: String,
+    pub entity_rest_pos: [f32; 3],
+    pub start_spawn_pos: [f32; 3],
+    pub start_yaw_deg: f32,
+    pub intro_line: String,
+    pub tunnel_mid_z: f32,
+    pub tunnel_mid_line: String,
+    pub spot_z: f32,
+    pub spot_line: String,
+    pub reveal_trigger_z: f32,
+    pub reveal_line: String,
+    pub reveal_duration_s: f32,
+    pub escape_objective: String,
+    pub escape_exit_z: f32,
+    pub escaped_line: String,
+    pub loop_teleport_pos: [f32; 3],
+    pub loop_confusion_line: String,
+    pub behind_whisper_line: String,
+    pub end_title: String,
+    pub end_subtitle: String,
+}
+
+impl Default for PovHorrorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            entity_model_name: String::new(),
+            entity_rest_pos: [0.0, 64.0, -84.0],
+            start_spawn_pos: [0.5, 64.0, 40.0],
+            start_yaw_deg: 180.0,
+            intro_line: String::new(),
+            tunnel_mid_z: -36.0,
+            tunnel_mid_line: String::new(),
+            spot_z: -62.0,
+            spot_line: String::new(),
+            reveal_trigger_z: -74.5,
+            reveal_line: String::new(),
+            reveal_duration_s: 5.8,
+            escape_objective: "Sal del túnel.".to_string(),
+            escape_exit_z: 14.0,
+            escaped_line: "Uf... eso estuvo cerca.".to_string(),
+            loop_teleport_pos: [0.5, 64.0, -58.0],
+            loop_confusion_line: "¿Qué...? Pero si yo ya había salido...".to_string(),
+            behind_whisper_line: "...¿qué fue eso?".to_string(),
+            end_title: "FIN DE LA CINTA #04".to_string(),
+            end_subtitle: "SEÑAL PERDIDA — TÚNEL KM. 14".to_string(),
+        }
+    }
+}
+
+/// Live Play Mode state machine phase for [`PovHorrorConfig`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PovHorrorPhase {
+    #[default]
+    Approach,
+    RevealLocked,
+    EscapeRun,
+    EscapedRelief,
+    StaticGlitch,
+    LoopConfusion,
+    TurnAndJumpscare,
+    Ended,
+}
+
+/// Transient Play Mode runtime state for a 1st-person POV found-footage horror sequence.
+#[derive(Clone, Debug, Default)]
+pub struct PovHorrorRuntime {
+    pub phase: PovHorrorPhase,
+    pub phase_time_s: f32,
+    pub intro_shown: bool,
+    pub mid_shown: bool,
+    pub spot_shown: bool,
+    pub reveal_roar_played: bool,
+    pub reveal_scream_played: bool,
+    pub teleport_done: bool,
+    pub confusion_shown: bool,
+    pub behind_shown: bool,
+    pub jumpscare_sfx_played: bool,
+    pub anchor_feet: Vec3,
+    pub anchor_yaw_deg: f32,
+    pub caption_text: String,
+    pub caption_remaining_s: f32,
+    pub static_intensity: f32,
+    pub entity_pos_override: Option<Vec3>,
+    pub entity_rot_override: Option<Vec3>,
+    pub locked_pov_cam: Option<(Vec3, f32, f32, f32, f32)>,
+    pub restart_requested: bool,
+}
+
+impl PovHorrorRuntime {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn show_caption(&mut self, text: impl Into<String>, duration_s: f32) {
+        let s = text.into();
+        if !s.trim().is_empty() {
+            self.caption_text = s;
+            self.caption_remaining_s = duration_s.max(0.5);
+        }
+    }
+
+    pub fn is_input_locked(&self) -> bool {
+        matches!(
+            self.phase,
+            PovHorrorPhase::RevealLocked
+                | PovHorrorPhase::StaticGlitch
+                | PovHorrorPhase::LoopConfusion
+                | PovHorrorPhase::TurnAndJumpscare
+                | PovHorrorPhase::Ended
+        )
+    }
+}
+
 /// An imported Blockbench `.bbmodel` placed in the scene.
 #[derive(Clone, Debug)]
 pub struct PlacedModel {
@@ -1512,6 +1635,9 @@ pub struct StudioState {
     pub horror_engine: HorrorEngine,
     /// General project-level Play Mode flashlight & found-footage camcorder HUD configuration.
     pub custom_gameplay: CustomGameplayConfig,
+    /// Optional playable 1st-person POV found-footage horror sequence configuration & live state.
+    pub pov_horror: PovHorrorConfig,
+    pub pov_horror_runtime: PovHorrorRuntime,
     /// Deferred `.bbmodel` placements restored from `sequence.extensions["placed_models"]` awaiting
     /// file load by `studio-engine`.
     pub pending_placed_models_reload: Vec<PlacedModelPersist>,
@@ -1888,6 +2014,8 @@ impl Default for StudioState {
             horror_active: false,
             horror_engine: HorrorEngine::new(IVec3::new(0, 64, 0)),
             custom_gameplay: CustomGameplayConfig::default(),
+            pov_horror: PovHorrorConfig::default(),
+            pov_horror_runtime: PovHorrorRuntime::default(),
             pending_placed_models_reload: Vec::new(),
             entity_preview_texture: None,
             entity_preview_is_real_gpu: false,
@@ -5244,6 +5372,15 @@ impl StudioState {
         } else {
             self.sequence.extensions.remove("custom_gameplay");
         }
+        if self.pov_horror.enabled
+            && let Ok(val) = serde_json::to_value(&self.pov_horror)
+        {
+            self.sequence
+                .extensions
+                .insert("pov_horror".to_string(), val);
+        } else {
+            self.sequence.extensions.remove("pov_horror");
+        }
         let persisted_models: Vec<PlacedModelPersist> = self
             .custom_models
             .iter()
@@ -5447,6 +5584,14 @@ impl StudioState {
         } else {
             self.custom_gameplay = CustomGameplayConfig::default();
         }
+        if let Some(val) = self.sequence.extensions.get("pov_horror")
+            && let Ok(cfg) = serde_json::from_value::<PovHorrorConfig>(val.clone())
+        {
+            self.pov_horror = cfg;
+        } else {
+            self.pov_horror = PovHorrorConfig::default();
+        }
+        self.pov_horror_runtime.reset();
         if let Some(val) = self.sequence.extensions.get("placed_models")
             && let Ok(list) = serde_json::from_value::<Vec<PlacedModelPersist>>(val.clone())
         {

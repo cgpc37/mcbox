@@ -4521,9 +4521,15 @@ fn draw_found_footage_hud_overlay(painter: &egui::Painter, rect: Rect, state: &S
     );
 
     // Top-center active horror mission / objective banner
-    if state.ui_config.hud.show_objective && !state.ui_config.hud.objective_text.trim().is_empty() {
+    if state.pov_horror_runtime.phase != super::PovHorrorPhase::Ended
+        && state.ui_config.hud.show_objective
+        && !state.ui_config.hud.objective_text.trim().is_empty()
+    {
         let obj = state.ui_config.hud.objective_text.trim();
-        let is_urgent = obj.contains("CORRE") || obj.contains("ESCAPA") || obj.contains("RUN");
+        let is_urgent = obj.contains("Sal del túnel")
+            || obj.contains("CORRE")
+            || obj.contains("ESCAPA")
+            || obj.contains("RUN");
         let accent = if is_urgent {
             Color32::from_rgb(235, 58, 52)
         } else {
@@ -4531,7 +4537,7 @@ fn draw_found_footage_hud_overlay(painter: &egui::Painter, rect: Rect, state: &S
         };
         let max_w = (rect.width() * 0.56).clamp(220.0, 560.0);
         let galley = painter.layout(obj.to_string(), FontId::monospace(13.5), Color32::WHITE, max_w - 28.0);
-        let box_w = (galley.size().x + 28.0).max(200.0);
+        let box_w = (galley.size().x + 28.0).max(160.0);
         let box_h = galley.size().y + 18.0;
         let box_rect = Rect::from_center_size(
             Pos2::new(rect.center().x, inner.top() + 44.0 + box_h * 0.5),
@@ -4552,6 +4558,151 @@ fn draw_found_footage_hud_overlay(painter: &egui::Painter, rect: Rect, state: &S
             Pos2::new(box_rect.left() + 14.0, box_rect.top() + 9.0),
             galley,
             if is_urgent { Color32::from_rgb(255, 210, 205) } else { Color32::WHITE },
+        );
+    }
+
+    // Minimal natural found-footage lower-third spoken caption (zero intrusive RPG boxes!)
+    if state.pov_horror_runtime.phase != super::PovHorrorPhase::Ended
+        && state.pov_horror_runtime.caption_remaining_s > 0.01
+        && !state.pov_horror_runtime.caption_text.trim().is_empty()
+    {
+        let fade = (state.pov_horror_runtime.caption_remaining_s / 0.45).clamp(0.0, 1.0);
+        let alpha = (fade * 240.0) as u8;
+        let max_w = (rect.width() * 0.70).clamp(240.0, 680.0);
+        let galley = painter.layout(
+            state.pov_horror_runtime.caption_text.clone(),
+            FontId::proportional(16.0),
+            Color32::from_rgba_unmultiplied(245, 245, 240, alpha),
+            max_w - 28.0,
+        );
+        let box_w = galley.size().x + 28.0;
+        let box_h = galley.size().y + 16.0;
+        let box_rect = Rect::from_center_size(
+            Pos2::new(rect.center().x, inner.bottom() - 44.0 - box_h * 0.5),
+            Vec2::new(box_w, box_h),
+        );
+        painter.rect_filled(
+            box_rect,
+            CornerRadius::same(4),
+            Color32::from_rgba_unmultiplied(4, 5, 7, ((fade * 175.0) as u8).min(200)),
+        );
+        painter.galley(
+            Pos2::new(box_rect.left() + 14.0, box_rect.top() + 8.0),
+            galley,
+            Color32::from_rgba_unmultiplied(246, 246, 242, alpha),
+        );
+    }
+
+    // Procedural full-screen VHS static snow & horizontal tracking tear storm!
+    let static_lvl = state.pov_horror_runtime.static_intensity.clamp(0.0, 1.0);
+    if static_lvl > 0.01 {
+        let clip_painter = painter.with_clip_rect(rect);
+        let base_alpha = (static_lvl * 228.0) as u8;
+        clip_painter.rect_filled(
+            rect,
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(16, 17, 20, base_alpha),
+        );
+        let mut seed = state
+            .play_frame_counter
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407)
+            ^ ((state.pov_horror_runtime.phase_time_s * 1000.0) as u64);
+        let mut next_u32 = || -> u32 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 16) as u32
+        };
+
+        // Flickering snowy horizontal VHS noise blocks & static streaks
+        let stripe_count = (190.0 * static_lvl).round() as usize;
+        for _ in 0..stripe_count {
+            let rx = (next_u32() % 1000) as f32 / 1000.0;
+            let ry = (next_u32() % 1000) as f32 / 1000.0;
+            let rw = 0.04 + ((next_u32() % 420) as f32 / 1000.0);
+            let rh = 1.5 + ((next_u32() % 8) as f32);
+            let shade = 95 + (next_u32() % 155) as u8;
+            let a = ((80.0 + (next_u32() % 165) as f32) * static_lvl).min(245.0) as u8;
+            let bar = Rect::from_min_size(
+                Pos2::new(rect.left() + rx * rect.width(), rect.top() + ry * rect.height()),
+                Vec2::new(rw * rect.width(), rh),
+            );
+            clip_painter.rect_filled(
+                bar,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(shade, shade, shade.saturating_add(4), a),
+            );
+        }
+
+        // Thick rolling VHS tracking tear bands (chromatic RGB offset bars)
+        for band_idx in 0..4 {
+            let speed = 1.4 + band_idx as f32 * 0.55;
+            let y_norm = ((t as f32 * speed + band_idx as f32 * 0.27).fract()).clamp(0.0, 1.0);
+            let bh = (10.0 + (next_u32() % 22) as f32) * static_lvl;
+            let by = rect.top() + y_norm * rect.height();
+            let band_rect = Rect::from_min_size(Pos2::new(rect.left(), by), Vec2::new(rect.width(), bh));
+            clip_painter.rect_filled(
+                band_rect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(220, 226, 232, (145.0 * static_lvl) as u8),
+            );
+            let chroma_rect = Rect::from_min_size(
+                Pos2::new(rect.left(), by + bh * 0.65),
+                Vec2::new(rect.width(), (bh * 0.35).max(2.0)),
+            );
+            clip_painter.rect_filled(
+                chroma_rect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(210, 42, 60, (115.0 * static_lvl) as u8),
+            );
+        }
+    }
+
+    // Found-footage tape-end blackout screen (`PovHorrorPhase::Ended`)
+    if state.pov_horror_runtime.phase == super::PovHorrorPhase::Ended {
+        let clip_painter = painter.with_clip_rect(rect);
+        clip_painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(3, 3, 5));
+        // Subtle VHS scanlines
+        let mut sy = rect.top();
+        while sy < rect.bottom() {
+            clip_painter.line_segment(
+                [Pos2::new(rect.left(), sy), Pos2::new(rect.right(), sy)],
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 10)),
+            );
+            sy += 4.0;
+        }
+        let title = if state.pov_horror.end_title.trim().is_empty() {
+            "FIN DE LA CINTA #04"
+        } else {
+            state.pov_horror.end_title.trim()
+        };
+        let sub = if state.pov_horror.end_subtitle.trim().is_empty() {
+            "SEÑAL PERDIDA"
+        } else {
+            state.pov_horror.end_subtitle.trim()
+        };
+        let c = rect.center();
+        clip_painter.text(
+            Pos2::new(c.x, c.y - 24.0),
+            Align2::CENTER_CENTER,
+            title,
+            FontId::monospace(28.0),
+            Color32::from_rgb(236, 236, 232),
+        );
+        clip_painter.text(
+            Pos2::new(c.x, c.y + 12.0),
+            Align2::CENTER_CENTER,
+            sub,
+            FontId::monospace(14.0),
+            Color32::from_rgb(196, 62, 58),
+        );
+        clip_painter.text(
+            Pos2::new(c.x, c.y + 56.0),
+            Align2::CENTER_CENTER,
+            "[R] Reiniciar cinta    |    [Shift+F5] Volver al Editor",
+            FontId::monospace(13.0),
+            Color32::from_rgb(150, 155, 160),
         );
     }
 }

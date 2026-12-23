@@ -1036,6 +1036,7 @@ pub struct McRustStudioHost {
     horror_mirror_model: studio_rigging::CustomModel,
     horror_flashlight_light_cells: Vec<IVec3>,
     horror_stage_applied: bool,
+    pov_horror_was_in_play: bool,
     dungeons_chest_demo_staged: bool,
 
     physics_demo_elapsed: u32,
@@ -1249,6 +1250,7 @@ impl McRustStudioHost {
             .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::WoodenCrate)),
             horror_flashlight_light_cells: Vec::new(),
             horror_stage_applied: false,
+            pov_horror_was_in_play: false,
             dungeons_autoplay_elapsed: 0,
             dungeons_last_elapsed_s: 0.0,
             dungeons_last_creeper_fusing: false,
@@ -11987,6 +11989,19 @@ impl McRustStudioHost {
                     }
                     self.world_camera_initialized = true;
                 }
+                if let Some(pov_val) = params.get("pov_horror")
+                    && let Ok(cfg) =
+                        serde_json::from_value::<studio_editor::ui::PovHorrorConfig>(pov_val.clone())
+                {
+                    self.state.pov_horror = cfg;
+                    self.state.pov_horror_runtime.reset();
+                }
+                if let Some(stage) = params
+                    .get("pov_stage")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    self.jump_pov_horror_stage(stage, bridge);
+                }
                 self.state.sync_extensions_to_sequence();
                 Ok(serde_json::json!({
                     "ok": true,
@@ -11994,6 +12009,8 @@ impl McRustStudioHost {
                     "flashlight_enabled": self.state.custom_gameplay.flashlight_enabled,
                     "flashlight_on": self.state.custom_gameplay.flashlight_on,
                     "found_footage_hud": self.state.custom_gameplay.found_footage_hud,
+                    "pov_horror_enabled": self.state.pov_horror.enabled,
+                    "pov_phase": format!("{:?}", self.state.pov_horror_runtime.phase),
                     "world_spawn": self.state.world_spawn.to_array(),
                 }))
             }
@@ -12034,6 +12051,475 @@ impl McRustStudioHost {
                 }))
             }
             other => Err(format!("Unknown Studio RPC method `{other}`")),
+        }
+    }
+
+    /// Advances a configured 1st-person POV found-footage horror sequence (`state.pov_horror`)
+    /// during live Play Mode: free forest-highway & tunnel approach -> locked in-POV reveal
+    /// (with flashlight in hand) -> immediate release for escape sprint -> outside relief ->
+    /// sudden VHS static storm & silent teleport back deep inside the tunnel -> confused beat ->
+    /// 180° POV whip-turn point-blank jumpscare -> end-of-tape screen.
+    fn step_pov_horror_runtime(&mut self, bridge: &mut StudioGameBridge<'_, '_>, dt: f32) {
+        use studio_editor::ui::PovHorrorPhase;
+
+        let is_play = self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon;
+        if !self.state.pov_horror.enabled {
+            self.pov_horror_was_in_play = is_play;
+            return;
+        }
+        if !is_play {
+            if self.pov_horror_was_in_play {
+                self.state.pov_horror_runtime.reset();
+            }
+            self.pov_horror_was_in_play = false;
+            return;
+        }
+
+        let just_entered = !self.pov_horror_was_in_play;
+        self.pov_horror_was_in_play = true;
+
+        if just_entered || self.state.pov_horror_runtime.restart_requested {
+            self.state.pov_horror_runtime.reset();
+            let cfg = self.state.pov_horror.clone();
+            let spawn = Vec3::from_array(cfg.start_spawn_pos);
+            self.state.world_spawn = spawn;
+            self.state.sequence.playing = false;
+            self.state.sequence.current_time = 5.0;
+            self.state.custom_gameplay.flashlight_on = true;
+            self.state.ui_config.hud.objective_text.clear();
+            self.state.ui_config.hud.show_objective = false;
+            if bridge.is_in_world() {
+                bridge.set_player_pose(
+                    spawn.as_dvec3(),
+                    cfg.start_yaw_deg,
+                    0.0,
+                    Some(DVec3::ZERO),
+                );
+                bridge.clear_held_inputs();
+            }
+            if !cfg.intro_line.trim().is_empty() {
+                self.state
+                    .pov_horror_runtime
+                    .show_caption(cfg.intro_line, 4.6);
+                self.state.pov_horror_runtime.intro_shown = true;
+            }
+            return;
+        }
+
+        let cfg = self.state.pov_horror.clone();
+        let rt = &mut self.state.pov_horror_runtime;
+        rt.phase_time_s += dt.clamp(0.0, 0.1);
+        if rt.caption_remaining_s > 0.0 {
+            rt.caption_remaining_s = (rt.caption_remaining_s - dt).max(0.0);
+        }
+
+        let (player_pos, player_yaw, _player_pitch) = bridge
+            .player_pose()
+            .map(|(p, y, pt)| (p.as_vec3(), y, pt))
+            .unwrap_or((Vec3::from_array(cfg.start_spawn_pos), cfg.start_yaw_deg, 0.0));
+        let entity_rest = Vec3::from_array(cfg.entity_rest_pos);
+
+        match rt.phase {
+            PovHorrorPhase::Approach => {
+                rt.locked_pov_cam = None;
+                rt.static_intensity = 0.0;
+                rt.entity_pos_override = None;
+                rt.entity_rot_override = None;
+                self.state.sequence.playing = false;
+                self.state.sequence.current_time = 5.0;
+
+                if !rt.mid_shown && player_pos.z <= cfg.tunnel_mid_z {
+                    rt.mid_shown = true;
+                    rt.show_caption(cfg.tunnel_mid_line.clone(), 4.2);
+                    bridge.play_mc_sound("minecraft:ambient.cave", None, 0.65, 0.85);
+                }
+                if !rt.spot_shown && player_pos.z <= cfg.spot_z {
+                    rt.spot_shown = true;
+                    rt.show_caption(cfg.spot_line.clone(), 3.6);
+                    bridge.play_mc_sound("minecraft:ambient.cave", None, 0.80, 0.72);
+                }
+                if player_pos.z <= cfg.reveal_trigger_z {
+                    rt.phase = PovHorrorPhase::RevealLocked;
+                    rt.phase_time_s = 0.0;
+                    rt.anchor_feet = player_pos;
+                    rt.anchor_yaw_deg = player_yaw;
+                    rt.reveal_roar_played = false;
+                    rt.reveal_scream_played = false;
+                    bridge.clear_held_inputs();
+                    bridge.play_mc_sound("minecraft:ambient.cave", None, 0.95, 0.65);
+                }
+            }
+            PovHorrorPhase::RevealLocked => {
+                bridge.clear_held_inputs();
+                let dur = cfg.reveal_duration_s.max(3.5);
+                let t = rt.phase_time_s;
+                let progress = (t / dur).clamp(0.0, 1.0);
+                // Scrub the woman's articulated bone TRS reveal (`5.0s` hunched -> `10.6s` twisted + stretched!)
+                self.state.sequence.playing = false;
+                self.state.sequence.current_time = 5.0 + f64::from(progress) * 5.6;
+
+                let eye_base = rt.anchor_feet + Vec3::new(0.0, 1.62, 0.0);
+                let aim_target = entity_rest + Vec3::new(0.0, 2.18, 0.0);
+                let fwd = (aim_target - eye_base).normalize_or(Vec3::NEG_Z);
+                let (target_yaw, target_pitch) = forward_to_horizon_yaw_pitch(fwd);
+
+                // Smoothly lock player's own POV onto the figure (NEVER cutting outside their head!)
+                let blend = (t / 0.65).clamp(0.0, 1.0);
+                let smooth = blend * blend * (3.0 - 2.0 * blend);
+                let mut dyaw = (target_yaw - rt.anchor_yaw_deg).rem_euclid(360.0);
+                if dyaw > 180.0 {
+                    dyaw -= 360.0;
+                }
+                let base_yaw = rt.anchor_yaw_deg + dyaw * smooth;
+                let base_pitch = target_pitch * smooth;
+
+                // Subtle frightened camcorder breathing, hand tremor & optical zoom during the twist
+                let terror = ((t - 1.7) / 1.4).clamp(0.0, 1.0);
+                let shake_x = (t * 27.0).sin() * 0.55 * terror;
+                let shake_y = (t * 33.0).cos() * 0.42 * terror;
+                let roll = (t * 2.1).sin() * 1.4 - 4.2 * terror;
+                let zoom_in = ((t - 1.2) / 1.6).clamp(0.0, 1.0);
+                let zoom_smooth = zoom_in * zoom_in * (3.0 - 2.0 * zoom_in);
+                let fov = 72.0 - 30.0 * zoom_smooth + (t * 19.0).sin() * 0.8 * terror;
+
+                rt.locked_pov_cam = Some((
+                    eye_base + Vec3::new(0.0, (t * 2.2).sin() * 0.014, 0.0),
+                    base_yaw + shake_x,
+                    base_pitch + shake_y,
+                    roll,
+                    fov,
+                ));
+                rt.static_intensity = if t > 1.85 && t < 2.20 {
+                    0.22
+                } else if t > 3.55 && t < 3.85 {
+                    0.18
+                } else {
+                    0.0
+                };
+                bridge.set_player_pose(
+                    rt.anchor_feet.as_dvec3(),
+                    base_yaw,
+                    base_pitch,
+                    Some(DVec3::ZERO),
+                );
+
+                if !rt.reveal_roar_played && t >= 1.85 {
+                    rt.reveal_roar_played = true;
+                    bridge.play_mc_sound("minecraft:entity.warden.roar", None, 0.95, 0.72);
+                    rt.show_caption(cfg.reveal_line.clone(), 2.8);
+                }
+                if !rt.reveal_scream_played && t >= 3.45 {
+                    rt.reveal_scream_played = true;
+                    bridge.play_mc_sound("minecraft:entity.enderman.scream", None, 0.95, 0.68);
+                }
+
+                if t >= dur {
+                    // Release POV & movement IMMEDIATELY so player can run out of the tunnel!
+                    rt.phase = PovHorrorPhase::EscapeRun;
+                    rt.phase_time_s = 0.0;
+                    rt.locked_pov_cam = None;
+                    rt.static_intensity = 0.0;
+                    self.state.sequence.current_time = 10.6;
+                    self.state.ui_config.hud.objective_text = cfg.escape_objective.clone();
+                    self.state.ui_config.hud.show_objective =
+                        !cfg.escape_objective.trim().is_empty();
+                    bridge.set_player_pose(
+                        rt.anchor_feet.as_dvec3(),
+                        target_yaw,
+                        0.0,
+                        Some(DVec3::ZERO),
+                    );
+                }
+            }
+            PovHorrorPhase::EscapeRun => {
+                rt.locked_pov_cam = None;
+                rt.static_intensity = 0.0;
+                self.state.sequence.playing = false;
+                self.state.sequence.current_time = 10.6;
+
+                // Keep the entity stalking ominously down the tunnel behind the fleeing player
+                let cur_ent = rt.entity_pos_override.unwrap_or(entity_rest);
+                let target_z = (player_pos.z - 17.5).clamp(entity_rest.z, 0.5);
+                let next_z = if cur_ent.z < target_z {
+                    (cur_ent.z + dt * 5.2).min(target_z)
+                } else {
+                    cur_ent.z
+                };
+                rt.entity_pos_override = Some(Vec3::new(0.0, entity_rest.y, next_z));
+                rt.entity_rot_override = Some(Vec3::ZERO);
+
+                if player_pos.z >= cfg.escape_exit_z {
+                    rt.phase = PovHorrorPhase::EscapedRelief;
+                    rt.phase_time_s = 0.0;
+                    rt.entity_pos_override = None;
+                    rt.entity_rot_override = None;
+                    self.state.ui_config.hud.show_objective = false;
+                    self.state.ui_config.hud.objective_text.clear();
+                    rt.show_caption(cfg.escaped_line.clone(), 2.5);
+                }
+            }
+            PovHorrorPhase::EscapedRelief => {
+                rt.locked_pov_cam = None;
+                rt.static_intensity = 0.0;
+                if rt.phase_time_s >= 2.35 {
+                    rt.phase = PovHorrorPhase::StaticGlitch;
+                    rt.phase_time_s = 0.0;
+                    rt.teleport_done = false;
+                    bridge.clear_held_inputs();
+                    bridge.play_mc_sound("minecraft:entity.enderman.scream", None, 0.85, 0.45);
+                }
+            }
+            PovHorrorPhase::StaticGlitch => {
+                bridge.clear_held_inputs();
+                let t = rt.phase_time_s;
+                rt.static_intensity = if t < 0.30 {
+                    (t / 0.30).clamp(0.0, 1.0)
+                } else if t < 0.85 {
+                    1.0
+                } else {
+                    (1.0 - (t - 0.85) / 0.35).clamp(0.0, 1.0)
+                };
+
+                if !rt.teleport_done && t >= 0.52 {
+                    rt.teleport_done = true;
+                    let tp = Vec3::from_array(cfg.loop_teleport_pos);
+                    rt.anchor_feet = tp;
+                    rt.anchor_yaw_deg = 0.0; // Facing South (+Z) down the dark tunnel
+                    bridge.set_player_pose(tp.as_dvec3(), 0.0, 0.0, Some(DVec3::ZERO));
+                    rt.locked_pov_cam = Some((tp + Vec3::new(0.0, 1.62, 0.0), 0.0, 0.0, 0.0, 72.0));
+                    // Silently place La Figura RIGHT BEHIND the player's back in terror pose!
+                    self.state.sequence.current_time = 10.6;
+                    rt.entity_pos_override = Some(Vec3::new(tp.x, tp.y, tp.z - 2.30));
+                    rt.entity_rot_override = Some(Vec3::ZERO);
+                    bridge.play_mc_sound("minecraft:ambient.cave", None, 1.0, 0.55);
+                }
+
+                if t >= 1.20 {
+                    rt.phase = PovHorrorPhase::LoopConfusion;
+                    rt.phase_time_s = 0.0;
+                    rt.static_intensity = 0.0;
+                    rt.confusion_shown = false;
+                    rt.behind_shown = false;
+                }
+            }
+            PovHorrorPhase::LoopConfusion => {
+                bridge.clear_held_inputs();
+                let t = rt.phase_time_s;
+                let tp = Vec3::from_array(cfg.loop_teleport_pos);
+                let eye = tp + Vec3::new(0.0, 1.62 + (t * 2.5).sin() * 0.015, 0.0);
+                // Confused natural glance left then right down the dark tunnel ahead
+                let glance_yaw = if t < 1.3 {
+                    -(t / 1.3 * std::f32::consts::PI).sin() * 16.0
+                } else if t < 2.5 {
+                    ((t - 1.3) / 1.2 * std::f32::consts::PI).sin() * 14.0
+                } else {
+                    0.0
+                };
+                rt.locked_pov_cam = Some((eye, glance_yaw, 1.5, glance_yaw * 0.06, 72.0));
+                rt.static_intensity = 0.0;
+                self.state.sequence.current_time = 10.6;
+                rt.entity_pos_override = Some(Vec3::new(tp.x, tp.y, tp.z - 2.30));
+                rt.entity_rot_override = Some(Vec3::ZERO);
+
+                if !rt.confusion_shown && t >= 0.15 {
+                    rt.confusion_shown = true;
+                    rt.show_caption(cfg.loop_confusion_line.clone(), 2.0);
+                }
+                if !rt.behind_shown && t >= 2.25 {
+                    rt.behind_shown = true;
+                    bridge.play_mc_sound("minecraft:ambient.cave", None, 1.0, 0.62);
+                    rt.show_caption(cfg.behind_whisper_line.clone(), 0.9);
+                }
+                if t >= 3.15 {
+                    rt.phase = PovHorrorPhase::TurnAndJumpscare;
+                    rt.phase_time_s = 0.0;
+                    rt.jumpscare_sfx_played = false;
+                }
+            }
+            PovHorrorPhase::TurnAndJumpscare => {
+                bridge.clear_held_inputs();
+                let t = rt.phase_time_s;
+                let tp = Vec3::from_array(cfg.loop_teleport_pos);
+                let eye = tp + Vec3::new(0.0, 1.62, 0.0);
+                self.state.sequence.current_time = 10.6;
+
+                // 0.0..0.46s: Snappy 180° POV whip-turn straight into La Figura standing inches behind you!
+                let turn_u = (t / 0.46).clamp(0.0, 1.0);
+                let turn_s = turn_u * turn_u * (3.0 - 2.0 * turn_u);
+                let base_yaw = 180.0 * turn_s;
+                let base_pitch = -13.0 * turn_s;
+
+                // 0.46..1.95s: Point-blank jumpscare lunge directly at the lens!
+                let lunge_u = ((t - 0.46) / 0.95).clamp(0.0, 1.0);
+                let ent_z = (tp.z - 2.30) + lunge_u * 0.95;
+                let ent_y = tp.y - 0.15 * lunge_u;
+                rt.entity_pos_override = Some(Vec3::new(tp.x, ent_y, ent_z));
+                rt.entity_rot_override = Some(Vec3::ZERO);
+
+                let shake_amp = if t > 0.44 { 4.8 } else { 0.8 };
+                let shake_yaw = (t * 62.0).sin() * shake_amp;
+                let shake_pitch = (t * 74.0).cos() * (shake_amp * 0.72);
+                let roll = (t * 48.0).sin() * (shake_amp * 1.35);
+                let fov = 72.0 - 20.0 * turn_s - 6.0 * lunge_u;
+
+                rt.locked_pov_cam = Some((eye, base_yaw + shake_yaw, base_pitch + shake_pitch, roll, fov));
+                rt.static_intensity = if t >= 1.90 {
+                    ((t - 1.90) / 0.25).clamp(0.0, 1.0)
+                } else if t > 0.50 && ((t * 28.0).sin() > 0.55) {
+                    0.32
+                } else {
+                    0.0
+                };
+
+                if !rt.jumpscare_sfx_played && t >= 0.42 {
+                    rt.jumpscare_sfx_played = true;
+                    rt.caption_remaining_s = 0.0;
+                    bridge.play_mc_sound("minecraft:entity.warden.roar", None, 1.0, 0.80);
+                    bridge.play_mc_sound("minecraft:entity.enderman.scream", None, 1.0, 0.72);
+                }
+                if t >= 2.25 {
+                    rt.phase = PovHorrorPhase::Ended;
+                    rt.phase_time_s = 0.0;
+                    rt.static_intensity = 0.0;
+                    rt.caption_remaining_s = 0.0;
+                    self.state.ui_config.hud.show_objective = false;
+                }
+            }
+            PovHorrorPhase::Ended => {
+                bridge.clear_held_inputs();
+                rt.static_intensity = 0.0;
+                rt.caption_remaining_s = 0.0;
+            }
+        }
+    }
+
+    /// Jumps a configured `PovHorrorConfig` directly to a named verification beat via ACP
+    /// (`start|tunnel_mid|spot_woman|reveal_climax|escaped_relief|static_glitch|loop_confusion|jumpscare|ended`).
+    fn jump_pov_horror_stage(&mut self, stage: &str, bridge: &mut StudioGameBridge<'_, '_>) {
+        use studio_editor::ui::PovHorrorPhase;
+
+        if !self.state.pov_horror.enabled {
+            return;
+        }
+        let cfg = self.state.pov_horror.clone();
+        let entity_rest = Vec3::from_array(cfg.entity_rest_pos);
+        let tp = Vec3::from_array(cfg.loop_teleport_pos);
+        let rt = &mut self.state.pov_horror_runtime;
+        rt.reset();
+        self.state.custom_gameplay.flashlight_on = true;
+        self.state.sequence.playing = false;
+
+        match stage.trim().to_ascii_lowercase().as_str() {
+            "start" => {
+                let sp = Vec3::from_array(cfg.start_spawn_pos);
+                rt.phase = PovHorrorPhase::Approach;
+                self.state.sequence.current_time = 5.0;
+                self.state.ui_config.hud.show_objective = false;
+                rt.show_caption(cfg.intro_line.clone(), 4.5);
+                rt.intro_shown = true;
+                if bridge.is_in_world() {
+                    bridge.set_player_pose(sp.as_dvec3(), cfg.start_yaw_deg, 0.0, Some(DVec3::ZERO));
+                }
+            }
+            "tunnel_mid" => {
+                let p = Vec3::new(0.5, 64.0, cfg.tunnel_mid_z);
+                rt.phase = PovHorrorPhase::Approach;
+                rt.intro_shown = true;
+                rt.mid_shown = true;
+                self.state.sequence.current_time = 5.0;
+                self.state.ui_config.hud.show_objective = false;
+                rt.show_caption(cfg.tunnel_mid_line.clone(), 4.5);
+                if bridge.is_in_world() {
+                    bridge.set_player_pose(p.as_dvec3(), 180.0, 0.0, Some(DVec3::ZERO));
+                }
+            }
+            "spot_woman" => {
+                let p = Vec3::new(0.5, 64.0, cfg.reveal_trigger_z + 4.5);
+                rt.phase = PovHorrorPhase::Approach;
+                rt.intro_shown = true;
+                rt.mid_shown = true;
+                rt.spot_shown = true;
+                self.state.sequence.current_time = 5.0;
+                self.state.ui_config.hud.show_objective = false;
+                rt.show_caption(cfg.spot_line.clone(), 4.5);
+                if bridge.is_in_world() {
+                    bridge.set_player_pose(p.as_dvec3(), 180.0, 0.0, Some(DVec3::ZERO));
+                }
+            }
+            "reveal_climax" => {
+                let anchor = Vec3::new(0.25, 64.0, cfg.reveal_trigger_z - 1.5);
+                rt.phase = PovHorrorPhase::RevealLocked;
+                rt.phase_time_s = (cfg.reveal_duration_s - 0.6).max(3.6);
+                rt.anchor_feet = anchor;
+                rt.anchor_yaw_deg = 180.0;
+                rt.reveal_roar_played = true;
+                rt.reveal_scream_played = true;
+                self.state.sequence.current_time = 10.4;
+                rt.show_caption(cfg.reveal_line.clone(), 4.0);
+                let eye = anchor + Vec3::new(0.0, 1.62, 0.0);
+                let aim = entity_rest + Vec3::new(0.0, 2.15, 0.0);
+                let (yaw, pitch) = forward_to_horizon_yaw_pitch((aim - eye).normalize_or(Vec3::NEG_Z));
+                rt.locked_pov_cam = Some((eye, yaw, pitch, -4.0, 42.0));
+                if bridge.is_in_world() {
+                    bridge.set_player_pose(anchor.as_dvec3(), yaw, pitch, Some(DVec3::ZERO));
+                }
+            }
+            "escaped_relief" => {
+                let p = Vec3::new(0.5, 64.0, cfg.escape_exit_z + 4.0);
+                rt.phase = PovHorrorPhase::EscapedRelief;
+                rt.phase_time_s = 0.2;
+                self.state.ui_config.hud.show_objective = false;
+                rt.show_caption(cfg.escaped_line.clone(), 4.0);
+                if bridge.is_in_world() {
+                    bridge.set_player_pose(p.as_dvec3(), 0.0, 0.0, Some(DVec3::ZERO));
+                }
+            }
+            "static_glitch" => {
+                rt.phase = PovHorrorPhase::StaticGlitch;
+                rt.phase_time_s = 0.62;
+                rt.teleport_done = true;
+                rt.static_intensity = 0.96;
+                rt.anchor_feet = tp;
+                rt.locked_pov_cam = Some((tp + Vec3::new(0.0, 1.62, 0.0), 0.0, 0.0, 0.0, 72.0));
+                if bridge.is_in_world() {
+                    bridge.set_player_pose(tp.as_dvec3(), 0.0, 0.0, Some(DVec3::ZERO));
+                }
+            }
+            "loop_confusion" => {
+                rt.phase = PovHorrorPhase::LoopConfusion;
+                rt.phase_time_s = 0.8;
+                rt.confusion_shown = true;
+                rt.anchor_feet = tp;
+                rt.locked_pov_cam = Some((tp + Vec3::new(0.0, 1.62, 0.0), -10.0, 1.5, -0.8, 72.0));
+                rt.entity_pos_override = Some(Vec3::new(tp.x, tp.y, tp.z - 2.30));
+                rt.entity_rot_override = Some(Vec3::ZERO);
+                self.state.sequence.current_time = 10.6;
+                rt.show_caption(cfg.loop_confusion_line.clone(), 4.0);
+                if bridge.is_in_world() {
+                    bridge.set_player_pose(tp.as_dvec3(), -10.0, 1.5, Some(DVec3::ZERO));
+                }
+            }
+            "jumpscare" => {
+                rt.phase = PovHorrorPhase::TurnAndJumpscare;
+                rt.phase_time_s = 0.92;
+                rt.jumpscare_sfx_played = true;
+                rt.anchor_feet = tp;
+                rt.locked_pov_cam = Some((tp + Vec3::new(0.0, 1.62, 0.0), 180.0, -13.0, -5.0, 48.0));
+                rt.entity_pos_override = Some(Vec3::new(tp.x, tp.y - 0.08, tp.z - 1.65));
+                rt.entity_rot_override = Some(Vec3::ZERO);
+                rt.static_intensity = 0.14;
+                self.state.sequence.current_time = 10.6;
+                if bridge.is_in_world() {
+                    bridge.set_player_pose(tp.as_dvec3(), 180.0, -13.0, Some(DVec3::ZERO));
+                }
+            }
+            "ended" => {
+                rt.phase = PovHorrorPhase::Ended;
+                rt.phase_time_s = 1.0;
+                rt.static_intensity = 0.0;
+                self.state.ui_config.hud.show_objective = false;
+            }
+            _ => {}
         }
     }
 
@@ -14099,6 +14585,26 @@ impl McRustStudioHost {
                 show_player_body: false,
             });
         } else if is_play
+            && self.state.pov_horror.enabled
+            && let Some((eye_pos, yaw, pitch, roll, fov_deg)) =
+                self.state.pov_horror_runtime.locked_pov_cam
+        {
+            main_cam_pos = eye_pos.as_dvec3();
+            let (r, u) = horizon_camera_right_up(yaw, pitch);
+            main_cam_right = r;
+            main_cam_up = u;
+            inject.suppress_vanilla_hud = true;
+            inject.camera_override = Some(StudioCameraOverride {
+                position: main_cam_pos,
+                yaw,
+                pitch,
+                roll,
+                fov_degrees: fov_deg.clamp(30.0, 105.0),
+                hide_hud: true,
+                hide_hand: false,
+                show_player_body: false,
+            });
+        } else if is_play
             && self.state.active_cutscene_remaining_s > 0.0
             && self.state.active_cutscene_lock_camera
         {
@@ -15599,12 +16105,14 @@ impl McRustStudioHost {
             } else {
                 1.0
             };
+            let follow_live_player =
+                is_play && self.state.pov_horror_runtime.locked_pov_cam.is_none();
             inject.spotlight = Some(StudioSpotlight {
                 position: main_cam_pos + (main_cam_right * 0.16 - main_cam_up * 0.12).as_dvec3(),
                 direction: main_cam_fwd,
-                follow_camera: is_play,
+                follow_camera: follow_live_player,
                 camera_offset: [0.20, -0.14, 0.12],
-                range: 40.0,
+                range: 42.0,
                 inner_cos: 18.0_f32.to_radians().cos(),
                 outer_cos: 42.0_f32.to_radians().cos(),
                 color: [0.97, 0.98, 1.0],
@@ -15619,6 +16127,20 @@ impl McRustStudioHost {
                 14.0,
                 0.78 * fl_flicker,
             ));
+        }
+
+        // Point-blank strobe face-flash during POV Jumpscare climax!
+        if is_play
+            && self.state.pov_horror.enabled
+            && self.state.pov_horror_runtime.phase == studio_editor::ui::PovHorrorPhase::TurnAndJumpscare
+        {
+            let flash_pos = main_cam_pos + (main_cam_fwd * 1.1).as_dvec3();
+            let col_hex = if (self.elapsed_time * 28.0).sin() > 0.0 {
+                0x00D8_ECFF
+            } else {
+                0x00FF_2A38
+            };
+            raw_light_sources.push(([flash_pos.x, flash_pos.y, flash_pos.z], col_hex, 8.0, 1.65));
         }
 
         if !raw_light_sources.is_empty() {
@@ -16078,8 +16600,20 @@ impl McRustStudioHost {
             && !self.state.dungeons_active
         {
             let breathe_y = (self.elapsed_time * 1.8).sin() * 0.005;
+            let scared_tremor = if self.state.pov_horror.enabled
+                && matches!(
+                    self.state.pov_horror_runtime.phase,
+                    studio_editor::ui::PovHorrorPhase::RevealLocked
+                        | studio_editor::ui::PovHorrorPhase::TurnAndJumpscare
+                ) {
+                0.011
+            } else {
+                0.0
+            };
+            let trem_x = (self.elapsed_time * 43.0).sin() * scared_tremor;
+            let trem_y = (self.elapsed_time * 51.0).cos() * scared_tremor;
             let fl_scale = 0.94;
-            let fl_pos = Vec3::new(0.285, -0.22 + breathe_y, -0.74);
+            let fl_pos = Vec3::new(0.285 + trem_x, -0.22 + breathe_y + trem_y, -0.74);
             let fl_rot = Vec3::new(-5.0, 13.0, -4.0);
             let mut fl_cubes =
                 self.horror_flashlight_model
@@ -16118,10 +16652,25 @@ impl McRustStudioHost {
         let fl_inner_cos = 18.0_f32.to_radians().cos();
         let fl_outer_cos = 44.0_f32.to_radians().cos();
         for (idx, placed) in self.state.custom_models.iter().enumerate() {
-            let (world_pos, world_rot_deg) = self
+            let (mut world_pos, mut world_rot_deg) = self
                 .state
                 .evaluate_custom_model_world_pose(idx, eval_time_s)
                 .unwrap_or((placed.position, placed.rotation_deg));
+            if is_play
+                && self.state.pov_horror.enabled
+                && !self.state.pov_horror.entity_model_name.is_empty()
+                && placed
+                    .model
+                    .name
+                    .eq_ignore_ascii_case(&self.state.pov_horror.entity_model_name)
+            {
+                if let Some(p_ov) = self.state.pov_horror_runtime.entity_pos_override {
+                    world_pos = p_ov;
+                }
+                if let Some(r_ov) = self.state.pov_horror_runtime.entity_rot_override {
+                    world_rot_deg = r_ov;
+                }
+            }
             let mut bone_trs: BTreeMap<String, studio_rigging::BoneTrsOverride> = BTreeMap::new();
             for (bname, btrack) in &placed.bone_tracks {
                 bone_trs.insert(
@@ -17780,7 +18329,35 @@ impl StudioHost for McRustStudioHost {
                 }
             }
 
-            // General project-level Play Mode tactical flashlight toggle (`[T]`)
+            // General project-level Play Mode tactical flashlight toggle (`[T]`) & POV Horror `[R]` restart
+            if !self.state.horror_active
+                && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+                && self.state.pov_horror.enabled
+            {
+                if *code == KeyCode::KeyR
+                    && self.state.pov_horror_runtime.phase == studio_editor::ui::PovHorrorPhase::Ended
+                {
+                    if pressed && !repeat {
+                        self.state.pov_horror_runtime.restart_requested = true;
+                        self.audio.play(StudioSfx::UiClick);
+                    }
+                    return true;
+                }
+                if self.state.pov_horror_runtime.is_input_locked()
+                    && matches!(
+                        code,
+                        KeyCode::KeyW
+                            | KeyCode::KeyA
+                            | KeyCode::KeyS
+                            | KeyCode::KeyD
+                            | KeyCode::Space
+                            | KeyCode::ShiftLeft
+                            | KeyCode::ControlLeft
+                    )
+                {
+                    return true;
+                }
+            }
             if !self.state.horror_active
                 && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
                 && self.state.custom_gameplay.flashlight_enabled
@@ -18975,6 +19552,8 @@ impl StudioHost for McRustStudioHost {
 
         // 6b. Synchronize bidirectional trap floor break/restore for Cave Fall Short
         self.step_cave_fall_runtime(bridge);
+        // 6b2. Advance 1st-person POV Found-Footage Horror sequence when active in Play Mode
+        self.step_pov_horror_runtime(bridge, safe_dt);
         // 6c. Synchronize async audio decoding, legal local MC sound importer & multi-track timeline playback
         self.sync_audio_timeline_and_assets(bridge);
 
