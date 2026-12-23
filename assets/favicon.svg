@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 64 64" fill="none">
+  <!-- High-contrast favicon optimized for 16x16 & 32x32 browser tabs -->
+  <path d="M32 25L61 41.5L32 58L3 41.5L32 25Z" fill="#343A46" stroke="#576073" stroke-width="2" stroke-linejoin="round"/>
+  <line x1="17" y1="33.5" x2="47" y2="49.5" stroke="#EF4444" stroke-width="2.6"/>
+  <line x1="47" y1="33.5" x2="17" y2="49.5" stroke="#22C55E" stroke-width="2.6"/>
+  <path d="M32 7L51 18L32 29L13 18L32 7Z" fill="#68CA44"/>
+  <path d="M13 18L32 29V49L13 38V18Z" fill="#8A6143"/>
+  <path d="M13 18L32 29V36L13 25V18Z" fill="#4FA633"/>
+  <path d="M51 18L32 29V49L51 38V18Z" fill="#6B4931"/>
+  <path d="M51 18L32 29V36L51 25V18Z" fill="#3C8425"/>
+  <path d="M32 6.5L51.5 17.8V38.2L32 49.5L12.5 38.2V17.8L32 6.5Z" stroke="#FF9924" stroke-width="3.6" stroke-linejoin="round"/>
+</svg>

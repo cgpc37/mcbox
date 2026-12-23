@@ -1,5 +1,232 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<p align="center">
+  <img src="assets/branding/mcbox_banner.svg" alt="MCBOX — Open-Source Real-Time Voxel Animation, Cinematics & Game Studio in Rust" width="100%" />
+</p>
 
-# minecraft rust animation engine
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-10b981.svg?style=flat-square" alt="License: MIT" /></a>
+  <img src="https://img.shields.io/badge/Rust-Edition%202024-ea580c.svg?style=flat-square&logo=rust" alt="Rust Edition 2024" />
+  <img src="https://img.shields.io/badge/Renderer-wgpu%20%2B%20Horizon-38bdf8.svg?style=flat-square" alt="wgpu + Horizon" />
+  <img src="https://img.shields.io/badge/UI-egui__dock%200.23-6366f1.svg?style=flat-square" alt="egui_dock" />
+  <img src="https://img.shields.io/badge/AI%20Bridge-ACP%20%2F%20MCP%20(37%20tools)-a78bfa.svg?style=flat-square" alt="ACP / MCP 37 Tools" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20x64-475569.svg?style=flat-square" alt="Windows x64" />
+</p>
 
-Created in [T3 Code](https://t3.codes).
+<p align="center">
+  <a href="#key-features">Features</a> ·
+  <a href="#workspace-architecture">Architecture</a> ·
+  <a href="#getting-started">Getting Started</a> ·
+  <a href="#controls--shortcuts">Controls</a> ·
+  <a href="#live-acp--mcp-ai-integration">ACP / MCP AI</a> ·
+  <a href="#license--legal-notices">License</a>
+</p>
+
+---
+
+**MCBOX** is an open-source, GPU-native **voxel animation, cinematics, world-building, and interactive game studio** written in **Rust**. It embeds the real-time [Horizon](https://github.com/horizon-rust/horizon) Minecraft 26.3 engine directly in-process inside a Blender-inspired `egui_dock` multi-viewport IDE sharing a single `winit` window and `wgpu` device — delivering 120+ FPS editing, instant **Play-in-Editor (`F5`)**, articulated **Blockbench `.bbmodel`** rigging, and a live **37-tool ACP/MCP JSON-RPC bridge** for AI-assisted scene creation.
+
+> **Disclaimer:** MCBOX is an independent open-source project. **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.** No Mojang assets or `.jar` files are ever bundled in this repository.
+
+---
+
+## Key Features
+
+### Multi-Viewport Real-Time GPU IDE
+- **7 Blender-style Workspaces** (`Build`, `Animate`, `Logic`, `UI`, `Game`, `Playtest`, `AI Chat`) with remembered dock layouts.
+- **Zero-Copy Multi-Viewport Rendering** supporting `Single`, `Dual`, `Top + 3D`, and `Quad` camera views (Perspective, Director Cam, Live Player, Top/Front/Right Orthographic).
+- **Smart Context-Aware Auto-Snap** for placing props, lights, entities, 3D Minecraft items, paintings, and schematics directly onto real block surfaces.
+
+### Animation, Clip Studio, Movesets & Blockbench `.bbmodel`
+- **Continuous-Time Keyframe Sequencer** (`60/120+ FPS`, `Constant` / `Linear` / `SmoothStep` / `Catmull-Rom` / `Bezier` F-curves, Dope Sheet, Graph Editor, Onion Skinning, and Dynamic Parenting).
+- **Isolated GPU Clip Studio & NLA Override** with native Blockbench `.bbmodel` animation import and reusable clip libraries.
+- **Fighting Moveset Kit & Test Dummy** with frame-accurate hitbox windows, combo edges, and real authoritative combat hits in Play Mode.
+- **Articulated Blockbench `.bbmodel` Support** with embedded PNG per-face shading, emissive glow parts, and full per-bone TRS animation (`position`, `rotation_deg`, non-uniform `scale`).
+
+### Schematic & Blueprint Studio
+- **Isolated 3D GPU Blueprint Stage** with live horizontal/vertical layer slicer, material highlighter, BlockState inspector, and sub-area editing.
+- **Real GPU Minecraft 26.3 Structure Previews** and a lazy browser indexing vanilla `.nbt` structures alongside Global & Project schematic libraries.
+
+### Cinematics, Lighting, PostFX & Audio
+- **Dynamic Volumetric Spotlights, Point Lights & Particle Emitters** plus a real-time directional GPU **Tactical Flashlight** (`[T]`) with native first-person held viewmodel rendering.
+- **Real-Time WGSL PostFX Stack** (`Clean`, `Cinema`, `Noir`, `VHS / Found Footage`, `Retro CRT`, custom live-editable WGSL shaders) and offline **FFmpeg MP4** video + stereo audio mixdown export.
+- **Multi-Track Audio Sequencer** (`SFX`, `Dialogue`, `Music`, `Ambience`) with Symphonia decoding (`.wav`, `.ogg`, `.mp3`, `.flac`) and a legal local Minecraft sound importer.
+
+### Interactive Logic, Narrative & Play Mode (`F5`)
+- **Visual Node Logic Graph**, **Twine-style Branching Dialogue Trees**, spatial **Trigger Volumes**, **Embedded Rhai Scripting**, and **1st-Person POV Found-Footage Runtime** (locked in-POV reveals, procedural VHS static transitions, and endings).
+- **Instant Play-in-Editor (`F5`)** with non-destructive session journaling (world edits revert automatically on stop) plus **Standalone Export**.
+- **Java Mod Importer & Horizon WASM Scaffold** (`studio-hmod`) for inspecting mod assets, attaching interactive block behaviors, and scaffolding sandboxed Horizon WASM mods.
+
+### Live ACP & MCP AI Co-Creation Bridge
+- Built-in localhost **HTTP/1.1 + NDJSON JSON-RPC 2.0 server** (`127.0.0.1:47321`, discovery file `.local/studio_acp.json`) exposing **37 creator tools** to external AI agents (Claude Code, Codex, Antigravity, Gemini CLI, or custom scripts) plus a standard **MCP stdio bridge** (`--mcp-bridge`) and one-shot CLI (`--acp-call`).
+
+---
+
+## Workspace Architecture
+
+MCBOX is structured as a modular **11-crate Rust workspace** (`edition = "2024"`, `#![forbid(unsafe_code)]` across core crates):
+
+| Crate | Responsibility |
+| :--- | :--- |
+| [`studio-engine`](crates/studio-engine) | Main binary host embedding `horizon-client`, `wgpu`/`winit` loop, live ACP/MCP control server, GPU preview passes, audio & FFmpeg export |
+| [`studio-editor`](crates/studio-editor) | `egui_dock` IDE workspaces, 3D viewport overlays, Outliner, Inspector, Dope Sheet, Graph Editor, Clip Studio, Schematic Studio & Entity Library |
+| [`studio-timeline`](crates/studio-timeline) | Continuous-time keyframe channels, Bezier F-curves, NLA clips, fighting movesets, parenting constraints, camera tracks & audio lanes |
+| [`studio-rigging`](crates/studio-rigging) | Humanoid skeletal rigs, 2-bone IK solver, Blockbench `.bbmodel` parser, embedded PNG atlas extraction & per-bone TRS evaluation |
+| [`studio-world`](crates/studio-world) | World project manager, voxel block catalog, `.nbt` / `.mcschem` schematic loader & Minecraft 26.3 vanilla structure scanner |
+| [`studio-cinematics`](crates/studio-cinematics) | Dynamic lighting rig, particle emitters, camera lens presets, PostFX stack & time-of-day transitions |
+| [`studio-gameplay`](crates/studio-gameplay) | Game rules, NPC AI & spatial triggers, Play Mode overrides, RPG systems, custom HUDs & showcase runtimes |
+| [`studio-logic`](crates/studio-logic) | Visual node-graph editor/runtime, Twine-style dialogue trees, event signal bus & blackboard state |
+| [`studio-scripting`](crates/studio-scripting) | Sandboxed embedded Rhai scripting runtime for live trigger and gameplay scripting |
+| [`studio-hmod`](crates/studio-hmod) | Java mod `.jar` analyzer/importer, declarative block behavior rules, appliance overlays & Horizon WASM mod scaffolder |
+| [`studio-ui-kit`](crates/studio-ui-kit) | Shared dark/light theme tokens, reusable widgets & studio typography helpers |
+
+Additional deep-dive architecture documents are available in [`docs/`](docs/):
+- [V4 Horizon-Native Studio Architecture](docs/v4-horizon-native-studio-architecture.md)
+- [Horizon 1:1 & Modding Architecture](docs/horizon-1to1-and-modding-architecture.md)
+- [Extended V2 Architecture](docs/extended-v2-architecture.md)
+
+---
+
+## Getting Started
+
+### Prerequisites
+
+- **OS:** Windows 10 / 11 (x64) with a **Vulkan** or **DirectX 12** capable GPU.
+- **Rust:** Stable Rust toolchain (`1.95+` / Edition 2024) with the **Visual Studio C++ Build Tools (MSVC)** workload.
+- **Horizon Engine Checkout (`vendor/horizon`):** MCBOX compiles against the [Horizon](https://github.com/horizon-rust/horizon) engine with MCBOX's Studio host bridge commits checked out at `vendor/horizon/`.
+- **Legally Owned Minecraft 26.3 Client Assets:** MCBOX never redistributes Mojang assets. Point `--resources` to your locally prepared Minecraft 26.3 assets folder (default path: `.local/prepared-26.3/`).
+- **Optional:** `ffmpeg` on `PATH` for offline `.mp4` video export.
+
+### Clone & Build
+
+```bash
+# 1. Clone MCBOX
+git clone https://github.com/cgpc37/mcbox.git
+cd mcbox
+
+# 2. Place the MCBOX-compatible Horizon engine checkout at vendor/horizon
+#    (uses the MIT/LGPL-3.0 Horizon fork with StudioHost bridge hooks)
+git clone <horizon-fork-url> vendor/horizon
+
+# 3. Build with the optimized incremental `fast` profile (recommended)
+cargo build --profile fast --ignore-rust-version -p studio-engine --bin studio-engine
+```
+
+> **Why `--ignore-rust-version`?** A transitive dev-dependency (`wasmtime`) may declare a newer MSRV than stable `1.95`/`1.96`; passing `--ignore-rust-version` ensures smooth compilation on current stable toolchains.
+>
+> **Why `--profile fast`?** It compiles with optimizations enabled and minimal debug info (`debug = 0`), delivering 120+ FPS performance and ~1-minute incremental rebuilds without generating tens of gigabytes in `target/debug/`.
+
+### Run
+
+Double-click [`Launch_MCBOX.bat`](Launch_MCBOX.bat), or launch from your terminal:
+
+```bash
+# Default launch (reads prepared assets from .local/prepared-26.3)
+./target/fast/studio-engine.exe
+
+# Custom prepared Minecraft 26.3 resources path
+./target/fast/studio-engine.exe --resources "C:/path/to/prepared-26.3"
+
+# Import legal local Minecraft sound assets for the audio sequencer
+./target/fast/studio-engine.exe --import-mc-sounds
+```
+
+---
+
+## Controls & Shortcuts
+
+| Context | Input | Action |
+| :--- | :--- | :--- |
+| **3D Viewport (Editor)** | `RMB` drag / `MMB` drag | Orbit camera / Pan |
+| **3D Viewport (Editor)** | `RMB` + `W A S D Q E` | Free-fly navigation |
+| **3D Viewport (Editor)** | `RMB` click (no drag) | Context menu (*Insert at surface*) |
+| **3D Viewport (Editor)** | `Shift + A` | Open Creation Workbench drawer |
+| **Gizmos & Framing** | `W` / `E` / `R` · `F` | Translate / Rotate / Scale · Focus selected |
+| **Timeline** | `Space` · `I` | Play / Pause sequence · Insert keyframe |
+| **Play Mode** | `F5` / `Shift + F5` | Enter / Exit live Play-in-Editor |
+| **Play Mode (Horror / POV)** | `T` · `E` · `R` | Toggle GPU Flashlight · Interact · Restart tape |
+| **Play Mode (Movesets)** | `J` / `K` / `L` · `G` · `U` | Light / Heavy / Special attack · Guard · Dodge |
+| **Global** | `Ctrl + K` · `Ctrl + Z/Y` | Command Palette · Universal Undo / Redo |
+
+---
+
+## Live ACP & MCP AI Integration
+
+While MCBOX is running, it automatically starts a local JSON-RPC 2.0 / HTTP control bridge on **`127.0.0.1:47321`** (writing its active port and PID to `.local/studio_acp.json`).
+
+### 1. Connect any MCP-compatible AI Agent (Stdio)
+
+Register MCBOX as an MCP server in your AI client:
+
+```json
+{
+  "mcpServers": {
+    "mcbox": {
+      "command": "C:/path/to/mcbox/target/fast/studio-engine.exe",
+      "args": ["--mcp-bridge"]
+    }
+  }
+}
+```
+
+### 2. Call Studio Tools Directly via CLI or HTTP
+
+```bash
+# Check live health & inspect all 37 tools
+curl http://127.0.0.1:47321/health
+
+# One-shot CLI RPC invocation
+./target/fast/studio-engine.exe --acp-call studio.get_state "{}"
+
+# Place a Blockbench .bbmodel live in the running 3D viewport
+./target/fast/studio-engine.exe --acp-call studio.import_bbmodel "{\"path\":\"assets/branding/bbmodel/mcbox_logo_grass_grid.bbmodel\",\"position\":[0,64,0]}"
+```
+
+Available tool categories across the **37 ACP/MCP tools**:
+- **World & Schematics:** `studio.create_world`, `studio.set_blocks`, `studio.fill_box`, `studio.list_schematics`, `studio.capture_schematic`, `studio.paste_schematic`
+- **Models, Actors & Animation:** `studio.import_bbmodel`, `studio.keyframe_bbmodel`, `studio.spawn_actor`, `studio.keyframe_actor`, `studio.keyframe_camera`, `studio.spawn_entity`
+- **Atmosphere & Audio:** `studio.set_environment`, `studio.add_light`, `studio.add_particle_emitter`, `studio.list_sounds`, `studio.add_audio_clip`, `studio.override_sfx`
+- **Gameplay & Narrative:** `studio.add_trigger`, `studio.add_dialogue`, `studio.configure_gameplay`, `studio.add_timeline_event`, `studio.playback`, `studio.save_project`
+- **Inspection & Mods:** `studio.get_state`, `studio.capture_viewport`, `studio.post_chat_update`, `studio.import_java_mod`, `studio.attach_mod_behavior`, `studio.scaffold_wasm_mod`
+
+---
+
+## Repository Structure
+
+```text
+mcbox/
+├── assets/
+│   ├── icon.svg                    # Official MCBOX vector emblem
+│   ├── favicon.svg / favicon.ico   # Crisp 16–256px browser & Windows favicons
+│   ├── branding/                   # README banner, social preview & 3D .bbmodel emblem
+│   └── models/                     # Original Blockbench (.bbmodel) props & horror assets
+├── crates/                         # 11-crate Rust workspace (studio-*)
+├── docs/                           # Architecture & design specifications
+├── examples/experiences/           # Sample narrative & scene configurations
+├── vendor/horizon/                 # Horizon engine checkout (separate git repo, gitignored)
+├── Cargo.toml                      # Workspace manifest & fast build profile
+├── Launch_MCBOX.bat                # One-click Windows build & launch helper
+├── CONTRIBUTING.md                 # Contribution guidelines
+└── LICENSE                         # MIT License (MCBOX crates)
+```
+
+---
+
+## Roadmap
+
+- [ ] Publish companion `mcbox-horizon` fork as a first-class Git submodule for one-command `git clone --recursive` builds.
+- [ ] Cross-platform Linux & macOS verification (`wgpu` Vulkan / Metal).
+- [ ] Built-in `.bbmodel` bone keyframe inspector & timeline tracks directly in the Dope Sheet.
+- [ ] Expanded standalone game packaging and one-click distribution templates.
+
+---
+
+## Contributing
+
+Contributions, bug reports, and ideas are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a Pull Request.
+
+---
+
+## License & Legal Notices
+
+- **MCBOX** (`crates/studio-*`, original `assets/`, and documentation) is licensed under the **[MIT License](LICENSE)**.
+- **Horizon Engine (`vendor/horizon`)** is based on [horizon-rust/horizon](https://github.com/horizon-rust/horizon) and is licensed under the **GNU Lesser General Public License v3.0 (LGPL-3.0)**.
+- **Minecraft** is a trademark of Mojang Synergies AB / Microsoft Corporation. MCBOX is an independent open-source project and is **not** affiliated with, endorsed by, or associated with Mojang or Microsoft. Users must supply their own legally obtained Minecraft client assets locally.

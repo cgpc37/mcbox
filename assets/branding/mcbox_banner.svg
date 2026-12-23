@@ -1,0 +1,157 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1280" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0E1218"/>
+      <stop offset="52%" stop-color="#151A23"/>
+      <stop offset="100%" stop-color="#10151D"/>
+    </linearGradient>
+    <radialGradient id="glow-green" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(275 180) rotate(90) scale(190 290)">
+      <stop offset="0%" stop-color="#5CB83C" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#5CB83C" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-orange" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(1060 80) rotate(90) scale(170 260)">
+      <stop offset="0%" stop-color="#FF9924" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#FF9924" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="grid-fade" x1="0" y1="150" x2="0" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#64748B" stop-opacity="0"/>
+      <stop offset="45%" stop-color="#64748B" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#64748B" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="box-text" x1="650" y1="100" x2="940" y2="205" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#74D44E"/>
+      <stop offset="100%" stop-color="#3CA832"/>
+    </linearGradient>
+    <linearGradient id="floor-g" x1="32" y1="22" x2="32" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3A404B"/>
+      <stop offset="100%" stop-color="#272B34"/>
+    </linearGradient>
+    <linearGradient id="sel-g" x1="15" y1="9" x2="49" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFB84D"/>
+      <stop offset="100%" stop-color="#F97316"/>
+    </linearGradient>
+    <clipPath id="card-clip">
+      <rect x="0" y="0" width="1280" height="360" rx="20"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#card-clip)">
+    <!-- Base dark Blender/GitHub slate canvas -->
+    <rect width="1280" height="360" fill="url(#bg)"/>
+    <rect width="1280" height="360" fill="url(#glow-green)"/>
+    <rect width="1280" height="360" fill="url(#glow-orange)"/>
+
+    <!-- Subtle full-width Blender isometric background viewport grid -->
+    <g stroke="url(#grid-fade)" stroke-width="1.2">
+      <line x1="-80" y1="240" x2="380" y2="495"/>
+      <line x1="60" y1="180" x2="620" y2="490"/>
+      <line x1="220" y1="140" x2="860" y2="495"/>
+      <line x1="390" y1="120" x2="1080" y2="500"/>
+      <line x1="580" y1="110" x2="1280" y2="498"/>
+      <line x1="780" y1="110" x2="1360" y2="430"/>
+      <line x1="980" y1="110" x2="1380" y2="332"/>
+
+      <line x1="1360" y1="240" x2="900" y2="495"/>
+      <line x1="1220" y1="180" x2="660" y2="490"/>
+      <line x1="1060" y1="140" x2="420" y2="495"/>
+      <line x1="890" y1="120" x2="200" y2="500"/>
+      <line x1="700" y1="110" x2="0" y2="498"/>
+      <line x1="500" y1="110" x2="-80" y2="430"/>
+      <line x1="300" y1="110" x2="-100" y2="332"/>
+    </g>
+
+    <!-- Subtle top-right Blender viewport compass badge -->
+    <g transform="translate(1196, 54)" opacity="0.72">
+      <line x1="0" y1="0" x2="22" y2="0" stroke="#EF4444" stroke-width="2.2" stroke-linecap="round"/>
+      <line x1="0" y1="0" x2="0" y2="-22" stroke="#38BDF8" stroke-width="2.2" stroke-linecap="round"/>
+      <line x1="0" y1="0" x2="-15" y2="12" stroke="#22C55E" stroke-width="2.2" stroke-linecap="round"/>
+      <circle cx="24" cy="0" r="6" fill="#EF4444"/>
+      <circle cx="0" cy="-24" r="6" fill="#38BDF8"/>
+      <circle cx="-17" cy="14" r="6" fill="#22C55E"/>
+      <text x="24" y="3.2" fill="#FFF" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="8.5" font-weight="800" text-anchor="middle">X</text>
+      <text x="0" y="-20.8" fill="#FFF" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="8.5" font-weight="800" text-anchor="middle">Y</text>
+      <text x="-17" y="17.2" fill="#FFF" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="8.5" font-weight="800" text-anchor="middle">Z</text>
+    </g>
+
+    <!-- HERO LOGO 1 ("Viewport Selected") scaled cleanly on the left -->
+    <g transform="translate(96, 42) scale(4.35)">
+      <path d="M32 23L60 39L32 55L4 39L32 23Z" fill="url(#floor-g)" stroke="#555F70" stroke-width="1.2" stroke-linejoin="round"/>
+      <g stroke="#5B6578" stroke-width="0.9" opacity="0.88">
+        <line x1="25" y1="27" x2="53" y2="43"/>
+        <line x1="11" y1="35" x2="39" y2="51"/>
+        <line x1="39" y1="27" x2="11" y2="43"/>
+        <line x1="53" y1="35" x2="25" y2="51"/>
+      </g>
+      <line x1="18" y1="31" x2="46" y2="47" stroke="#EF4444" stroke-width="1.65" stroke-linecap="round"/>
+      <line x1="46" y1="31" x2="18" y2="47" stroke="#22C55E" stroke-width="1.65" stroke-linecap="round"/>
+      <path d="M32 34.2L47.5 43L32 51.8L16.5 43L32 34.2Z" fill="#090C11" fill-opacity="0.60"/>
+
+      <!-- Textured Grass Block Top -->
+      <path d="M32 10L48 19.2L32 28.4L16 19.2L32 10Z" fill="#5CB83C"/>
+      <path d="M32 10L40 14.6L32 19.2L24 14.6L32 10Z" fill="#70CC4A"/>
+      <path d="M24 14.6L32 19.2L28 21.5L20 16.9L24 14.6Z" fill="#4BA130"/>
+      <path d="M40 19.2L44 21.5L36 26.1L32 23.8L40 19.2Z" fill="#4BA130"/>
+      <path d="M32 19.2L36 21.5L32 23.8L28 21.5L32 19.2Z" fill="#7ED656"/>
+      <path d="M40 14.6L44 16.9L40 19.2L36 16.9L40 14.6Z" fill="#55AE36"/>
+      <path d="M20 16.9L24 19.2L20 21.5L16 19.2L20 16.9Z" fill="#68C343"/>
+
+      <!-- Left Face -->
+      <path d="M16 19.2L32 28.4V46.8L16 37.6V19.2Z" fill="#845D41"/>
+      <path d="M16 19.2L32 28.4V34.2L28 31.9V34.5L24 32.2V30.4L20 28.1V31.0L16 28.7V19.2Z" fill="#4DA332"/>
+      <path d="M20 33L24 35.3V38.5L20 36.2V33Z" fill="#6D4B33"/>
+      <path d="M26 39L29 40.7V43.4L26 41.7V39Z" fill="#9A7152"/>
+      <path d="M18 35.5L20.5 36.9V39L18 37.6V35.5Z" fill="#8C8F96"/>
+      <path d="M27.5 34.8L30 36.2V38.3L27.5 36.9V34.8Z" fill="#63442E"/>
+
+      <!-- Right Face -->
+      <path d="M48 19.2L32 28.4V46.8L48 37.6V19.2Z" fill="#6B4A32"/>
+      <path d="M48 19.2L32 28.4V34.2L36 31.9V34.8L40 32.5V30.3L44 28.0V30.8L48 28.5V19.2Z" fill="#3D8526"/>
+      <path d="M40 34.5L44 32.2V35.5L40 37.8V34.5Z" fill="#593C27"/>
+      <path d="M35 39.2L38 37.5V40.2L35 41.9V39.2Z" fill="#7E593D"/>
+      <path d="M43 37.5L45.5 36.1V38.2L43 39.6V37.5Z" fill="#787C84"/>
+      <path d="M34.5 34.6L37 33.2V35.3L34.5 36.7V34.6Z" fill="#503522"/>
+
+      <!-- Blender Active Selection Orange Frame -->
+      <path d="M32 9.4L48.6 19V38L32 47.5L15.4 38V19L32 9.4Z" stroke="url(#sel-g)" stroke-width="1.95" stroke-linejoin="round"/>
+    </g>
+
+    <!-- RIGHT COLUMN: Sleek MCBOX Wordmark + Tagline + Feature Pills -->
+    <g transform="translate(425, 0)">
+      <!-- Eyebrow pill -->
+      <rect x="0" y="64" width="212" height="28" rx="14" fill="#5CB83C" fill-opacity="0.14" stroke="#5CB83C" stroke-opacity="0.45" stroke-width="1.2"/>
+      <circle cx="16" cy="78" r="4.5" fill="#5CB83C"/>
+      <text x="29" y="82.5" fill="#86EFAC" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" font-weight="700" letter-spacing="0.06em">OPEN SOURCE · MIT</text>
+
+      <!-- Main MCBOX Wordmark (matches Logo 1 crisp geometric lockup!) -->
+      <text x="0" y="182" font-family="system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="96" font-weight="900" letter-spacing="2.5">
+        <tspan fill="#F8FAFC">MC</tspan><tspan fill="url(#box-text)">BOX</tspan>
+      </text>
+
+      <!-- Subtitle -->
+      <text x="3" y="224" fill="#CBD5E1" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="22" font-weight="500">
+        Real-Time Voxel Animation, Cinematics &amp; Game Studio in Rust
+      </text>
+
+      <!-- Clean technical capability pills -->
+      <g transform="translate(0, 254)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="600">
+        <rect x="0" y="0" width="128" height="34" rx="8" fill="#1E2430" stroke="#334155" stroke-width="1.2"/>
+        <text x="64" y="21.5" fill="#FDBA74" text-anchor="middle">Rust + wgpu</text>
+
+        <rect x="140" y="0" width="154" height="34" rx="8" fill="#1E2430" stroke="#334155" stroke-width="1.2"/>
+        <text x="217" y="21.5" fill="#E2E8F0" text-anchor="middle">Keyframe &amp; NLA</text>
+
+        <rect x="306" y="0" width="174" height="34" rx="8" fill="#1E2430" stroke="#334155" stroke-width="1.2"/>
+        <text x="393" y="21.5" fill="#86EFAC" text-anchor="middle">Blockbench .bbmodel</text>
+
+        <rect x="492" y="0" width="142" height="34" rx="8" fill="#1E2430" stroke="#334155" stroke-width="1.2"/>
+        <text x="563" y="21.5" fill="#7DD3FC" text-anchor="middle">Play Mode (F5)</text>
+
+        <rect x="646" y="0" width="140" height="34" rx="8" fill="#1E2430" stroke="#334155" stroke-width="1.2"/>
+        <text x="716" y="21.5" fill="#C4B5FD" text-anchor="middle">ACP / MCP AI</text>
+      </g>
+    </g>
+
+    <!-- Crisp subtle outer frame border -->
+    <rect x="1" y="1" width="1278" height="358" rx="19" stroke="#2D3748" stroke-width="2"/>
+  </g>
+</svg>

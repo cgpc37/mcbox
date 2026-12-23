@@ -1,4 +1,59 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#059669"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">MR</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64" fill="none" shape-rendering="geometricPrecision">
+  <defs>
+    <linearGradient id="floor-grad" x1="32" y1="22" x2="32" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#353A44"/>
+      <stop offset="100%" stop-color="#262A32"/>
+    </linearGradient>
+    <linearGradient id="sel-grad" x1="15" y1="9" x2="49" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFB347"/>
+      <stop offset="100%" stop-color="#F97316"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Blender-style isometric gray viewport grid diamond -->
+  <path d="M32 23L60 39L32 55L4 39L32 23Z" fill="url(#floor-grad)" stroke="#4E5666" stroke-width="1.25" stroke-linejoin="round"/>
+
+  <!-- Isometric viewport grid lines -->
+  <g stroke="#555E6F" stroke-width="0.95" opacity="0.88">
+    <line x1="25" y1="27" x2="53" y2="43"/>
+    <line x1="11" y1="35" x2="39" y2="51"/>
+    <line x1="39" y1="27" x2="11" y2="43"/>
+    <line x1="53" y1="35" x2="25" y2="51"/>
+  </g>
+
+  <!-- Blender Red X and Green Y axes (strictly parallel to isometric grid) -->
+  <line x1="18" y1="31" x2="46" y2="47" stroke="#EF4444" stroke-width="1.65" stroke-linecap="round"/>
+  <line x1="46" y1="31" x2="18" y2="47" stroke="#22C55E" stroke-width="1.65" stroke-linecap="round"/>
+
+  <!-- Soft contact shadow under the floating Grass Block -->
+  <path d="M32 34.2L47.5 43L32 51.8L16.5 43L32 34.2Z" fill="#0B0E14" fill-opacity="0.56"/>
+
+  <!-- Textured Minecraft-style Grass Block: Top face -->
+  <path d="M32 10L48 19.2L32 28.4L16 19.2L32 10Z" fill="#5CB83C"/>
+  <!-- Pixel-art grass top variation patches -->
+  <path d="M32 10L40 14.6L32 19.2L24 14.6L32 10Z" fill="#70CC4A"/>
+  <path d="M24 14.6L32 19.2L28 21.5L20 16.9L24 14.6Z" fill="#4BA130"/>
+  <path d="M40 19.2L44 21.5L36 26.1L32 23.8L40 19.2Z" fill="#4BA130"/>
+  <path d="M32 19.2L36 21.5L32 23.8L28 21.5L32 19.2Z" fill="#7ED656"/>
+  <path d="M40 14.6L44 16.9L40 19.2L36 16.9L40 14.6Z" fill="#55AE36"/>
+  <path d="M20 16.9L24 19.2L20 21.5L16 19.2L20 16.9Z" fill="#68C343"/>
+
+  <!-- Left face: Warm earthy dirt + pixelated grass overhang + tiny pebbles -->
+  <path d="M16 19.2L32 28.4V46.8L16 37.6V19.2Z" fill="#845D41"/>
+  <path d="M16 19.2L32 28.4V34.2L28 31.9V34.5L24 32.2V30.4L20 28.1V31.0L16 28.7V19.2Z" fill="#4DA332"/>
+  <path d="M20 33L24 35.3V38.5L20 36.2V33Z" fill="#6D4B33"/>
+  <path d="M26 39L29 40.7V43.4L26 41.7V39Z" fill="#9A7152"/>
+  <path d="M18 35.5L20.5 36.9V39L18 37.6V35.5Z" fill="#8C8F96"/>
+  <path d="M27.5 34.8L30 36.2V38.3L27.5 36.9V34.8Z" fill="#63442E"/>
+
+  <!-- Right face: Shaded dirt + pixelated grass overhang + pebbles -->
+  <path d="M48 19.2L32 28.4V46.8L48 37.6V19.2Z" fill="#6B4A32"/>
+  <path d="M48 19.2L32 28.4V34.2L36 31.9V34.8L40 32.5V30.3L44 28.0V30.8L48 28.5V19.2Z" fill="#3D8526"/>
+  <path d="M40 34.5L44 32.2V35.5L40 37.8V34.5Z" fill="#593C27"/>
+  <path d="M35 39.2L38 37.5V40.2L35 41.9V39.2Z" fill="#7E593D"/>
+  <path d="M43 37.5L45.5 36.1V38.2L43 39.6V37.5Z" fill="#787C84"/>
+  <path d="M34.5 34.6L37 33.2V35.3L34.5 36.7V34.6Z" fill="#503522"/>
+
+  <!-- Iconic Blender Active-Selection Orange Outline hugging the Grass Block -->
+  <path d="M32 9.4L48.6 19V38L32 47.5L15.4 38V19L32 9.4Z" stroke="url(#sel-grad)" stroke-width="1.95" stroke-linejoin="round"/>
 </svg>
