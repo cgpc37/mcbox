@@ -37,91 +37,91 @@ const FLAGSHIP_SHOWCASES: [ShowcaseCardMeta; 13] = [
         title: "MCBOX Wheelie — Sky Balance",
         genre: "Sky Physics",
         tone: PillTone::Info,
-        description: "Balance an articulated Minecraft rider atop a carved wooden WHEELIE wheel high above the clouds across 90° curved bridges, rotating discs & swinging oak pendulums.",
+        description: "Balance a rider on a wooden wheel across sky obstacles.",
     },
     ShowcaseCardMeta {
         kind: StudioShowcaseKind::BlockSims,
         title: "BlockSims — Suburban Life",
         genre: "Life Sim",
         tone: PillTone::Success,
-        description: "2-story American suburban house with free isometric camera, live 1F/2F/Roof cutaway walls, Radial Pie Menu, 6 Needs, Steve & Alex, and spinning 3D Plumbob.",
+        description: "2-story suburban house with cutaway floors, 6 needs, and pie menu.",
     },
     ShowcaseCardMeta {
         kind: StudioShowcaseKind::MinecraftSurvivors,
         title: "MCBOX Survivors",
         genre: "Overworld Horde",
         tone: PillTone::Success,
-        description: "Megabonk / Vampire Survivors wave survival: 10 auto-weapons, Wind Charge Mace air-slams, 3-card Level-Up, chests & Warden Champions.",
+        description: "Wave survival with 10 auto-weapons, level-ups, and Warden bosses.",
     },
     ShowcaseCardMeta {
         kind: StudioShowcaseKind::ForestHorror,
         title: "Pine Hollow",
         genre: "1st-Person Horror",
         tone: PillTone::Danger,
-        description: "2-story forest house & attic, Blockbench car/boxes/glitch entity, 1st-person carry & jumpscare.",
+        description: "First-person forest house horror with carry mechanics and encounters.",
     },
     ShowcaseCardMeta {
         kind: StudioShowcaseKind::CaveFallShort,
         title: "The Sign in the Dark",
         genre: "3D Cinema Short",
         tone: PillTone::Info,
-        description: "4-shot Steve animation: sad-face sign zoom, breaking floor & slow-mo dark cave spotlight fall.",
+        description: "4-shot Steve cinema short: sign zoom, breaking floor, and cave fall.",
     },
     ShowcaseCardMeta {
         kind: StudioShowcaseKind::MinecraftDungeons,
         title: "Minecraft Dungeons",
         genre: "Isometric ARPG",
         tone: PillTone::Warn,
-        description: "Diablo-style isometric combat, 3 artifacts, loot rarities, Camp NPCs & Redstone Golem boss.",
+        description: "Isometric ARPG with artifacts, loot rarities, camp NPCs, and boss.",
     },
     ShowcaseCardMeta {
         kind: StudioShowcaseKind::EmeraldValeRpg,
         title: "Emerald Vale RPG",
         genre: "RPG",
         tone: PillTone::Success,
-        description: "Data-driven quests, Villager NPCs, shop economy, cutscenes & crypt portals.",
+        description: "Quests, villager NPCs, shops, cutscenes, and crypt portals.",
     },
     ShowcaseCardMeta {
         kind: StudioShowcaseKind::SideScroller2D,
         title: "Emerald Kingdom 2D",
         genre: "2D Platformer",
         tone: PillTone::Warn,
-        description: "Orthographic Mario-style level with lucky blocks, mobs & retro CRT shaders.",
+        description: "Orthographic 2D platformer with lucky blocks, mobs, and CRT look.",
     },
     ShowcaseCardMeta {
         kind: StudioShowcaseKind::MinecraftSurfer,
         title: "Minecraft Surfer",
         genre: "Arcade",
         tone: PillTone::Info,
-        description: "Infinite 3-lane obstacle runner with Warden chaser & custom title menu.",
+        description: "3-lane endless runner with Warden chaser and title menu.",
     },
     ShowcaseCardMeta {
         kind: StudioShowcaseKind::DoomcraftFps,
         title: "DOOMCRAFT: Deep Dark",
         genre: "FPS",
         tone: PillTone::Danger,
-        description: "Classic DOOM-inspired arena with 4 weapons, hostile waves & Warden boss.",
+        description: "Arena FPS with 4 weapons, enemy waves, and Warden boss.",
     },
     ShowcaseCardMeta {
         kind: StudioShowcaseKind::RiverfrontFishing,
         title: "Riverfront Fishing",
         genre: "Cozy",
         tone: PillTone::Info,
-        description: "Scenic river dock, over-shoulder camera & Stardew-style fishing minigame.",
+        description: "River dock with over-shoulder camera and fishing minigame.",
     },
     ShowcaseCardMeta {
         kind: StudioShowcaseKind::NarrativeAdventure,
         title: "Narrative Adventure",
         genre: "Story",
         tone: PillTone::Info,
-        description: "Hand-built shrine with branching Twine dialogues, triggers & camera cuts.",
+        description: "Shrine scene with branching Twine dialogues, triggers, and cuts.",
     },
     ShowcaseCardMeta {
         kind: StudioShowcaseKind::AnimationSandbox,
         title: "Animation Sandbox",
         genre: "Cinema",
         tone: PillTone::Warn,
-        description: "Flat staging floor with 3-point volumetric lights & rigged animated actors.",
+        description: "Flat staging floor with 3-point lights and rigged actors.",
     },
 ];
 
@@ -278,7 +278,7 @@ pub fn draw_world_hub(state: &mut StudioState, ctx: &egui::Context) {
                                 22.0,
                                 false,
                                 true,
-                                "Close Project Hub (Esc)",
+                                "Close (Esc)",
                                 paint_close_x,
                             )
                             .clicked()
@@ -287,13 +287,11 @@ pub fn draw_world_hub(state: &mut StudioState, ctx: &egui::Context) {
                             }
                             ui.checkbox(
                                 &mut state.show_welcome_on_startup,
-                                RichText::new("Show on bare startup")
+                                RichText::new("Show on startup")
                                     .size(11.5)
                                     .color(theme::TEXT_SECONDARY),
                             )
-                            .on_hover_text(
-                                "Automatically show this Welcome Hub when launching MC Rust Studio without CLI project flags",
-                            );
+                            .on_hover_text("Open hub on startup when no project is specified");
                         });
                     });
 
@@ -395,14 +393,6 @@ fn draw_showcases_tab(state: &mut StudioState, ui: &mut egui::Ui) -> bool {
     let mut should_close = false;
     ui.spacing_mut().item_spacing.y = 8.0;
 
-    ui.label(
-        RichText::new(
-            "Launch a curated Horizon-native showcase directly in the Studio Editor or a clean Standalone Game Window.",
-        )
-        .size(11.5)
-        .color(theme::TEXT_SECONDARY),
-    );
-
     let mut launch_editor: Option<StudioShowcaseKind> = None;
     let mut launch_standalone: Option<StudioShowcaseKind> = None;
 
@@ -449,22 +439,13 @@ fn draw_showcases_tab(state: &mut StudioState, ui: &mut egui::Ui) -> bool {
                     ui.add_space(2.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        if styled_button(ui, "Open in Editor", ButtonRole::Secondary)
-                            .on_hover_text(format!(
-                                "Open {} inside MC Rust Studio Editor",
-                                meta.title
-                            ))
-                            .clicked()
-                        {
+                        if styled_button(ui, "Open in Editor", ButtonRole::Secondary).clicked() {
                             launch_editor = Some(meta.kind);
                         }
                         if draw_primary_play_button(
                             ui,
                             "Play Standalone",
-                            &format!(
-                                "Launch {} in a clean Standalone Game Window (zero Editor UI)",
-                                meta.title
-                            ),
+                            "Launch without editor UI",
                         )
                         .clicked()
                         {
@@ -502,7 +483,7 @@ fn draw_showcases_tab(state: &mut StudioState, ui: &mut egui::Ui) -> bool {
     collapsible_section(
         ui,
         "world_hub_legacy_templates",
-        "Legacy .mcstudio.json Templates",
+        "Legacy Templates",
         Some(("3", PillTone::Neutral)),
         false,
         |ui| {
@@ -619,7 +600,7 @@ fn draw_my_worlds_tab(
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(format!(
-                "{} Horizon world{} discovered in saves/",
+                "{} world{} in saves/",
                 worlds.len(),
                 if worlds.len() == 1 { "" } else { "s" }
             ))
@@ -629,8 +610,8 @@ fn draw_my_worlds_tab(
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if (state.telemetry.in_world || state.world_projects.active_project().is_some())
-                && styled_button(ui, "Close Active World", ButtonRole::Danger)
-                    .on_hover_text("Unload the currently active Horizon world")
+                && styled_button(ui, "Close World", ButtonRole::Danger)
+                    .on_hover_text("Unload active world")
                     .clicked()
             {
                 state.pending_commands.push(StudioCommand::CloseWorld);
@@ -638,7 +619,7 @@ fn draw_my_worlds_tab(
                 should_close = true;
             }
             if styled_button(ui, "Refresh", ButtonRole::Secondary)
-                .on_hover_text("Rescan Horizon saves/ folder for worlds")
+                .on_hover_text("Rescan saves/")
                 .clicked()
             {
                 state
@@ -652,8 +633,8 @@ fn draw_my_worlds_tab(
     if worlds.is_empty() {
         if empty_state_card(
             ui,
-            "No Horizon Worlds Found",
-            "Create a fresh Minecraft 26.3 world or import an existing .mca save folder to begin building.",
+            "No Worlds Found",
+            "Create a new world or import a .mca save.",
             Some("Create New World"),
         ) {
             state.world_hub_tab = 2;
@@ -701,7 +682,7 @@ fn draw_my_worlds_tab(
                     });
                     ui.label(
                         RichText::new(format!(
-                            "saves/{} · {}",
+                            "saves/{} - {}",
                             proj.folder_name,
                             proj.template.subtitle()
                         ))
@@ -717,10 +698,7 @@ fn draw_my_worlds_tab(
                         ButtonRole::Secondary
                     };
                     let btn_label = if entry.is_active { "Reopen" } else { "Open" };
-                    if styled_button(ui, btn_label, role)
-                        .on_hover_text(format!("Open world '{}'", proj.display_name))
-                        .clicked()
-                    {
+                    if styled_button(ui, btn_label, role).clicked() {
                         open_project_id = Some(proj.id.clone());
                     }
                 });
@@ -805,17 +783,15 @@ fn draw_new_world_tab(state: &mut StudioState, ui: &mut egui::Ui) -> bool {
 
         if is_import {
             ui.label(
-                RichText::new("Import Existing Minecraft Save or .mca Region")
+                RichText::new("Import World (.mca)")
                     .strong()
                     .size(12.5)
                     .color(theme::TEXT_PRIMARY),
             );
             ui.label(
-                RichText::new(
-                    "Enter the path to an existing Minecraft save directory (containing level.dat / region/) or a .mca region file.",
-                )
-                .size(11.5)
-                .color(theme::TEXT_SECONDARY),
+                RichText::new("Path to a Minecraft save folder or .mca region file.")
+                    .size(11.0)
+                    .color(theme::TEXT_MUTED),
             );
             ui.add_sized(
                 Vec2::new(ui.available_width(), 26.0),
@@ -874,7 +850,7 @@ fn draw_new_world_tab(state: &mut StudioState, ui: &mut egui::Ui) -> bool {
                 // Right Column: Template Options & Studio Flags
                 cols[1].spacing_mut().item_spacing.y = 6.0;
                 cols[1].label(
-                    RichText::new("Generation & Studio Staging")
+                    RichText::new("World Options")
                         .strong()
                         .size(12.0)
                         .color(theme::TEXT_PRIMARY),
@@ -884,12 +860,12 @@ fn draw_new_world_tab(state: &mut StudioState, ui: &mut egui::Ui) -> bool {
                     WorldTemplateKind::VanillaOverworld => {
                         cols[1].checkbox(
                             &mut state.new_world_draft.structures,
-                            "Generate Structures (villages, temples, caves)",
+                            "Generate Structures",
                         );
                     }
                     WorldTemplateKind::Superflat => {
                         cols[1].label(
-                            RichText::new("Superflat Strata Preset")
+                            RichText::new("Superflat Preset")
                                 .size(11.0)
                                 .color(theme::TEXT_SECONDARY),
                         );
@@ -908,26 +884,25 @@ fn draw_new_world_tab(state: &mut StudioState, ui: &mut egui::Ui) -> bool {
                     WorldTemplateKind::EmptyVoid => {
                         cols[1].checkbox(
                             &mut state.new_world_draft.starter_platform,
-                            "Place Starter Platform at (0, 64, 0)",
+                            "Starter Platform (0, 64, 0)",
                         );
                     }
                     WorldTemplateKind::FloatingIslands => {
                         cols[1].checkbox(
                             &mut state.new_world_draft.single_island_in_void,
-                            "Single Studio Sky-Island in Void",
+                            "Single Sky-Island",
                         );
                     }
                     WorldTemplateKind::McaImport => {}
                 }
 
                 cols[1].separator();
-                cols[1].checkbox(
-                    &mut state.new_world_draft.creative,
-                    "Creative Mode (with Horizon commands enabled)",
-                );
+                cols[1]
+                    .checkbox(&mut state.new_world_draft.creative, "Creative Mode")
+                    .on_hover_text("Enable creative mode and commands");
                 cols[1].checkbox(
                     &mut state.new_world_draft.freeze_time_and_weather,
-                    "Freeze Daylight & Weather (Studio Staging)",
+                    "Freeze Time & Weather",
                 );
             });
         }
@@ -952,25 +927,14 @@ fn draw_new_world_tab(state: &mut StudioState, ui: &mut egui::Ui) -> bool {
                     .push(StudioCommand::ImportMcaWorld(path));
                 should_close = true;
             }
-            if styled_button(ui, "Back to World Templates", ButtonRole::Secondary).clicked() {
-                state.new_world_draft.template_kind = WorldTemplateKind::VanillaOverworld;
-            }
-        } else {
-            if styled_button(ui, "Create & Open World", ButtonRole::Primary).clicked() {
-                let project = state.new_world_draft.build_project();
-                let name = project.display_name.clone();
-                state
-                    .pending_commands
-                    .push(StudioCommand::CreateWorldProject(project));
-                state.status_message = format!("Creating Horizon world '{name}'...");
-                should_close = true;
-            }
-            if styled_button(ui, "Import .mca World...", ButtonRole::Secondary)
-                .on_hover_text("Switch to importing an existing Minecraft save or .mca file")
-                .clicked()
-            {
-                state.new_world_draft.template_kind = WorldTemplateKind::McaImport;
-            }
+        } else if styled_button(ui, "Create & Open World", ButtonRole::Primary).clicked() {
+            let project = state.new_world_draft.build_project();
+            let name = project.display_name.clone();
+            state
+                .pending_commands
+                .push(StudioCommand::CreateWorldProject(project));
+            state.status_message = format!("Creating Horizon world '{name}'...");
+            should_close = true;
         }
     });
 
@@ -1024,8 +988,8 @@ mod tests {
         assert_eq!(dedup[1].project.folder_name, "emerald_vale_rpg");
         assert!(dedup[1].is_showcase_folder);
 
-        // Verify all 12 flagship showcases including BlockSims, MCBOX Survivors, Pine Hollow, The Sign in the Dark & Minecraft Dungeons are present
-        assert_eq!(FLAGSHIP_SHOWCASES.len(), 12);
+        // Verify all 13 flagship showcases including Wheelie, BlockSims, MCBOX Survivors, Pine Hollow, The Sign in the Dark & Minecraft Dungeons are present
+        assert_eq!(FLAGSHIP_SHOWCASES.len(), 13);
         let sims_card = FLAGSHIP_SHOWCASES
             .iter()
             .find(|c| c.kind == StudioShowcaseKind::BlockSims)

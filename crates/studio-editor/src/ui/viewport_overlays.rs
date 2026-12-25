@@ -747,6 +747,9 @@ fn draw_tool_rail(
     vp_id: ViewportId,
 ) -> OverlayInteraction {
     let mut out = OverlayInteraction::default();
+    // AI Chat: a calm rail with only Select / Move / Rotate / Scale + Fly. Creation and
+    // block sculpting stay in Build (or come from the agent).
+    let ai_chat_compact = state.workspace == Workspace::AiChat && !show_voxel_groups;
     let btn_sz = tool_rail_button_size(viewport_rect.height());
     let gap = if btn_sz <= 25.0 { 1.5 } else { 2.0 };
     let sep_h = if btn_sz <= 25.0 { 3.5 } else { 4.5 };
@@ -763,6 +766,8 @@ fn draw_tool_rail(
 
     let single_col_h = if show_voxel_groups {
         pad * 2.0 + btn_sz * 17.0 + sep_h * 4.0 + gap * 20.0
+    } else if ai_chat_compact {
+        pad * 2.0 + btn_sz * 5.0 + sep_h + gap * 5.0
     } else {
         pad * 2.0 + btn_sz * 6.0 + sep_h * 2.0 + gap * 7.0
     };
@@ -832,7 +837,7 @@ fn draw_tool_rail(
                 // -----------------------------------------------------------------
                 // Group 0 — Prominent `+` Create (Shift+A) Workbench Trigger
                 // -----------------------------------------------------------------
-                {
+                if !ai_chat_compact {
                     let create_w = if two_col { sep_w } else { btn_sz };
                     let (btn_rect, resp) =
                         ui.allocate_exact_size(Vec2::new(create_w, btn_sz), Sense::click());
@@ -885,8 +890,8 @@ fn draw_tool_rail(
                             state.open_workbench(None, Some(anchor));
                         }
                     }
+                    draw_rail_hairline(ui, sep_w, sep_h);
                 }
-                draw_rail_hairline(ui, sep_w, sep_h);
 
                 // -----------------------------------------------------------------
                 // Group 1 — Selection & 3D Transform (ALWAYS visible at top!)
@@ -1169,7 +1174,7 @@ fn draw_tool_rail(
                 // -----------------------------------------------------------------
                 // Quick Block Construction expander when outside Build workspace
                 // -----------------------------------------------------------------
-                if !show_voxel_groups {
+                if !show_voxel_groups && !ai_chat_compact {
                     draw_rail_hairline(ui, sep_w, sep_h);
                     let (_, clicked) = paint_icon_btn(
                         ui,

@@ -6,7 +6,7 @@
 //! scene insertion, live narrative triggers/dialogues, and the infinite **Minecraft Surfer** runner.
 
 use crate::acp_bridge::{
-    AcpAgentClient, AcpInboundEvent, ControlRpcRequest, DEFAULT_ACP_BRIDGE_PORT,
+    AcpAgentClient, AcpInboundEvent, AcpSpawnOptions, ControlRpcRequest, DEFAULT_ACP_BRIDGE_PORT,
     STUDIO_ACP_DISCOVERY_REL, StudioControlServer, mcp_tool_name_to_rpc_method,
     plan_local_director_prompt,
 };
@@ -77,7 +77,10 @@ use studio_cinematics::{
     AspectRatioGuide, LightKind, ParticleKind, PostFxPreset, PostFxStack, PostFxTransition,
     TimeOfDayTransition,
 };
-use studio_editor::acp_chat::{AcpAgentPreset, AcpConnectionStatus, AcpUiAction, ChatTaskItem};
+use studio_editor::acp_chat::{
+    AcpAgentPreset, AcpConnectionStatus, AcpModelOption, AcpUiAction, ChatTaskItem,
+    HarnessProbeReport,
+};
 use studio_editor::audio_waveform::{AudioDecodeState, McSoundCatalogEntry};
 use studio_editor::gizmo::{GizmoMode, project_world_to_screen, screen_to_world_ray};
 use studio_editor::play_session::PLAY_SUMMON_TAG;
@@ -1303,6 +1306,10 @@ pub struct McRustStudioHost {
     // V14 Live ACP Client & Localhost 15-Tool RPC/MCP Server + Cave Fall Short runtime
     control_server: Option<StudioControlServer>,
     acp_client: Option<AcpAgentClient>,
+    /// Background harness / Blockbench availability probe (non-blocking, cached in UI state).
+    harness_probe_rx: Option<std::sync::mpsc::Receiver<HarnessProbeReport>>,
+    /// When the current external ACP spawn started (handshake timeout diagnostics).
+    acp_connect_started: Option<std::time::Instant>,
     cave_fall_floor_broken: bool,
     cave_fall_night_mode: bool,
     seek_time_applied: bool,
@@ -1353,6 +1360,7 @@ impl McRustStudioHost {
                 None
             }
         };
+        state.acp_chat.probe_in_flight = true;
         Self {
             config,
             events,
@@ -1558,6 +1566,8 @@ impl McRustStudioHost {
             cave_fall_night_mode: false,
             seek_time_applied: false,
             pending_chat_snapshot_path: None,
+            harness_probe_rx: Some(crate::acp_harness::spawn_probe()),
+            acp_connect_started: None,
         }
     }
 
@@ -9394,11 +9404,23 @@ impl McRustStudioHost {
                 bridge.set_cursor_captured(false);
             }
             self.survivors_rmb_dragging = false;
+            // Clear any held movement keys while a modal (LevelUpChoice, ChestReward, Paused,
+            // GameOver, TitleMenu) is open so releasing WASD during upgrade selection never
+            // leaves the player stuck running in the last held direction after choosing a card.
+            if self.survivors_last_phase == SurvivorsPhase::Playing || self.state.standalone_pause_open {
+                self.survivors_keys = SurvivorsHeldKeys::default();
+                bridge.clear_held_inputs();
+            }
         } else if self.survivors_last_phase != SurvivorsPhase::Playing
             && !self.is_survivors_headless_auto()
         {
+            self.survivors_keys = SurvivorsHeldKeys::default();
+            bridge.clear_held_inputs();
             self.play_cursor_captured = true;
             bridge.set_cursor_captured(true);
+        } else if self.survivors_last_phase != SurvivorsPhase::Playing {
+            self.survivors_keys = SurvivorsHeldKeys::default();
+            bridge.clear_held_inputs();
         }
         self.survivors_last_phase = phase;
     }
@@ -10994,6 +11016,35 @@ impl McRustStudioHost {
 
     /// Drains external ACP agent events, AI Chat UI actions, and incoming localhost RPC/MCP requests.
     fn poll_acp_and_control_bridge(&mut self, bridge: &mut StudioGameBridge<'_, '_>) {
+        // 0) Apply a finished background harness / Blockbench probe (never blocks the frame).
+        if let Some(rx) = &self.harness_probe_rx {
+            match rx.try_recv() {
+                Ok(report) => {
+                    self.state.acp_chat.apply_probe_report(report);
+                    self.harness_probe_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.state.acp_chat.probe_in_flight = false;
+                    self.harness_probe_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        // 0b) Handshake watchdog: a command that never answers `initialize` is not an ACP server.
+        if matches!(self.state.acp_chat.status, AcpConnectionStatus::Starting)
+            && let Some(started) = self.acp_connect_started
+            && started.elapsed() > std::time::Duration::from_secs(45)
+        {
+            self.acp_client = None;
+            self.acp_connect_started = None;
+            self.state.acp_chat.clear_live_session();
+            let msg = "No ACP handshake after 45s. Check that the command starts an ACP stdio server and that you are signed in to the harness CLI.".to_string();
+            self.state.acp_chat.status = AcpConnectionStatus::Error(msg.clone());
+            self.state.acp_chat.push_system_note(msg);
+            self.state.acp_chat.busy = false;
+        }
+
         // A) Drain inbound events from the connected external ACP agent subprocess
         let mut inbound_events = Vec::new();
         if let Some(client) = &self.acp_client {
@@ -11007,6 +11058,7 @@ impl McRustStudioHost {
                     agent_name,
                     session_id,
                 } => {
+                    self.acp_connect_started = None;
                     self.state.acp_chat.last_activity_pill =
                         format!("ACP Connected: {agent_name}");
                     self.state.acp_chat.status = AcpConnectionStatus::Connected {
@@ -11043,15 +11095,51 @@ impl McRustStudioHost {
                     self.state.acp_chat.busy = false;
                 }
                 AcpInboundEvent::Error(msg) => {
-                    self.state.acp_chat.status = AcpConnectionStatus::Error(msg.clone());
-                    self.state.acp_chat.push_system_note(msg);
+                    let session_live = self
+                        .acp_client
+                        .as_ref()
+                        .is_some_and(AcpAgentClient::is_connected);
+                    if session_live {
+                        // Turn-level errors keep the session usable.
+                        self.state.acp_chat.push_system_note(format!("Agent error: {msg}"));
+                    } else {
+                        let lower = msg.to_ascii_lowercase();
+                        let hint = if lower.contains("auth") || lower.contains("login") || lower.contains("sign in") {
+                            " Sign in with the harness CLI first, then reconnect."
+                        } else {
+                            ""
+                        };
+                        self.state.acp_chat.status = AcpConnectionStatus::Error(msg.clone());
+                        self.state.acp_chat.push_system_note(format!("{msg}{hint}"));
+                    }
                     self.state.acp_chat.busy = false;
                 }
                 AcpInboundEvent::Exited(reason) => {
                     self.state.acp_chat.status = AcpConnectionStatus::Disconnected;
                     self.state.acp_chat.push_system_note(reason);
                     self.state.acp_chat.busy = false;
+                    self.state.acp_chat.clear_live_session();
                     self.acp_client = None;
+                    self.acp_connect_started = None;
+                }
+                AcpInboundEvent::ModelsAvailable { models, current } => {
+                    let preset = self
+                        .state
+                        .acp_chat
+                        .connected_preset
+                        .unwrap_or(self.state.acp_chat.preset);
+                    let options = models
+                        .into_iter()
+                        .map(|(id, label)| AcpModelOption::new(id, label))
+                        .collect();
+                    self.state.acp_chat.set_live_models(preset, options, current);
+                }
+                AcpInboundEvent::ModelChanged(model) => {
+                    self.state.acp_chat.live_current_model = Some(model.clone());
+                    self.state.acp_chat.last_activity_pill = format!("Model: {model}");
+                }
+                AcpInboundEvent::Notice(note) => {
+                    self.state.acp_chat.push_system_note(note);
                 }
             }
         }
@@ -11064,38 +11152,98 @@ impl McRustStudioHost {
                     preset,
                     command,
                     args,
+                    model,
                 } => {
                     let port = self.state.acp_chat.bridge_port;
+                    self.acp_client = None;
+                    self.acp_connect_started = None;
+                    self.state.acp_chat.clear_live_session();
                     if preset == AcpAgentPreset::LocalDirector {
-                        self.acp_client = None;
                         self.state.acp_chat.status = AcpConnectionStatus::LocalReady;
                         self.state.acp_chat.busy = false;
                         self.state.acp_chat.last_activity_pill =
                             format!("Local Director + ACP :{port}");
                     } else {
-                        self.acp_client = None;
-                        let arg_vec: Vec<String> =
+                        let model_id = model.clone().unwrap_or_default();
+                        let launch = preset.model_launch(&model_id);
+                        let mut arg_vec: Vec<String> =
                             args.split_whitespace().map(str::to_owned).collect();
+                        arg_vec.extend(launch.args);
                         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-                        match AcpAgentClient::spawn(&command, &arg_vec, &cwd, port) {
+                        let cwd_str = cwd.to_string_lossy().into_owned();
+                        let blockbench = self.state.acp_chat.blockbench_mcp_spec(&cwd_str);
+                        let has_blockbench = blockbench.is_some();
+                        let options = AcpSpawnOptions {
+                            env: launch.env,
+                            extra_mcp_servers: blockbench.into_iter().collect(),
+                            preferred_model: model.clone(),
+                        };
+                        match AcpAgentClient::spawn_with_options(
+                            &command, &arg_vec, &cwd, port, options,
+                        ) {
                             Ok(client) => {
                                 self.acp_client = Some(client);
+                                self.acp_connect_started = Some(std::time::Instant::now());
+                                self.state.acp_chat.connected_preset = Some(preset);
                                 self.state.acp_chat.status = AcpConnectionStatus::Starting;
                                 self.state.acp_chat.last_activity_pill =
-                                    format!("Starting ACP: {command}");
+                                    format!("Starting {}", preset.short_label());
+                                let model_note = model
+                                    .as_deref()
+                                    .map(|m| format!(", model {m}"))
+                                    .unwrap_or_default();
+                                let tools_note = if has_blockbench {
+                                    "MCBOX tools + Blockbench MCP"
+                                } else {
+                                    "MCBOX tools"
+                                };
+                                self.state.acp_chat.push_system_note(format!(
+                                    "Connecting {}{model_note} with {tools_note}...",
+                                    preset.short_label()
+                                ));
                             }
                             Err(err) => {
+                                let hint = if crate::acp_harness::command_resolves(&command) {
+                                    String::new()
+                                } else {
+                                    format!(" Setup: {}", preset.install_hint())
+                                };
                                 self.state.acp_chat.status =
                                     AcpConnectionStatus::Error(err.clone());
                                 self.state.acp_chat.push_system_note(format!(
-                                    "Failed to start ACP agent `{command}`: {err}"
+                                    "Could not start `{command}`: {err}.{hint}"
                                 ));
                             }
                         }
                     }
                 }
+                AcpUiAction::SetModel(model_id) => {
+                    if let Some(client) = &mut self.acp_client {
+                        match client.set_model(&model_id) {
+                            Ok(true) => {
+                                self.state.acp_chat.last_activity_pill =
+                                    format!("Switching model: {model_id}");
+                            }
+                            Ok(false) => self.state.acp_chat.push_system_note(
+                                "This agent does not support live model switching; the model applies on next connect.",
+                            ),
+                            Err(err) => self
+                                .state
+                                .acp_chat
+                                .push_system_note(format!("Model switch failed: {err}")),
+                        }
+                    }
+                }
+                AcpUiAction::RescanHarnesses => {
+                    if self.harness_probe_rx.is_none() {
+                        self.harness_probe_rx = Some(crate::acp_harness::spawn_probe());
+                    }
+                    self.state.acp_chat.probe_in_flight = true;
+                }
                 AcpUiAction::DisconnectAgent => {
                     self.acp_client = None;
+                    self.acp_connect_started = None;
+                    self.state.acp_chat.clear_live_session();
                     let port = self.state.acp_chat.bridge_port;
                     self.state.acp_chat.status = AcpConnectionStatus::LocalReady;
                     self.state.acp_chat.busy = false;
@@ -11114,7 +11262,7 @@ impl McRustStudioHost {
                     let use_external = self
                         .acp_client
                         .as_ref()
-                        .is_some_and(AcpAgentClient::is_connected);
+                        .is_some_and(AcpAgentClient::is_alive);
                     if use_external {
                         self.state.acp_chat.busy = true;
                         if let Some(client) = &mut self.acp_client
@@ -20855,6 +21003,18 @@ impl StudioHost for McRustStudioHost {
             }
 
             // MCBOX Survivors — Overworld Horde Controls (Free OS Cursor!)
+            // Always process WASD/Arrow key RELEASES regardless of phase or pause modal so
+            // letting go of a movement key while the 3-card Level-Up or Chest menu is open
+            // can NEVER leave a stuck movement flag on resume.
+            if self.state.survivors_active && !pressed {
+                match code {
+                    KeyCode::KeyW | KeyCode::ArrowUp => self.survivors_keys.w = false,
+                    KeyCode::KeyS | KeyCode::ArrowDown => self.survivors_keys.s = false,
+                    KeyCode::KeyA | KeyCode::ArrowLeft => self.survivors_keys.a = false,
+                    KeyCode::KeyD | KeyCode::ArrowRight => self.survivors_keys.d = false,
+                    _ => {}
+                }
+            }
             if self.state.survivors_active
                 && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
                 && !self.state.standalone_pause_open

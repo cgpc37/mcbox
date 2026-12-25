@@ -106,32 +106,22 @@ impl WorkbenchCategory {
         }
     }
 
-    /// Descriptive hover tooltip for each rail button.
+    /// Concise hover tooltip for each rail button.
     pub fn tooltip(self) -> &'static str {
         match self {
-            Self::Blocks => "Blocks — Minecraft 26.3 Block Catalog, BlockStates & Hotbar",
-            Self::Decor => {
-                "Special Blocks & Decor — Paintings, Item Frames, Armor Stands & Wall/Ceiling Smart Decor"
-            }
-            Self::Characters => {
-                "Characters & Mobs — Rigged Actors & MC 26.3 Entities with live 3D preview"
-            }
-            Self::Equipment => {
-                "Equipment & Armor — Helmets, Chestplates, Elytra, Shields, Mob Heads & Drag-to-Equip"
-            }
-            Self::Items => {
-                "Items & Weapons — All 2,156 MC 26.3 Items with 3D Preview, Bounce/Spin & Smart Auto-Snap"
-            }
-            Self::Schematics => {
-                "Schematics & Structures — Real GPU 3D Previews, Turntable, Capture & Disk I/O"
-            }
-            Self::Props => "3D Props — Built-in Multi-Cube Models & Blockbench (.bbmodel) Import",
-            Self::Lights => "Lights — Warm Key, Cyan Rim, Volumetric Spotlight & Soft Fill",
-            Self::Particles => "Particles — Magic, Fire, Smoke, Dust, Snow, Hearts & Portal FX",
-            Self::Cameras => "Cameras — Director Camera Framing, View Snapshot & Look-At Presets",
-            Self::Audio => "Audio — Legal MC Sounds, SFX Overrides & Custom Audio Browser",
-            Self::Triggers => "Triggers — Doorway/Corridor/Room Boxes, [F] Talk, [E] Inspect & Pickup",
-            Self::Physics => "Physics — Dynamic Rigid-Body Blocks, Ragdoll Dummies & Bouncy Props",
+            Self::Blocks => "Blocks and BlockStates",
+            Self::Decor => "Paintings, item frames, and wall decor",
+            Self::Characters => "Rigged actors and Minecraft mobs",
+            Self::Equipment => "Armor, shields, elytra, and mob heads",
+            Self::Items => "Minecraft items and weapons",
+            Self::Schematics => "Saved structures and prefabs",
+            Self::Props => "Built-in 3D props and .bbmodel import",
+            Self::Lights => "Dynamic point, spot, and fill lights",
+            Self::Particles => "3D particle emitters",
+            Self::Cameras => "Director camera framing and presets",
+            Self::Audio => "Minecraft sounds and custom audio",
+            Self::Triggers => "Trigger volumes and interactions",
+            Self::Physics => "Rigid-body blocks and ragdolls",
         }
     }
 
@@ -470,7 +460,7 @@ pub fn draw_quick_create_menu(
         outcome.request_close();
         ui.close();
     }
-    if quick_menu_button(ui, "Doorway Trigger (2×3×1)") {
+    if quick_menu_button(ui, "Doorway Trigger (2x3x1)") {
         insert_box_trigger(state, "Doorway Trigger", Vec3::new(2.0, 3.0, 1.0), anchor);
         state.selection_set.set_only(state.selection);
         outcome.record_created("Add Doorway Trigger");
@@ -536,9 +526,7 @@ pub fn draw_quick_create_menu(
     .min_size(Vec2::new(ui.available_width().max(180.0), 22.0));
     if ui
         .add(open_wb_btn)
-        .on_hover_text(
-            "Open the unified Creation Workbench (Blocks, Characters, Schematics, Props, Lights, Particles, Cameras, Audio, Triggers & Physics)",
-        )
+        .on_hover_text("Open Creation Workbench (Shift+A)")
         .clicked()
     {
         state.open_workbench(None, Some(anchor));
@@ -726,7 +714,7 @@ fn draw_workbench_header(
                     19.0,
                     false,
                     true,
-                    "Close Creation Workbench (Esc)",
+                    "Close (Esc)",
                     theme::paint_close_x,
                 )
                 .clicked()
@@ -761,13 +749,11 @@ fn draw_workbench_header(
                 .corner_radius(CornerRadius::same(theme::CHIP_RADIUS_U8));
                 if ui
                     .add(pin_btn)
-                    .on_hover_text("Keep the Creation Workbench drawer open after placing items")
+                    .on_hover_text("Keep drawer open after placing")
                     .clicked()
                 {
                     state.workbench.drawer_pinned = !state.workbench.drawer_pinned;
                 }
-            } else {
-                theme::status_pill(ui, cat.short_glyph(), theme::PillTone::Neutral);
             }
         });
     });
@@ -784,11 +770,7 @@ fn draw_workbench_header(
     }
 
     // Cross-category instant search bar
-    theme::search_filter_bar(
-        ui,
-        &mut state.workbench.search,
-        "Search all (blocks, armor, items, paintings, mobs, lights...)",
-    );
+    theme::search_filter_bar(ui, &mut state.workbench.search, "Search assets...");
 }
 
 // ============================================================================
@@ -994,9 +976,9 @@ fn draw_item_3d_preview(
 
         // Top-left badge
         let badge = if state.item_preview.primary_texture_id.is_some() {
-            "MC 26.3 3D Item"
+            "3D"
         } else {
-            "3D Preview"
+            "Preview"
         };
         let badge_col = if state.item_preview.primary_texture_id.is_some() {
             theme::ACCENT_GREEN_BRIGHT
@@ -1066,12 +1048,12 @@ fn draw_item_3d_preview(
         p.text(
             Pos2::new(rect.right() - 6.0, rect.bottom() - 10.0),
             Align2::RIGHT_CENTER,
-            "Drag 360°",
+            "Drag",
             FontId::proportional(9.0),
             theme::TEXT_MUTED,
         );
     }
-    let _ = resp.on_hover_text("Drag 360° to inspect item · Double-click to reset");
+    let _ = resp.on_hover_text("Drag to orbit, double-click to reset");
 }
 
 fn draw_equipment_category(
@@ -1091,7 +1073,7 @@ fn draw_equipment_category(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
         if theme::styled_button(ui, "Equip to Selected", theme::ButtonRole::Primary)
-            .on_hover_text("Equip selected piece directly onto the selected Actor, Mob, or Armor Stand")
+            .on_hover_text("Equip on selected actor, mob, or stand")
             .clicked()
             && equip_item_to_selected(state, &selected_id, None)
         {
@@ -1100,7 +1082,7 @@ fn draw_equipment_category(
         let mode_label = if click_armed_here {
             "Click-to-Equip (Active)"
         } else {
-            "Click-to-Equip Mode"
+            "Click-to-Equip"
         };
         if theme::styled_button(
             ui,
@@ -1111,7 +1093,7 @@ fn draw_equipment_category(
                 theme::ButtonRole::Secondary
             },
         )
-        .on_hover_text("Click any Character, Mob, or Armor Stand in 3D to equip (great for trackpads!)")
+        .on_hover_text("Click an actor, mob, or stand in 3D to equip")
         .clicked()
         {
             if click_armed_here {
@@ -1163,8 +1145,7 @@ fn draw_equipment_category(
     });
 
     ui.small(
-        RichText::new("Drag any armor piece onto a Character, Mob, or Armor Stand in 3D")
-            .color(theme::TEXT_MUTED),
+        RichText::new("Drag onto an actor or stand, or double-click.").color(theme::TEXT_MUTED),
     );
 
     let filter = state.workbench.equipment_slot_filter;
@@ -1178,7 +1159,7 @@ fn draw_equipment_category(
                     continue;
                 }
                 let title = pretty_item_display_name(entry.id);
-                let sub = format!("{} · {}", entry.tier, entry.filter.label());
+                let sub = format!("{} - {}", entry.tier, entry.filter.label());
                 let is_sel = state.workbench.selected_equipment_id == entry.id;
                 let thumb = state.item_preview.thumbnails.get(entry.id).copied();
                 if thumb.is_none() {
@@ -1345,14 +1326,14 @@ fn draw_items_category(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.checkbox(&mut state.workbench.item_spawn_3d, "3D")
-            .on_hover_text("Extrude item pixels into crisp 3D depth when spawned as a world prop");
+            .on_hover_text("Extrude item pixels to 3D");
         ui.checkbox(&mut state.workbench.item_spawn_bounce, "Bounce")
-            .on_hover_text("Enable Minecraft-style gentle vertical bobbing");
+            .on_hover_text("Vertical bobbing");
         ui.checkbox(&mut state.workbench.item_spawn_spin, "Spin")
-            .on_hover_text("Enable classic floating item turntable spin");
+            .on_hover_text("Turntable spin");
     });
 
-    // Quick action bar: Spawn Prop | Equip R-Hand | Equip L-Hand | Click-to-Place
+    // Quick action bar: Spawn Prop | Right Hand | Left Hand | Click-to-Place
     let is_3d = state.workbench.item_spawn_3d;
     let bounce = state.workbench.item_spawn_bounce;
     let spin = state.workbench.item_spawn_spin;
@@ -1365,7 +1346,7 @@ fn draw_items_category(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         if theme::styled_button(ui, "Spawn Prop", theme::ButtonRole::Primary)
-            .on_hover_text("Spawn as a 3D SceneItemProp at the spawn anchor (supports Grab with nearest hand)")
+            .on_hover_text("Spawn 3D item prop at anchor")
             .clicked()
         {
             let idx = state.insert_item_prop_at(&selected_id, anchor + Vec3::Y * 0.35, is_3d, bounce, spin);
@@ -1380,15 +1361,15 @@ fn draw_items_category(
             );
             outcome.record_created(format!("Spawn Item {}", pretty_item_display_name(&selected_id)));
         }
-        if theme::styled_button(ui, "Equip Right Hand", theme::ButtonRole::Secondary)
-            .on_hover_text("Place in the selected Character or Mob's Right Hand (MainHand)")
+        if theme::styled_button(ui, "Right Hand", theme::ButtonRole::Secondary)
+            .on_hover_text("Equip in selected main hand")
             .clicked()
             && equip_item_to_selected(state, &selected_id, Some(ActorEquipmentSlot::MainHand))
         {
             outcome.created = true;
         }
-        if theme::styled_button(ui, "Equip Left Hand", theme::ButtonRole::Secondary)
-            .on_hover_text("Place in the selected Character or Mob's Left Hand (OffHand)")
+        if theme::styled_button(ui, "Left Hand", theme::ButtonRole::Secondary)
+            .on_hover_text("Equip in selected off hand")
             .clicked()
             && equip_item_to_selected(state, &selected_id, Some(ActorEquipmentSlot::OffHand))
         {
@@ -1403,7 +1384,7 @@ fn draw_items_category(
                 theme::ButtonRole::Secondary
             },
         )
-        .on_hover_text("Click any Hand, Item Frame, or Surface in 3D to auto-snap this item")
+        .on_hover_text("Click a hand, frame, or surface in 3D")
         .clicked()
         {
             if click_armed {
@@ -1455,11 +1436,7 @@ fn draw_items_category(
         }
     });
 
-    theme::search_filter_bar(
-        ui,
-        &mut state.workbench.item_search,
-        &format!("Search {} MC 26.3 items...", state.item_catalog.len()),
-    );
+    theme::search_filter_bar(ui, &mut state.workbench.item_search, "Search items...");
 
     let q_lower = state.workbench.item_search.trim().to_ascii_lowercase();
     let cat_filter = state.workbench.item_category_filter;
@@ -1481,24 +1458,19 @@ fn draw_items_category(
         .collect();
 
     if filtered_indices.is_empty() {
-        if theme::empty_state_card(
-            ui,
-            "No Matching Items",
-            "Try searching 'sword', 'pickaxe', 'bow', 'apple', or switch category to All.",
-            Some("Reset Filter"),
-        ) {
-            state.workbench.item_search.clear();
-            state.workbench.item_category_filter = ItemCategoryFilter::All;
-        }
+        ui.horizontal(|ui| {
+            ui.small(RichText::new("No matching items.").color(theme::TEXT_MUTED));
+            if theme::styled_button(ui, "Reset Filter", theme::ButtonRole::Ghost).clicked() {
+                state.workbench.item_search.clear();
+                state.workbench.item_category_filter = ItemCategoryFilter::All;
+            }
+        });
         return;
     }
 
     ui.small(
-        RichText::new(format!(
-            "{} items · drag onto Hand, Item Frame, or World surface",
-            filtered_indices.len()
-        ))
-        .color(theme::TEXT_MUTED),
+        RichText::new(format!("{} items - drag to 3D or double-click", filtered_indices.len()))
+            .color(theme::TEXT_MUTED),
     );
 
     // Virtualized `show_rows` so all 2,156 MC 26.3 items scroll smoothly at 120 FPS!
@@ -1594,8 +1566,7 @@ fn draw_decor_category(
     match state.workbench.decor_tab {
         DecorSubTab::Paintings => {
             ui.small(
-                RichText::new("Drag any Painting motive onto a vertical wall (or click to arm placement)")
-                    .color(theme::TEXT_MUTED),
+                RichText::new("Drag or click to place on a wall.").color(theme::TEXT_MUTED),
             );
             let variants = state.painting_variants.clone();
             ScrollArea::vertical()
@@ -1607,9 +1578,9 @@ fn draw_decor_category(
                         let title = v.display_name();
                         let dims = v.dims_label();
                         let sub = if v.id.contains(':') {
-                            format!("{dims} blocks · {}", v.id)
+                            format!("{dims} - {}", v.id)
                         } else {
-                            format!("{dims} blocks · minecraft:{}", v.id)
+                            format!("{dims} - minecraft:{}", v.id)
                         };
                         let is_sel = state.workbench.selected_painting_variant == v.id;
                         let resp = draw_draggable_asset_row(
@@ -1641,8 +1612,7 @@ fn draw_decor_category(
         }
         DecorSubTab::FramesAndStand => {
             ui.small(
-                RichText::new("Drag onto walls, floors, or ceilings — then drag any Item onto Item Frames or Armor Stands!")
-                    .color(theme::TEXT_MUTED),
+                RichText::new("Drag or click to place on surfaces.").color(theme::TEXT_MUTED),
             );
             ScrollArea::vertical()
                 .id_salt("workbench_decor_frames_scroll")
@@ -1653,7 +1623,7 @@ fn draw_decor_category(
                     let frame_resp = draw_draggable_asset_row(
                         ui,
                         "Item Frame",
-                        "Snaps to walls, floors & ceilings · drop items inside",
+                        "Wall, floor, or ceiling display",
                         Color32::from_rgb(186, 140, 88),
                         None,
                         matches!(
@@ -1678,7 +1648,7 @@ fn draw_decor_category(
                     let glow_resp = draw_draggable_asset_row(
                         ui,
                         "Glow Item Frame",
-                        "Luminous full-bright item frame for walls, floors & ceilings",
+                        "Full-bright item frame",
                         Color32::from_rgb(76, 224, 218),
                         None,
                         matches!(
@@ -1703,7 +1673,7 @@ fn draw_decor_category(
                     let stand_resp = draw_draggable_asset_row(
                         ui,
                         "Armor Stand",
-                        "Drag anywhere on floor — then drag armor & weapons directly onto it",
+                        "Floor stand for armor and items",
                         Color32::from_rgb(206, 174, 126),
                         None,
                         matches!(
@@ -1736,8 +1706,7 @@ fn draw_decor_category(
         }
         DecorSubTab::WallDecor => {
             ui.small(
-                RichText::new("Auto-orients to Floor, Wall, or Ceiling normals (torches, hanging lanterns, signs, ladders, levers)")
-                    .color(theme::TEXT_MUTED),
+                RichText::new("Auto-orients to wall, floor, or ceiling.").color(theme::TEXT_MUTED),
             );
             ScrollArea::vertical()
                 .id_salt("workbench_decor_wall_scroll")
@@ -1916,9 +1885,7 @@ fn draw_props_category(
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if theme::styled_button(ui, "+ Import .bbmodel", theme::ButtonRole::Primary)
-                            .on_hover_text(
-                                "Load a Blockbench .bbmodel file from the path below (or focus Inspector I/O)",
-                            )
+                            .on_hover_text("Load .bbmodel from path below")
                             .clicked()
                         {
                             import_bbmodel_from_input(state, anchor, outcome);
@@ -1935,7 +1902,7 @@ fn draw_props_category(
 
             // Built-in multi-cube 3D props
             ui.label(
-                RichText::new("Built-in 3D Props")
+                RichText::new("Built-in Props")
                     .strong()
                     .size(11.0)
                     .color(theme::TEXT_SECONDARY),
@@ -1953,7 +1920,7 @@ fn draw_props_category(
             if !state.custom_models.is_empty() {
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new(format!("Project Custom Models ({})", state.custom_models.len()))
+                    RichText::new(format!("Project Models ({})", state.custom_models.len()))
                         .strong()
                         .size(11.0)
                         .color(theme::TEXT_SECONDARY),
@@ -1973,9 +1940,9 @@ fn draw_props_category(
                     .collect();
                 for (idx, name, cubes, has_tex) in models_meta {
                     let sub = if has_tex {
-                        format!("{cubes} cubes · textured .bbmodel")
+                        format!("{cubes} cubes - textured")
                     } else {
-                        format!("{cubes} cubes · custom model")
+                        format!("{cubes} cubes")
                     };
                     if draw_spawn_card(ui, &name, &sub, theme::AMBER, "Clone") {
                         let _ = state.spawn_custom_model_clone_at(idx, anchor);
@@ -1998,15 +1965,11 @@ fn draw_lights_category(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
-            ui.small(
-                RichText::new("1-click dynamic scene lighting (selects & enables Move gizmo)")
-                    .color(theme::TEXT_MUTED),
-            );
 
             if draw_spawn_card(
                 ui,
                 "Warm Key Point",
-                "2800K warm lantern glow · r=14m · key illumination",
+                "2800K warm key, r=14m",
                 Color32::from_rgb(252, 186, 86),
                 "Add",
             ) {
@@ -2018,7 +1981,7 @@ fn draw_lights_category(
             if draw_spawn_card(
                 ui,
                 "Cyan Rim Point",
-                "Neon cyan accent rim light · r=16m · dramatic edge separation",
+                "Cyan rim accent, r=16m",
                 Color32::from_rgb(56, 224, 242),
                 "Add",
             ) {
@@ -2030,7 +1993,7 @@ fn draw_lights_category(
             if draw_spawn_card(
                 ui,
                 "Volumetric Spotlight",
-                "5400K Cinema 4D god-ray cone aimed at anchor · r=20m",
+                "5400K volumetric cone, r=20m",
                 Color32::from_rgb(240, 228, 192),
                 "Add",
             ) {
@@ -2042,7 +2005,7 @@ fn draw_lights_category(
             if draw_spawn_card(
                 ui,
                 "Soft Fill Light",
-                "5600K softbox area fill light · gentle shadow lift · r=18m",
+                "5600K area fill, r=18m",
                 Color32::from_rgb(196, 218, 246),
                 "Add",
             ) {
@@ -2172,10 +2135,6 @@ fn draw_particles_category(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
-            ui.small(
-                RichText::new("3D additive particle emitters (editable in Inspector)")
-                    .color(theme::TEXT_MUTED),
-            );
             for preset in PARTICLE_PRESETS {
                 if draw_spawn_card(ui, preset.title, preset.subtitle, preset.swatch, "Add") {
                     spawn_particle_preset(state, preset, anchor);
@@ -2197,15 +2156,11 @@ fn draw_cameras_category(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            ui.small(
-                RichText::new("Director Timeline camera framing & shot setup")
-                    .color(theme::TEXT_MUTED),
-            );
 
             if draw_spawn_card(
                 ui,
-                "Select / Frame Director Camera",
-                "Select the Director Camera and frame its current keyframed pose",
+                "Frame Director Camera",
+                "Select and focus current keyframed pose",
                 WorkbenchCategory::Cameras.accent(),
                 "Frame",
             ) {
@@ -2224,8 +2179,8 @@ fn draw_cameras_category(
 
             if draw_spawn_card(
                 ui,
-                "Reset Camera to View",
-                "Keyframe Director Camera to match your active 3D Editor viewport angle",
+                "Match Viewport View",
+                "Key Director Camera to editor view",
                 Color32::from_rgb(96, 198, 224),
                 "Snap",
             ) {
@@ -2252,8 +2207,8 @@ fn draw_cameras_category(
 
             if draw_spawn_card(
                 ui,
-                "Add Look-At Camera Preset",
-                "Drop a 3/4 establishing Director Camera aimed straight at the spawn anchor",
+                "Look-At Preset",
+                "3/4 establishing shot aimed at anchor",
                 theme::ACCENT_BLUE,
                 "Key",
             ) {
@@ -2268,9 +2223,9 @@ fn draw_cameras_category(
             if theme::styled_button(
                 ui,
                 if dir_active {
-                    "Switch Viewport -> 3D Editor Cam"
+                    "Use Editor Camera"
                 } else {
-                    "Preview Through Director Camera"
+                    "Preview Director Camera"
                 },
                 theme::ButtonRole::Secondary,
             )
@@ -2296,15 +2251,11 @@ fn draw_triggers_category(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
-            ui.small(
-                RichText::new("Interactive gameplay volumes, dialogue & pickup points")
-                    .color(theme::TEXT_MUTED),
-            );
 
             if draw_spawn_card(
                 ui,
-                "Doorway Box (2×3×1)",
-                "Walk-in box volume sized for portals, gates & room thresholds",
+                "Doorway Box (2x3x1)",
+                "Walk-in threshold box",
                 Color32::from_rgb(76, 166, 236),
                 "Add",
             ) {
@@ -2315,8 +2266,8 @@ fn draw_triggers_category(
 
             if draw_spawn_card(
                 ui,
-                "Corridor Zone (4×3×2)",
-                "Mid-sized hallway trigger for cutscenes, SFX & ambushes",
+                "Corridor Zone (4x3x2)",
+                "Hallway walk-in trigger",
                 Color32::from_rgb(84, 188, 224),
                 "Add",
             ) {
@@ -2327,8 +2278,8 @@ fn draw_triggers_category(
 
             if draw_spawn_card(
                 ui,
-                "Room Zone (6×4×6)",
-                "Large room volume for atmosphere, PostFX & arena events",
+                "Room Zone (6x4x6)",
+                "Large room event volume",
                 Color32::from_rgb(98, 152, 240),
                 "Add",
             ) {
@@ -2340,7 +2291,7 @@ fn draw_triggers_category(
             if draw_spawn_card(
                 ui,
                 "[F] NPC Talk",
-                "Dialogue prompt trigger wired to NPC conversations & choices",
+                "NPC dialogue prompt trigger",
                 theme::ACCENT_GREEN,
                 "Add",
             ) {
@@ -2352,7 +2303,7 @@ fn draw_triggers_category(
             if draw_spawn_card(
                 ui,
                 "[E] Inspect Point",
-                "Interactive examine marker for notes, clues, levers & signs",
+                "Examine marker for clues and props",
                 theme::AMBER,
                 "Add",
             ) {
@@ -2364,7 +2315,7 @@ fn draw_triggers_category(
             if draw_spawn_card(
                 ui,
                 "Pickup Item",
-                "Collectible [E] item pickup granting an emerald or quest item",
+                "Collectible [E] item pickup",
                 Color32::from_rgb(84, 214, 138),
                 "Add",
             ) {
@@ -2386,15 +2337,11 @@ fn draw_physics_category(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            ui.small(
-                RichText::new("Real-time rigid-body blocks & articulated ragdoll simulation")
-                    .color(theme::TEXT_MUTED),
-            );
 
             if draw_spawn_card(
                 ui,
                 "Physics Block",
-                "Drop a dynamic rigid-body crate with gravity, friction & tumble",
+                "Dynamic rigid-body crate",
                 Color32::from_rgb(208, 152, 92),
                 "Drop",
             ) {
@@ -2413,7 +2360,7 @@ fn draw_physics_category(
             if draw_spawn_card(
                 ui,
                 "Ragdoll Dummy",
-                "Drop an articulated 6-limb Minecraft character ragdoll",
+                "Articulated 6-limb ragdoll",
                 Color32::from_rgb(112, 188, 224),
                 "Drop",
             ) {
@@ -2432,7 +2379,7 @@ fn draw_physics_category(
             if draw_spawn_card(
                 ui,
                 "Bouncy Prop",
-                "High-restitution slime physics block that rebounds across the stage",
+                "High-restitution slime block",
                 Color32::from_rgb(104, 212, 86),
                 "Drop",
             ) {
@@ -2496,10 +2443,10 @@ fn draw_cross_category_search_results(
 
     // 1. Lights
     for (idx, (title, sub, kw)) in [
-        ("Warm Key Point", "2800K warm lantern light", "light warm key point lantern"),
-        ("Cyan Rim Point", "Neon cyan rim point light", "light cyan rim neon point"),
-        ("Volumetric Spotlight", "Cinema 4D cone spotlight", "light spot spotlight cone volumetric"),
-        ("Soft Fill Light", "5600K softbox area fill light", "light fill soft area softbox"),
+        ("Warm Key Point", "2800K warm key light", "light warm key point lantern"),
+        ("Cyan Rim Point", "Cyan rim point light", "light cyan rim neon point"),
+        ("Volumetric Spotlight", "Volumetric cone spotlight", "light spot spotlight cone volumetric"),
+        ("Soft Fill Light", "5600K area fill light", "light fill soft area softbox"),
     ]
     .into_iter()
     .enumerate()
@@ -2528,9 +2475,9 @@ fn draw_cross_category_search_results(
 
     // 3. Triggers
     for (idx, (title, sub, kw)) in [
-        ("Doorway Box (2×3×1)", "Walk-in box trigger", "trigger zone doorway box portal"),
-        ("Corridor Zone (4×3×2)", "Walk-in hallway trigger", "trigger zone corridor hallway box"),
-        ("Room Zone (6×4×6)", "Walk-in room volume", "trigger zone room arena box"),
+        ("Doorway Box (2x3x1)", "Walk-in box trigger", "trigger zone doorway box portal"),
+        ("Corridor Zone (4x3x2)", "Walk-in hallway trigger", "trigger zone corridor hallway box"),
+        ("Room Zone (6x4x6)", "Walk-in room volume", "trigger zone room arena box"),
         ("[F] NPC Talk", "Dialogue interaction trigger", "trigger npc talk dialogue interact f"),
         ("[E] Inspect Point", "Examine marker trigger", "trigger inspect examine marker e"),
         ("Pickup Item", "Collectible item pickup trigger", "trigger pickup item collectible"),
@@ -2757,20 +2704,17 @@ fn draw_cross_category_search_results(
 
     ui.horizontal(|ui| {
         ui.small(
-            RichText::new(format!("{} quick-spawn match(es) across all categories", hits.len()))
-                .color(theme::TEXT_MUTED),
+            RichText::new(format!("{} results", hits.len())).color(theme::TEXT_MUTED),
         );
     });
 
     if hits.is_empty() {
-        if theme::empty_state_card(
-            ui,
-            "No Matching Assets",
-            "Try searching 'stone', 'steve', 'warden', 'archway', 'spot', 'fire', 'doorway', or 'ragdoll'.",
-            Some("Clear Search"),
-        ) {
-            state.workbench.search.clear();
-        }
+        ui.horizontal(|ui| {
+            ui.small(RichText::new("No matching assets.").color(theme::TEXT_MUTED));
+            if theme::styled_button(ui, "Clear Search", theme::ButtonRole::Ghost).clicked() {
+                state.workbench.search.clear();
+            }
+        });
         return;
     }
 

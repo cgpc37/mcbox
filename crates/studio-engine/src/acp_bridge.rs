@@ -38,6 +38,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+use studio_editor::acp_chat::{HARNESS_DEFAULT_MODEL, McpServerSpec, STUDIO_MCP_SERVER_NAME};
 
 // ============================================================================
 // Constants & Shared Limits
@@ -66,6 +67,15 @@ const MAX_CONCURRENT_CONNECTIONS: usize = 32;
 
 /// Maximum number of trailing stderr lines buffered for ACP subprocess diagnostics.
 const MAX_STDERR_TAIL_LINES: usize = 12;
+
+/// MCP `initialize` instructions telling connected agents how to drive MCBOX and
+/// how to combine it with the Blockbench headless MCP server.
+pub const STUDIO_MCP_INSTRUCTIONS: &str = "MCBOX live studio bridge. Use studio_get_state first to inspect the scene. \
+Edit blocks, actors, lights, cameras and the timeline with the studio_* tools; changes appear live in the 3D viewport. \
+Blockbench workflow: when a `blockbench` MCP server is also connected, model complex props/creatures there \
+(cubes, groups/bones, textures), save the .bbmodel inside the project root, then call studio_import_bbmodel with that \
+path to place it, and studio_keyframe_bbmodel to animate its bones (bone names = Blockbench group names). \
+Use studio_capture_viewport to verify results visually.";
 
 // ============================================================================
 // 1. Live Localhost Studio Control Server (`StudioControlServer`)
@@ -1474,7 +1484,7 @@ pub fn studio_mcp_tool_definitions() -> Value {
         }));
         arr.push(json!({
             "name": "studio_import_bbmodel",
-            "description": "Import and place an articulated Blockbench .bbmodel asset into the live 3D scene with world position, Euler rotation, uniform scale, and embedded PNG texture support (RPC: studio.import_bbmodel).",
+            "description": "Import and place an articulated Blockbench .bbmodel asset into the live 3D scene with world position, Euler rotation, uniform scale, and embedded PNG texture support (RPC: studio.import_bbmodel). For complex custom models, create or edit the .bbmodel first with the Blockbench MCP server (headless `blockbench` tools, when connected), save it inside the project, then import it here by path.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1489,7 +1499,7 @@ pub fn studio_mcp_tool_definitions() -> Value {
         }));
         arr.push(json!({
             "name": "studio_keyframe_bbmodel",
-            "description": "Keyframe a placed Blockbench .bbmodel's root transform and/or named bone position, Euler rotation (degrees), and non-uniform scale at time_s (RPC: studio.keyframe_bbmodel).",
+            "description": "Keyframe a placed Blockbench .bbmodel's root transform and/or named bone position, Euler rotation (degrees), and non-uniform scale at time_s (RPC: studio.keyframe_bbmodel). Bone names match the groups defined in Blockbench (inspect them via the Blockbench MCP server when available).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1618,13 +1628,60 @@ pub enum AcpInboundEvent {
     Error(String),
     /// Emitted when the external ACP subprocess closes stdout or terminates.
     Exited(String),
+    /// Models advertised by the session (`session/new` `models` or a `model` config option).
+    ModelsAvailable {
+        models: Vec<(String, String)>,
+        current: Option<String>,
+    },
+    /// The agent confirmed a model switch (`session/set_model` / `session/set_config_option`).
+    ModelChanged(String),
+    /// Non-fatal diagnostic that should not tear down the connection.
+    Notice(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum PendingAcpRequest {
     Initialize,
     SessionNew,
     SessionPrompt,
+    SetModel(String),
+}
+
+/// How the live session accepts model switches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModelSelectVia {
+    /// ACP `session/set_model` (session advertised `models.availableModels`).
+    SetModel,
+    /// ACP `session/set_config_option` with the given config id (category `model`).
+    ConfigOption(String),
+}
+
+/// Models parsed from an ACP `session/new` response or config-option update.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcpModelCatalog {
+    /// `(model_id, display_name)` pairs.
+    pub models: Vec<(String, String)>,
+    pub current: Option<String>,
+    pub via: ModelSelectVia,
+}
+
+/// Optional launch settings for [`AcpAgentClient::spawn_with_options`].
+#[derive(Clone, Debug, Default)]
+pub struct AcpSpawnOptions {
+    /// Extra environment variables for the agent process (e.g. `ANTHROPIC_MODEL`).
+    pub env: Vec<(String, String)>,
+    /// Additional MCP servers registered in `session/new` next to the MCBOX bridge
+    /// (e.g. Blockbench headless MCP).
+    pub extra_mcp_servers: Vec<McpServerSpec>,
+    /// Model to apply via ACP right after `session/new` when the agent advertises it.
+    pub preferred_model: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ModelSelectState {
+    via: Option<ModelSelectVia>,
+    available: Vec<String>,
+    initial: Option<String>,
 }
 
 /// Manages a live external ACP (Agent Client Protocol) subprocess communicating
@@ -1637,6 +1694,7 @@ pub struct AcpAgentClient {
     pending_requests: Arc<Mutex<HashMap<u64, PendingAcpRequest>>>,
     session_id: Arc<Mutex<Option<String>>>,
     queued_prompts: Arc<Mutex<VecDeque<String>>>,
+    model_state: Arc<Mutex<ModelSelectState>>,
     shutdown: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
 }
@@ -1654,12 +1712,24 @@ impl AcpAgentClient {
         cwd: &Path,
         bridge_port: u16,
     ) -> Result<Self, String> {
+        Self::spawn_with_options(command, args, cwd, bridge_port, AcpSpawnOptions::default())
+    }
+
+    /// Like [`Self::spawn`], with extra env vars, extra MCP servers (e.g. Blockbench
+    /// headless MCP), and a preferred model applied via ACP after `session/new`.
+    pub fn spawn_with_options(
+        command: &str,
+        args: &[String],
+        cwd: &Path,
+        bridge_port: u16,
+        options: AcpSpawnOptions,
+    ) -> Result<Self, String> {
         let trimmed_cmd = command.trim();
         if trimmed_cmd.is_empty() {
             return Err("ACP agent command cannot be empty".to_string());
         }
 
-        let mut child = spawn_acp_subprocess(trimmed_cmd, args, cwd)?;
+        let mut child = spawn_acp_subprocess(trimmed_cmd, args, cwd, &options.env)?;
         let child_stdin = child
             .stdin
             .take()
@@ -1684,6 +1754,7 @@ impl AcpAgentClient {
         let pending_requests = Arc::new(Mutex::new(HashMap::<u64, PendingAcpRequest>::new()));
         let session_id = Arc::new(Mutex::new(None::<String>));
         let queued_prompts = Arc::new(Mutex::new(VecDeque::<String>::new()));
+        let model_state = Arc::new(Mutex::new(ModelSelectState::default()));
         let stderr_tail = Arc::new(Mutex::new(VecDeque::<String>::new()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(AtomicBool::new(true));
@@ -1754,12 +1825,15 @@ impl AcpAgentClient {
             pending_requests: Arc::clone(&pending_requests),
             session_id: Arc::clone(&session_id),
             queued_prompts: Arc::clone(&queued_prompts),
+            model_state: Arc::clone(&model_state),
             stderr_tail,
             shutdown: Arc::clone(&shutdown),
             alive: Arc::clone(&alive),
             cwd: cwd.to_path_buf(),
             bridge_port,
             fallback_agent_name,
+            extra_mcp_servers: options.extra_mcp_servers,
+            preferred_model: options.preferred_model,
         };
 
         if let Err(err) = thread::Builder::new()
@@ -1781,9 +1855,50 @@ impl AcpAgentClient {
             pending_requests,
             session_id,
             queued_prompts,
+            model_state,
             shutdown,
             alive,
         })
+    }
+
+    /// Switches the live session's model (`session/set_model` or
+    /// `session/set_config_option`). `"default"` restores the session's initial model.
+    ///
+    /// Returns `Ok(false)` when the agent did not advertise switchable models.
+    pub fn set_model(&mut self, model_id: &str) -> Result<bool, String> {
+        let Some(sid) = self.session_id() else {
+            return Err("ACP session is not ready yet".to_string());
+        };
+        let (via, target) = {
+            let state = self
+                .model_state
+                .lock()
+                .map_err(|_| "ACP model state mutex poisoned".to_string())?;
+            let target = if model_id == HARNESS_DEFAULT_MODEL {
+                state.initial.clone()
+            } else {
+                Some(model_id.to_string())
+            };
+            if let Some(t) = target.as_deref()
+                && !state.available.is_empty()
+                && !state.available.iter().any(|id| id == t)
+            {
+                return Err(format!("Model `{t}` is not offered by this agent"));
+            }
+            (state.via.clone(), target)
+        };
+        let (Some(via), Some(target)) = (via, target) else {
+            return Ok(false);
+        };
+        send_model_select(
+            &self.stdin,
+            &self.next_id,
+            &self.pending_requests,
+            &sid,
+            &via,
+            &target,
+        )?;
+        Ok(true)
     }
 
     /// Sends a user prompt to the active ACP session (`session/prompt`).
@@ -1847,6 +1962,12 @@ impl AcpAgentClient {
         self.events_rx.try_recv().ok()
     }
 
+    /// Returns `true` while the agent subprocess is running (connected or still
+    /// handshaking; prompts sent during the handshake are queued).
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
     /// Returns `true` once `session/new` has succeeded and the subprocess is alive.
     pub fn is_connected(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
@@ -1890,17 +2011,30 @@ struct AcpReaderContext {
     pending_requests: Arc<Mutex<HashMap<u64, PendingAcpRequest>>>,
     session_id: Arc<Mutex<Option<String>>>,
     queued_prompts: Arc<Mutex<VecDeque<String>>>,
+    model_state: Arc<Mutex<ModelSelectState>>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     shutdown: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
     cwd: PathBuf,
     bridge_port: u16,
     fallback_agent_name: String,
+    extra_mcp_servers: Vec<McpServerSpec>,
+    preferred_model: Option<String>,
 }
 
-fn spawn_acp_subprocess(command: &str, args: &[String], cwd: &Path) -> Result<Child, String> {
+fn spawn_acp_subprocess(
+    command: &str,
+    args: &[String],
+    cwd: &Path,
+    env: &[(String, String)],
+) -> Result<Child, String> {
+    let env_pairs: Vec<(&str, &str)> = env
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     let primary = Command::new(command)
         .args(args)
+        .envs(env_pairs.iter().copied())
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1914,6 +2048,7 @@ fn spawn_acp_subprocess(command: &str, args: &[String], cwd: &Path) -> Result<Ch
             .arg("/C")
             .arg(command)
             .args(args)
+            .envs(env_pairs.iter().copied())
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1926,6 +2061,201 @@ fn spawn_acp_subprocess(command: &str, args: &[String], cwd: &Path) -> Result<Ch
             }),
         Err(err) => Err(format!("Failed to spawn ACP agent `{command}`: {err}")),
     }
+}
+
+/// Builds the ACP `session/new` `mcpServers` array: the MCBOX `--mcp-bridge` stdio
+/// server first, followed by `extra` servers (e.g. Blockbench headless MCP).
+///
+/// HTTP servers are only included when the agent advertised
+/// `mcpCapabilities.http`; skipped server names are returned for diagnostics.
+pub fn build_session_mcp_servers(
+    studio_exe: &str,
+    bridge_port: u16,
+    extra: &[McpServerSpec],
+    http_supported: bool,
+) -> (Value, Vec<String>) {
+    let mut servers = vec![json!({
+        "name": STUDIO_MCP_SERVER_NAME,
+        "command": studio_exe,
+        "args": ["--mcp-bridge", "--acp-port", bridge_port.to_string()],
+        "env": []
+    })];
+    let mut skipped = Vec::new();
+    for spec in extra {
+        if spec.name() == STUDIO_MCP_SERVER_NAME {
+            continue;
+        }
+        match spec {
+            McpServerSpec::Stdio {
+                name,
+                command,
+                args,
+                env,
+            } => {
+                let env_arr: Vec<Value> = env
+                    .iter()
+                    .map(|(k, v)| json!({ "name": k, "value": v }))
+                    .collect();
+                servers.push(json!({
+                    "name": name,
+                    "command": command,
+                    "args": args,
+                    "env": env_arr
+                }));
+            }
+            McpServerSpec::Http { name, url } => {
+                if http_supported {
+                    servers.push(json!({
+                        "type": "http",
+                        "name": name,
+                        "url": url,
+                        "headers": []
+                    }));
+                } else {
+                    skipped.push(name.clone());
+                }
+            }
+        }
+    }
+    (Value::Array(servers), skipped)
+}
+
+/// Parses switchable models from an ACP `session/new` result (or any object carrying
+/// `models` / `configOptions`). Supports both the `models.availableModels` shape and
+/// session config options with `category: "model"`.
+pub fn parse_session_models(result: &Value) -> Option<AcpModelCatalog> {
+    if let Some(models) = result.get("models").filter(|m| m.is_object()) {
+        let list: Vec<(String, String)> = models
+            .get("availableModels")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| {
+                        let id = m
+                            .get("modelId")
+                            .or_else(|| m.get("id"))
+                            .and_then(Value::as_str)?
+                            .trim();
+                        if id.is_empty() {
+                            return None;
+                        }
+                        let name = m
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or(id);
+                        Some((id.to_string(), name.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !list.is_empty() {
+            let current = models
+                .get("currentModelId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            return Some(AcpModelCatalog {
+                models: list,
+                current,
+                via: ModelSelectVia::SetModel,
+            });
+        }
+    }
+
+    let options = result.get("configOptions").and_then(Value::as_array)?;
+    let model_opt = options.iter().find(|opt| {
+        opt.get("category").and_then(Value::as_str) == Some("model")
+            || opt.get("id").and_then(Value::as_str) == Some("model")
+    })?;
+    let config_id = model_opt.get("id").and_then(Value::as_str)?.to_string();
+    let mut list = Vec::new();
+    collect_config_option_values(model_opt.get("options"), &mut list);
+    if list.is_empty() {
+        return None;
+    }
+    let current = model_opt
+        .get("currentValue")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Some(AcpModelCatalog {
+        models: list,
+        current,
+        via: ModelSelectVia::ConfigOption(config_id),
+    })
+}
+
+fn collect_config_option_values(options: Option<&Value>, out: &mut Vec<(String, String)>) {
+    let Some(arr) = options.and_then(Value::as_array) else {
+        return;
+    };
+    for entry in arr {
+        if let Some(value) = entry.get("value").and_then(Value::as_str) {
+            let name = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or(value);
+            out.push((value.to_string(), name.to_string()));
+        } else if entry.get("options").is_some() {
+            // Grouped options: { group, name, options: [...] }
+            collect_config_option_values(entry.get("options"), out);
+        }
+    }
+}
+
+/// Builds the JSON-RPC request that switches a session's model.
+pub fn model_select_request(id: u64, session_id: &str, via: &ModelSelectVia, model: &str) -> Value {
+    match via {
+        ModelSelectVia::SetModel => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/set_model",
+            "params": { "sessionId": session_id, "modelId": model }
+        }),
+        ModelSelectVia::ConfigOption(config_id) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/set_config_option",
+            "params": { "sessionId": session_id, "configId": config_id, "value": model }
+        }),
+    }
+}
+
+fn send_model_select(
+    stdin: &Arc<Mutex<Option<ChildStdin>>>,
+    next_id: &Arc<AtomicU64>,
+    pending_requests: &Arc<Mutex<HashMap<u64, PendingAcpRequest>>>,
+    session_id: &str,
+    via: &ModelSelectVia,
+    model: &str,
+) -> Result<(), String> {
+    let req_id = next_id.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut pending) = pending_requests.lock() {
+        pending.insert(req_id, PendingAcpRequest::SetModel(model.to_string()));
+    }
+    let payload = model_select_request(req_id, session_id, via, model);
+    if let Err(err) = write_acp_stdin_json(stdin, &payload) {
+        if let Ok(mut pending) = pending_requests.lock() {
+            pending.remove(&req_id);
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn apply_model_catalog(ctx: &AcpReaderContext, catalog: &AcpModelCatalog, is_initial: bool) {
+    if let Ok(mut state) = ctx.model_state.lock() {
+        state.via = Some(catalog.via.clone());
+        state.available = catalog.models.iter().map(|(id, _)| id.clone()).collect();
+        if is_initial || state.initial.is_none() {
+            state.initial.clone_from(&catalog.current);
+        }
+    }
+    let _ = ctx.events_tx.send(AcpInboundEvent::ModelsAvailable {
+        models: catalog.models.clone(),
+        current: catalog.current.clone(),
+    });
 }
 
 fn write_acp_stdin_json(
@@ -2089,6 +2419,13 @@ fn handle_acp_inbound_message(
     if let Some(method_name) = method {
         if method_name == "session/update" {
             let params = msg.get("params").unwrap_or(&Value::Null);
+            let update = params.get("update").unwrap_or(params);
+            if update.get("sessionUpdate").and_then(Value::as_str) == Some("config_option_update") {
+                if let Some(catalog) = parse_session_models(update) {
+                    apply_model_catalog(ctx, &catalog, false);
+                }
+                return;
+            }
             if let Some(event) = parse_acp_session_update(params) {
                 let _ = ctx.events_tx.send(event);
             }
@@ -2112,9 +2449,19 @@ fn handle_acp_inbound_message(
 
     if let Some(err_obj) = msg.get("error").filter(|v| !v.is_null()) {
         let err_msg = extract_jsonrpc_error_message(err_obj);
-        let _ = ctx.events_tx.send(AcpInboundEvent::Error(err_msg));
-        if kind == PendingAcpRequest::SessionPrompt {
-            let _ = ctx.events_tx.send(AcpInboundEvent::PromptCompleted);
+        match kind {
+            PendingAcpRequest::SetModel(model) => {
+                let _ = ctx.events_tx.send(AcpInboundEvent::Notice(format!(
+                    "Model switch to `{model}` failed: {err_msg}"
+                )));
+            }
+            PendingAcpRequest::SessionPrompt => {
+                let _ = ctx.events_tx.send(AcpInboundEvent::Error(err_msg));
+                let _ = ctx.events_tx.send(AcpInboundEvent::PromptCompleted);
+            }
+            PendingAcpRequest::Initialize | PendingAcpRequest::SessionNew => {
+                let _ = ctx.events_tx.send(AcpInboundEvent::Error(err_msg));
+            }
         }
         return;
     }
@@ -2144,20 +2491,30 @@ fn handle_acp_inbound_message(
                 pending.insert(new_session_id, PendingAcpRequest::SessionNew);
             }
 
+            let http_supported = result
+                .pointer("/agentCapabilities/mcpCapabilities/http")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let (mcp_servers, skipped) = build_session_mcp_servers(
+                &current_exe_str,
+                ctx.bridge_port,
+                &ctx.extra_mcp_servers,
+                http_supported,
+            );
+            if !skipped.is_empty() {
+                let _ = ctx.events_tx.send(AcpInboundEvent::Notice(format!(
+                    "Agent does not support HTTP MCP servers; skipped: {}",
+                    skipped.join(", ")
+                )));
+            }
+
             let session_new_req = json!({
                 "jsonrpc": "2.0",
                 "id": new_session_id,
                 "method": "session/new",
                 "params": {
                     "cwd": cwd_str,
-                    "mcpServers": [
-                        {
-                            "name": "mc-rust-studio",
-                            "command": current_exe_str,
-                            "args": ["--mcp-bridge", "--acp-port", ctx.bridge_port.to_string()],
-                            "env": []
-                        }
-                    ]
+                    "mcpServers": mcp_servers
                 }
             });
             if let Err(err) = write_acp_stdin_json(&ctx.stdin, &session_new_req) {
@@ -2188,6 +2545,35 @@ fn handle_acp_inbound_message(
                 session_id: sid.to_string(),
             });
 
+            // Publish switchable models and apply the user's preferred model.
+            if let Some(catalog) = parse_session_models(result) {
+                apply_model_catalog(ctx, &catalog, true);
+                if let Some(preferred) = ctx
+                    .preferred_model
+                    .as_deref()
+                    .filter(|m| *m != HARNESS_DEFAULT_MODEL)
+                {
+                    if catalog.current.as_deref() == Some(preferred) {
+                        // Already active (e.g. applied through a launch flag).
+                    } else if catalog.models.iter().any(|(id, _)| id == preferred) {
+                        if let Err(err) = send_model_select(
+                            &ctx.stdin,
+                            &ctx.next_id,
+                            &ctx.pending_requests,
+                            sid,
+                            &catalog.via,
+                            preferred,
+                        ) {
+                            let _ = ctx.events_tx.send(AcpInboundEvent::Notice(err));
+                        }
+                    } else {
+                        let _ = ctx.events_tx.send(AcpInboundEvent::Notice(format!(
+                            "Model `{preferred}` is not offered by this agent; using its default."
+                        )));
+                    }
+                }
+            }
+
             // Flush any user prompts queued while the handshake was in flight.
             let pending_prompts: Vec<String> = ctx
                 .queued_prompts
@@ -2210,6 +2596,13 @@ fn handle_acp_inbound_message(
         }
         PendingAcpRequest::SessionPrompt => {
             let _ = ctx.events_tx.send(AcpInboundEvent::PromptCompleted);
+        }
+        PendingAcpRequest::SetModel(model) => {
+            // `session/set_config_option` responses carry the refreshed option list.
+            if let Some(catalog) = parse_session_models(result) {
+                apply_model_catalog(ctx, &catalog, false);
+            }
+            let _ = ctx.events_tx.send(AcpInboundEvent::ModelChanged(model));
         }
     }
 }
@@ -2629,7 +3022,8 @@ fn handle_mcp_stdio_line(line: &str, port: Option<u16>) -> Option<Value> {
                 "serverInfo": {
                     "name": "mc-rust-studio",
                     "version": "0.1.0"
-                }
+                },
+                "instructions": STUDIO_MCP_INSTRUCTIONS
             }
         })),
         "ping" => Some(json!({
@@ -3534,8 +3928,8 @@ mod tests {
         assert_eq!(health_json["port"], port);
         assert_eq!(
             health_json["tools"].as_array().map(Vec::len),
-            Some(30),
-            "GET /health should list all 30 tools"
+            studio_mcp_tool_definitions().as_array().map(Vec::len),
+            "GET /health should list every catalog tool"
         );
 
         // 2. HTTP GET /tools
@@ -3545,7 +3939,7 @@ mod tests {
         );
         let (tools_headers, tools_json) = split_http_response(&tools_raw);
         assert!(tools_headers.starts_with("HTTP/1.1 200 OK"));
-        assert_eq!(tools_json["tools"].as_array().map(Vec::len), Some(30));
+        assert_eq!(tools_json["tools"].as_array().map(Vec::len), studio_mcp_tool_definitions().as_array().map(Vec::len));
 
         // 3. Raw newline-delimited JSON-RPC 2.0 TCP (`send_tcp_rpc`)
         let tcp_res = send_tcp_rpc(
@@ -3727,7 +4121,7 @@ mod tests {
         .expect("tools/list returns response");
         assert_eq!(
             list_reply["result"]["tools"].as_array().map(Vec::len),
-            Some(30)
+            studio_mcp_tool_definitions().as_array().map(Vec::len)
         );
     }
 
@@ -3823,6 +4217,140 @@ mod tests {
         assert_eq!(fallback.actions.len(), 1);
         assert_eq!(fallback.actions[0].method, "studio.get_state");
         assert!(fallback.assistant_reply.contains("ACP"));
+    }
+
+    #[test]
+    fn session_mcp_servers_include_blockbench_and_respect_http_capability() {
+        let blockbench = studio_editor::acp_chat::blockbench_headless_spec(None, "C:/proj", true);
+        let desktop = McpServerSpec::Http {
+            name: "blockbench-desktop".to_string(),
+            url: "http://localhost:3000/bb-mcp".to_string(),
+        };
+        let dup_studio = McpServerSpec::Stdio {
+            name: STUDIO_MCP_SERVER_NAME.to_string(),
+            command: "x".to_string(),
+            args: Vec::new(),
+            env: Vec::new(),
+        };
+        let extra = vec![blockbench, desktop, dup_studio];
+
+        let (servers, skipped) = build_session_mcp_servers("C:/mcbox/studio-engine.exe", 47321, &extra, false);
+        let arr = servers.as_array().expect("array");
+        assert_eq!(arr.len(), 2, "studio + blockbench stdio; http skipped; duplicate studio ignored");
+        assert_eq!(arr[0]["name"], STUDIO_MCP_SERVER_NAME);
+        assert_eq!(arr[0]["args"][0], "--mcp-bridge");
+        assert_eq!(arr[0]["args"][2], "47321");
+        assert_eq!(arr[1]["name"], "blockbench");
+        assert_eq!(arr[1]["command"], "cmd");
+        assert!(arr[1]["env"].as_array().is_some_and(Vec::is_empty));
+        assert!(
+            arr[1]["args"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == "--root"))
+        );
+        assert_eq!(skipped, vec!["blockbench-desktop".to_string()]);
+
+        let (servers, skipped) = build_session_mcp_servers("studio", 1, &extra, true);
+        let arr = servers.as_array().expect("array");
+        assert_eq!(arr.len(), 3);
+        assert_eq!(arr[2]["type"], "http");
+        assert_eq!(arr[2]["url"], "http://localhost:3000/bb-mcp");
+        assert!(skipped.is_empty());
+
+        let with_env = McpServerSpec::Stdio {
+            name: "e".to_string(),
+            command: "c".to_string(),
+            args: vec!["a".to_string()],
+            env: vec![("K".to_string(), "V".to_string())],
+        };
+        let (servers, _) = build_session_mcp_servers("studio", 1, &[with_env], false);
+        assert_eq!(servers[1]["env"][0]["name"], "K");
+        assert_eq!(servers[1]["env"][0]["value"], "V");
+    }
+
+    #[test]
+    fn session_model_catalog_parsing_and_select_requests() {
+        let models_shape = json!({
+            "sessionId": "s1",
+            "models": {
+                "currentModelId": "sonnet",
+                "availableModels": [
+                    { "modelId": "opus", "name": "Claude Opus" },
+                    { "modelId": "sonnet", "name": "Claude Sonnet" },
+                    { "modelId": "" },
+                    { "modelId": "haiku" }
+                ]
+            }
+        });
+        let catalog = parse_session_models(&models_shape).expect("models");
+        assert_eq!(catalog.via, ModelSelectVia::SetModel);
+        assert_eq!(catalog.current.as_deref(), Some("sonnet"));
+        assert_eq!(
+            catalog.models,
+            vec![
+                ("opus".to_string(), "Claude Opus".to_string()),
+                ("sonnet".to_string(), "Claude Sonnet".to_string()),
+                ("haiku".to_string(), "haiku".to_string()),
+            ]
+        );
+
+        let config_shape = json!({
+            "configOptions": [
+                { "id": "mode", "category": "mode", "options": [{ "value": "ask" }] },
+                {
+                    "id": "model_select",
+                    "category": "model",
+                    "currentValue": "gemini-4-neon",
+                    "options": [
+                        { "value": "gemini-4-neon", "name": "Gemini Neon" },
+                        { "group": "claude", "name": "Claude", "options": [
+                            { "value": "claude-opus-5-5", "name": "Claude Opus 5.5" }
+                        ]}
+                    ]
+                }
+            ]
+        });
+        let catalog = parse_session_models(&config_shape).expect("config option models");
+        assert_eq!(catalog.via, ModelSelectVia::ConfigOption("model_select".to_string()));
+        assert_eq!(catalog.models.len(), 2);
+        assert_eq!(catalog.models[1].0, "claude-opus-5-5");
+        assert_eq!(catalog.current.as_deref(), Some("gemini-4-neon"));
+
+        assert!(parse_session_models(&json!({ "sessionId": "s" })).is_none());
+        assert!(parse_session_models(&json!({ "models": { "availableModels": [] } })).is_none());
+
+        let req = model_select_request(7, "s1", &ModelSelectVia::SetModel, "opus");
+        assert_eq!(req["method"], "session/set_model");
+        assert_eq!(req["params"]["modelId"], "opus");
+        assert_eq!(req["params"]["sessionId"], "s1");
+        let req = model_select_request(
+            8,
+            "s1",
+            &ModelSelectVia::ConfigOption("model_select".to_string()),
+            "claude-opus-5-5",
+        );
+        assert_eq!(req["method"], "session/set_config_option");
+        assert_eq!(req["params"]["configId"], "model_select");
+        assert_eq!(req["params"]["value"], "claude-opus-5-5");
+    }
+
+    #[test]
+    fn mcp_initialize_carries_blockbench_workflow_instructions() {
+        let resp = handle_mcp_stdio_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+            None,
+        )
+        .expect("initialize response");
+        let text = resp["result"]["instructions"].as_str().expect("instructions");
+        assert!(text.contains("studio_import_bbmodel"));
+        assert!(text.contains("studio_keyframe_bbmodel"));
+        assert!(text.contains("blockbench"));
+        let tools = studio_mcp_tool_definitions();
+        let import = tools
+            .as_array()
+            .and_then(|a| a.iter().find(|t| t["name"] == "studio_import_bbmodel"))
+            .expect("import tool");
+        assert!(import["description"].as_str().is_some_and(|d| d.contains("Blockbench MCP")));
     }
 
     #[test]

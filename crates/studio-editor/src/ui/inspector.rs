@@ -348,7 +348,7 @@ fn draw_interpolation_row(ui: &mut egui::Ui, interp: &mut Interpolation) {
     theme::property_row(
         ui,
         "Keyframe Curve",
-        Some("Default interpolation curve used when inserting keyframes"),
+        Some("Default curve for new keyframes"),
         |ui, control_w| {
             egui::ComboBox::from_id_salt("interp_combo")
                 .width((control_w - 4.0).max(80.0))
@@ -517,7 +517,7 @@ fn draw_audio_clip_inspector(
             if ui
                 .add(
                     egui::Button::new(
-                        RichText::new("▶ Play")
+                        RichText::new("Play")
                             .size(11.0)
                             .strong()
                             .color(Color32::WHITE),
@@ -570,7 +570,7 @@ fn draw_audio_clip_inspector(
 
     ui.add_space(6.0);
     // Modular Source Section (Replace with Custom File, Legal MC Sound, or Procedural Synth)
-    theme::collapsible_section(ui, "audio_clip_source_sec", "Audio Source (Modular)", None, true, |ui| {
+    theme::collapsible_section(ui, "audio_clip_source_sec", "Audio Source", None, true, |ui| {
         let cur_src = clip.effective_source();
         let mut mode_idx: usize = match &cur_src {
             studio_timeline::AudioSource::CustomFile { .. } => 0,
@@ -578,7 +578,7 @@ fn draw_audio_clip_inspector(
             studio_timeline::AudioSource::StudioSfx { .. } => 2,
         };
         ui.horizontal(|ui| {
-            for (idx, lbl) in [(0, "Custom File"), (1, "MC Sound (Legal)"), (2, "Synth")] {
+            for (idx, lbl) in [(0, "Custom File"), (1, "MC Sound"), (2, "Synth")] {
                 let active = mode_idx == idx;
                 if ui
                     .selectable_label(active, RichText::new(lbl).size(10.5))
@@ -697,11 +697,9 @@ fn draw_audio_clip_inspector(
                 });
                 if !state.mc_sounds_prepared {
                     ui.label(
-                        RichText::new(
-                            "Local MC sounds not imported yet — using fallback synth until you click 'Import Local Minecraft Sounds' in Audio & MC Sounds.",
-                        )
-                        .size(10.0)
-                        .color(theme::AMBER),
+                        RichText::new("Local MC sounds not imported; using fallback synth.")
+                            .size(10.0)
+                            .color(theme::AMBER),
                     );
                 }
             }
@@ -734,7 +732,7 @@ fn draw_audio_clip_inspector(
             Some(crate::audio_waveform::AudioDecodeState::Ready(wf)) => {
                 ui.label(
                     RichText::new(format!(
-                        "Decoded: {:.2}s · {} Hz · {}ch",
+                        "{:.2}s, {} Hz, {}ch",
                         wf.duration_secs, wf.sample_rate, wf.channels
                     ))
                     .size(10.0)
@@ -743,7 +741,7 @@ fn draw_audio_clip_inspector(
             }
             Some(crate::audio_waveform::AudioDecodeState::Loading) => {
                 ui.label(
-                    RichText::new("Decoding audio asynchronously...")
+                    RichText::new("Decoding audio...")
                         .size(10.0)
                         .color(theme::ACCENT_BLUE),
                 );
@@ -761,7 +759,7 @@ fn draw_audio_clip_inspector(
 
     ui.add_space(6.0);
     // Timing, Trim, Gain, Pitch & Fades
-    theme::collapsible_section(ui, "audio_clip_timing_sec", "Timing, Gain & Fades", None, true, |ui| {
+    theme::collapsible_section(ui, "audio_clip_timing_sec", "Timing & Mix", None, true, |ui| {
         egui::Grid::new("audio_clip_timing_grid")
             .num_columns(2)
             .spacing([8.0, 4.0])
@@ -899,10 +897,11 @@ fn draw_audio_clip_inspector(
 
     ui.add_space(6.0);
     // Optional 3D Spatial Audio
-    theme::collapsible_section(ui, "audio_clip_spatial_sec", "3D Spatial Audio", None, clip.spatial_pos.is_some() || clip.attach_actor.is_some(), |ui| {
+    theme::collapsible_section(ui, "audio_clip_spatial_sec", "Spatial Audio", None, clip.spatial_pos.is_some() || clip.attach_actor.is_some(), |ui| {
         let mut is_spatial = clip.spatial_pos.is_some() || clip.attach_actor.is_some();
         if ui
-            .checkbox(&mut is_spatial, "Enable 3D Positional Audio (pan + distance rolloff)")
+            .checkbox(&mut is_spatial, "3D Positional Audio")
+            .on_hover_text("Enable stereo pan and distance rolloff")
             .changed()
         {
             if is_spatial {
@@ -962,8 +961,8 @@ fn draw_audio_clip_inspector(
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
         if ui
-            .small_button("Split @ Playhead")
-            .on_hover_text("Split this audio clip into two clips at the current playhead time")
+            .small_button("Split at Playhead")
+            .on_hover_text("Split clip at playhead")
             .clicked()
         {
             split_at_playhead = true;
@@ -1028,7 +1027,7 @@ fn draw_audio_track_inspector(
     let mut delete_me = false;
 
     ui.label(
-        RichText::new(format!("Audio Track — {}", track.name))
+        RichText::new(format!("Audio Track: {}", track.name))
             .size(13.0)
             .strong()
             .color(theme::TEXT_PRIMARY),
@@ -1137,16 +1136,10 @@ fn draw_world_block_inspector(
     theme::collapsible_section(
         ui,
         "inspector_block_transform",
-        "Block Position (Move in 3D)",
+        "Position",
         None,
         true,
         |ui| {
-            ui.label(
-                RichText::new("Drag the X / Y / Z arrows in the 3D viewport or edit coordinates below to move this block.")
-                    .size(10.5)
-                    .color(theme::TEXT_MUTED),
-            );
-            ui.add_space(4.0);
             let mut next = pos;
             let mut changed = false;
             ui.horizontal(|ui| {
@@ -1183,7 +1176,7 @@ fn draw_world_block_inspector(
     theme::collapsible_section(
         ui,
         "inspector_block_material",
-        "Block Type & Quick Actions",
+        "Block Type",
         None,
         true,
         |ui| {
@@ -1260,7 +1253,8 @@ fn draw_world_block_inspector(
 
             ui.add_space(6.0);
             if ui
-                .button("Open Block Sculpt Tools (Place / Break / Extrude)")
+                .button("Block Sculpt Tools")
+                .on_hover_text("Switch to Place/Break/Extrude (V for Select)")
                 .clicked()
             {
                 state.voxel.enabled = true;
@@ -1283,7 +1277,7 @@ fn draw_world_stage_inspector(
         "WORLD",
         theme::PillTone::Info,
         "World Stage",
-        Some("Reset Time of Day to Noon (6000 ticks)"),
+        Some("Reset time to Noon"),
     ) {
         state.time_of_day = 0.25;
         state
@@ -1328,7 +1322,7 @@ fn draw_world_stage_inspector(
                     22.0,
                     label,
                     active,
-                    &format!("Set world time to {label} ({ticks} ticks)"),
+                    &format!("{label} ({ticks} ticks)"),
                 )
                 .clicked()
                 {
@@ -1348,7 +1342,7 @@ fn draw_world_stage_inspector(
         theme::property_row(
             ui,
             "Atmosphere",
-            Some("Sky fog, haze, and ambient color preset"),
+            Some("Sky fog and ambient preset"),
             |ui, control_w| {
                 egui::ComboBox::from_id_salt("world_stage_atmo_combo")
                     .width((control_w - 4.0).max(80.0))
@@ -1371,7 +1365,7 @@ fn draw_world_stage_inspector(
         theme::property_row(
             ui,
             "Weather",
-            Some("Dispatch /weather command to the live Horizon world"),
+            Some("Run /weather command"),
             |ui, control_w| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let w = ((control_w - 8.0) / 3.0).max(38.0);
@@ -1417,7 +1411,7 @@ fn draw_world_stage_inspector(
     theme::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(
-            RichText::new("Scene Quick Insert")
+            RichText::new("Quick Insert")
                 .strong()
                 .size(11.5)
                 .color(theme::TEXT_PRIMARY),
@@ -1439,7 +1433,7 @@ fn draw_world_stage_inspector(
                     .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
                     .corner_radius(CornerRadius::same(theme::CORNER_RADIUS_U8)),
                 )
-                .on_hover_text("Insert an animated humanoid Actor at the camera focus")
+                .on_hover_text("Add rigged actor at focus")
                 .clicked()
             {
                 let pos = state.default_insert_anchor();
@@ -1462,7 +1456,7 @@ fn draw_world_stage_inspector(
                     .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
                     .corner_radius(CornerRadius::same(theme::CORNER_RADIUS_U8)),
                 )
-                .on_hover_text("Insert a warm 2800K Point Light at the camera focus")
+                .on_hover_text("Add 2800K point light at focus")
                 .clicked()
             {
                 let pos = state.default_insert_anchor();
@@ -1478,7 +1472,7 @@ fn draw_world_stage_inspector(
                 .add_sized(
                     [half_w, 24.0],
                     egui::Button::new(
-                        RichText::new("+ Trigger Volume")
+                        RichText::new("+ Trigger")
                             .size(11.0)
                             .color(SOFT_BLUE_TEXT),
                     )
@@ -1486,7 +1480,7 @@ fn draw_world_stage_inspector(
                     .stroke(Stroke::new(1.0, theme::ACCENT_BLUE))
                     .corner_radius(CornerRadius::same(theme::CORNER_RADIUS_U8)),
                 )
-                .on_hover_text("Insert an invisible Doorway (2x3x1) Walk-In Trigger Volume at the camera focus")
+                .on_hover_text("Add 2x3x1 doorway trigger at focus")
                 .clicked()
             {
                 let pos = state.default_insert_anchor();
@@ -1511,7 +1505,7 @@ fn draw_world_stage_inspector(
                     .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
                     .corner_radius(CornerRadius::same(theme::CORNER_RADIUS_U8)),
                 )
-                .on_hover_text("Browse 85+ Minecraft entities, mobs, NPCs, and 3D models")
+                .on_hover_text("Browse entities, mobs, and 3D models")
                 .clicked()
             {
                 let anchor = state.default_insert_anchor();
@@ -1532,7 +1526,7 @@ fn draw_world_stage_inspector(
     theme::collapsible_section(
         ui,
         "insp_world_guides_onion",
-        "Viewport Guides & Onion Skinning",
+        "Viewport Guides",
         onion_badge,
         false,
         |ui| {
@@ -1579,7 +1573,7 @@ fn draw_world_stage_inspector(
     theme::collapsible_section(
         ui,
         "insp_world_project_io",
-        "Project I/O & Export",
+        "Project I/O",
         None,
         false,
         |ui| {
@@ -1633,11 +1627,7 @@ fn draw_world_stage_inspector(
             });
 
             ui.add_space(6.0);
-            ui.label(
-                RichText::new("Import Blockbench (.bbmodel)")
-                    .size(11.0)
-                    .strong(),
-            );
+            ui.label(RichText::new("Blockbench (.bbmodel)").size(11.0).strong());
             ui.add(
                 egui::TextEdit::singleline(&mut state.bbmodel_path_input)
                     .desired_width(f32::INFINITY)
@@ -1681,11 +1671,7 @@ fn draw_world_stage_inspector(
             }
 
             ui.add_space(6.0);
-            ui.label(
-                RichText::new("Deterministic Render Export")
-                    .size(11.0)
-                    .strong(),
-            );
+            ui.label(RichText::new("Render Export").size(11.0).strong());
             theme::property_row(ui, "Output Dir", None, |ui, control_w| {
                 ui.add(
                     egui::TextEdit::singleline(&mut state.export_dir_input)
@@ -1719,7 +1705,7 @@ fn draw_director_camera_inspector(
         "CAM",
         theme::PillTone::Info,
         "Director Camera",
-        Some("Reset Director Camera pose at current playhead"),
+        Some("Reset camera pose"),
     );
     let mut pose = state.sequence.camera.sample(t);
     let mut changed = false;
@@ -1790,7 +1776,7 @@ fn draw_director_camera_inspector(
                 .any(|&kt| (kt - t).abs() <= eps);
             let manual = theme::styled_button(
                 ui,
-                "+ Insert Camera Keyframe (I)",
+                "Insert Keyframe (I)",
                 theme::ButtonRole::Primary,
             )
             .clicked();
@@ -1833,12 +1819,7 @@ fn draw_actor_bone_inspector(
 ) {
     let skins = state.available_skins.clone();
     let Some(actor_name) = state.sequence.actors.get(actor).map(|r| r.name.clone()) else {
-        theme::empty_state_card(
-            ui,
-            "Actor Unavailable",
-            "The selected actor is no longer in the active sequence.",
-            None,
-        );
+        ui.small(RichText::new("Selected actor is unavailable.").color(theme::TEXT_MUTED));
         return;
     };
 
@@ -1848,7 +1829,7 @@ fn draw_actor_bone_inspector(
         "ACTOR",
         theme::PillTone::Info,
         &header_title,
-        Some("Reset bone rotation (and scale on Root / bend on limbs)"),
+        Some("Reset bone transform"),
     );
 
     if reset {
@@ -1902,7 +1883,8 @@ fn draw_actor_bone_inspector(
         if bone.is_limb() {
             let mut ik_on = rig.is_ik_enabled(bone);
             if track_edit(
-                &ui.checkbox(&mut ik_on, "Enable 2-Bone IK (3D Handle)"),
+                &ui.checkbox(&mut ik_on, "2-Bone IK")
+                    .on_hover_text("Enable 3D IK handle for this limb"),
                 outcome,
                 "Toggle 2-Bone IK",
             ) {
@@ -1952,7 +1934,7 @@ fn draw_actor_bone_inspector(
             .is_some_and(|tr| tr.key_times().iter().any(|&kt| (kt - t).abs() <= eps));
 
         ui.add_space(4.0);
-        if theme::styled_button(ui, "+ Insert Bone Keyframe (I)", theme::ButtonRole::Primary)
+        if theme::styled_button(ui, "Insert Keyframe (I)", theme::ButtonRole::Primary)
             .clicked()
         {
             rig.set_bone_rotation(bone, t, rot, interp);
@@ -1972,9 +1954,7 @@ fn draw_actor_bone_inspector(
 
         if !auto_key {
             ui.add_space(2.0);
-            ui.small(
-                RichText::new("Auto-Key is OFF - press I to insert new keys").color(theme::AMBER),
-            );
+            ui.small(RichText::new("Auto-Key off (press I to key)").color(theme::AMBER));
         }
     });
 
@@ -2008,7 +1988,7 @@ fn draw_actor_bone_inspector(
                 outcome.record_instant("Change Actor Skin");
             }
             track_edit(
-                &ui.checkbox(&mut rig.bendable_limbs, "Bendable Limbs (Elbows & Knees)"),
+                &ui.checkbox(&mut rig.bendable_limbs, "Bendable Limbs"),
                 outcome,
                 "Toggle Bendable Limbs",
             );
@@ -2026,7 +2006,7 @@ fn draw_actor_bone_inspector(
     theme::collapsible_section(
         ui,
         "insp_actor_advanced",
-        "Advanced (Scale, Curve & Skin PNG)",
+        "Advanced",
         None,
         false,
         |ui| {
@@ -2098,7 +2078,7 @@ fn draw_ik_target_inspector(
         "IK",
         theme::PillTone::Warn,
         &title,
-        Some("Reset IK target to default forward-kinematics hand/foot position"),
+        Some("Reset IK target to FK pose"),
     );
 
     let mut disable_ik = false;
@@ -2129,7 +2109,7 @@ fn draw_ik_target_inspector(
             .is_some_and(|tr| tr.key_times().iter().any(|&kt| (kt - t).abs() <= eps));
 
         ui.add_space(4.0);
-        if theme::styled_button(ui, "+ Insert IK Keyframe (I)", theme::ButtonRole::Primary)
+        if theme::styled_button(ui, "Insert Keyframe (I)", theme::ButtonRole::Primary)
             .clicked()
         {
             rig.set_ik_target(bone, t, target, interp);
@@ -2137,13 +2117,7 @@ fn draw_ik_target_inspector(
         } else if changed && (auto_key || has_key) {
             rig.set_ik_target(bone, t, target, interp);
         }
-        if theme::styled_button(
-            ui,
-            "Disable 2-Bone IK (Back to FK)",
-            theme::ButtonRole::Secondary,
-        )
-        .clicked()
-        {
+        if theme::styled_button(ui, "Disable IK (FK)", theme::ButtonRole::Secondary).clicked() {
             rig.set_ik_enabled(bone, false, t, interp);
             disable_ik = true;
             outcome.record_instant("Disable 2-Bone IK");
@@ -2171,12 +2145,7 @@ fn draw_custom_model_inspector(
     outcome: &mut InspectorOutcome,
 ) {
     let Some(placed) = state.custom_models.get_mut(idx) else {
-        theme::empty_state_card(
-            ui,
-            "Model Unavailable",
-            "The selected 3D model is no longer in the scene.",
-            None,
-        );
+        ui.small(RichText::new("Selected model is unavailable.").color(theme::TEXT_MUTED));
         return;
     };
 
@@ -2186,7 +2155,7 @@ fn draw_custom_model_inspector(
         "MODEL",
         theme::PillTone::Neutral,
         &title,
-        Some("Reset rotation to (0, 0, 0)"),
+        Some("Reset rotation"),
     ) {
         placed.rotation_deg = Vec3::ZERO;
         outcome.record_instant("Reset Model Rotation");
@@ -2291,7 +2260,7 @@ fn draw_actor_equipment_card(
     theme::collapsible_section(
         ui,
         ("insp_actor_equipment", actor),
-        "Equipment & Armor",
+        "Equipment",
         Some((&badge, tone)),
         true,
         |ui| {
@@ -2353,13 +2322,9 @@ fn draw_actor_equipment_card(
             }
 
             ui.add_space(4.0);
-            if theme::styled_button(
-                ui,
-                "+ Equip from Workbench",
-                theme::ButtonRole::Secondary,
-            )
-            .on_hover_text("Open Creation Workbench -> Equipment & Armor to drag or 1-click equip")
-            .clicked()
+            if theme::styled_button(ui, "Open Equipment", theme::ButtonRole::Secondary)
+                .on_hover_text("Open Workbench Equipment tab")
+                .clicked()
             {
                 open_workbench_equipment = true;
             }
@@ -2389,12 +2354,7 @@ fn draw_item_prop_inspector(
     outcome: &mut InspectorOutcome,
 ) {
     if idx >= state.item_props.len() {
-        theme::empty_state_card(
-            ui,
-            "Item Prop Removed",
-            "The selected 3D item prop no longer exists in the scene.",
-            None,
-        );
+        ui.small(RichText::new("Selected item prop was removed.").color(theme::TEXT_MUTED));
         return;
     }
 
@@ -2408,7 +2368,7 @@ fn draw_item_prop_inspector(
             "ITEM",
             theme::PillTone::Info,
             &title,
-            Some("Reset rotation to (0, 0, 0) and scale to 1.0x"),
+            Some("Reset rotation and scale"),
         ) {
             prop.rotation_deg = Vec3::ZERO;
             prop.scale = 1.0;
@@ -2419,7 +2379,7 @@ fn draw_item_prop_inspector(
         theme::collapsible_section(
             ui,
             ("insp_item_prop_transform", idx),
-            "Transform & Appearance",
+            "Transform",
             None,
             true,
             |ui| {
@@ -2625,30 +2585,11 @@ fn draw_parenting_attachment_card(
     theme::collapsible_section(
         ui,
         id_salt,
-        "Parenting & Attachment",
+        "Parenting",
         Some((&status_badge, badge_tone)),
-        true,
+        is_attached,
         |ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
-
-            // Active status strip
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Active Parent:")
-                        .size(10.5)
-                        .color(theme::TEXT_SECONDARY),
-                );
-                ui.label(
-                    RichText::new(&status_badge)
-                        .size(10.5)
-                        .strong()
-                        .color(if is_attached {
-                            theme::ACCENT_GREEN_BRIGHT
-                        } else {
-                            theme::TEXT_PRIMARY
-                        }),
-                );
-            });
 
             // Side-by-side 1-click Grab with nearest hand / Release here CTAs
             let avail_w = ui.available_width().max(150.0);
@@ -2687,9 +2628,7 @@ fn draw_parenting_attachment_card(
                     .min_size(Vec2::new(grab_w, 24.0)),
                 );
                 if grab_resp
-                    .on_hover_text(
-                        "Attach to the closest Actor Right/Left Hand at the current playhead with zero position jump",
-                    )
+                    .on_hover_text("Attach to closest hand at playhead (zero jump)")
                     .clicked()
                 {
                     grab_nearest_clicked = true;
@@ -2724,9 +2663,7 @@ fn draw_parenting_attachment_card(
                     .min_size(Vec2::new(release_w, 24.0)),
                 );
                 if rel_resp
-                    .on_hover_text(
-                        "Detach back to World space at the exact current world position & rotation (zero jump)",
-                    )
+                    .on_hover_text("Detach to World at current pose")
                     .clicked()
                 {
                     release_here_clicked = true;
@@ -2737,7 +2674,7 @@ fn draw_parenting_attachment_card(
             theme::property_row(
                 ui,
                 "Parent",
-                Some("Manually reparent at current timeline frame while preserving world pose"),
+                Some("Reparent at playhead preserving world pose"),
                 |ui, control_w| {
                     egui::ComboBox::from_id_salt((id_salt, "parent_combo"))
                         .width((control_w - 4.0).max(96.0))
@@ -2841,7 +2778,7 @@ fn draw_parenting_attachment_card(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
                         let key_lbl = format!(
-                            "@ {:.2}s · {}",
+                            "{:.2}s - {}",
                             key.time_s,
                             key.target.display_label()
                         );
@@ -2854,15 +2791,15 @@ fn draw_parenting_attachment_card(
                                     theme::TEXT_SECONDARY
                                 }),
                             )
-                            .on_hover_text("Click to jump playhead to this grab/release keyframe")
+                            .on_hover_text("Jump playhead to keyframe")
                             .clicked()
                         {
                             jump_to_time = Some(key.time_s);
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
-                                .small_button("×")
-                                .on_hover_text("Delete attachment keyframe")
+                                .small_button("x")
+                                .on_hover_text("Delete keyframe")
                                 .clicked()
                             {
                                 delete_key_time = Some(key.time_s);
@@ -3025,7 +2962,7 @@ fn draw_trigger_zone_inspector(
         "ZONE",
         theme::PillTone::Info,
         &title,
-        Some("Reset Trigger Zone dimensions to default (2.6 x 2.2 x 2.6)"),
+        Some("Reset size to 2.6x2.2x2.6"),
     ) {
         state.sequence.trigger.size = Vec3::new(2.6, 2.2, 2.6);
         outcome.record_instant("Reset Trigger Zone Size");
@@ -3044,7 +2981,7 @@ fn draw_trigger_zone_inspector(
             test_w,
             24.0,
             "Test Dialogue",
-            "Preview this Trigger Zone's narrative dialogue right now",
+            "Preview trigger dialogue",
         )
         .clicked()
         {
@@ -3055,7 +2992,7 @@ fn draw_trigger_zone_inspector(
             graph_w,
             24.0,
             "Open in Node Graph",
-            "Create or focus the wired OnTriggerEnter node for this zone in Workspace::Logic",
+            "Open trigger node in Logic workspace",
         )
         .clicked()
         {
@@ -3063,23 +3000,13 @@ fn draw_trigger_zone_inspector(
         }
     });
 
-    ui.add_space(5.0);
-    let sz = state.sequence.trigger.size;
-    let dlg_count = state.sequence.trigger.dialogue.len();
-    draw_when_do_summary(
-        ui,
-        &format!("Player enters {:.1}×{:.1}×{:.1} Box", sz.x, sz.y, sz.z),
-        &format!(
-            "{dlg_count} narrative dialogue {}",
-            if dlg_count == 1 { "node" } else { "nodes" }
-        ),
-    );
     ui.add_space(6.0);
+    let dlg_count = state.sequence.trigger.dialogue.len();
 
     theme::collapsible_section(
         ui,
         "insp_zone_bounds",
-        "WHEN (Zone Volume)",
+        "Zone Volume",
         None,
         true,
         |ui| {
@@ -3095,33 +3022,24 @@ fn draw_trigger_zone_inspector(
             // 1-click quick size presets
             ui.add_space(2.0);
             ui.label(
-                RichText::new("Quick Size Presets")
+                RichText::new("Size Presets")
                     .size(10.5)
                     .color(theme::TEXT_MUTED),
             );
             let preset_avail = ui.available_width().max(120.0);
             let half_w = ((preset_avail - 4.0) * 0.5).max(58.0);
             let presets: [(&str, Vec3); 4] = [
-                ("Doorway (2×3×1)", Vec3::new(2.0, 3.0, 1.0)),
-                ("Corridor (4×3×2)", Vec3::new(4.0, 3.0, 2.0)),
-                ("Room (6×4×6)", Vec3::new(6.0, 4.0, 6.0)),
-                ("Default (2.6×2.2×2.6)", Vec3::new(2.6, 2.2, 2.6)),
+                ("Doorway (2x3x1)", Vec3::new(2.0, 3.0, 1.0)),
+                ("Corridor (4x3x2)", Vec3::new(4.0, 3.0, 2.0)),
+                ("Room (6x4x6)", Vec3::new(6.0, 4.0, 6.0)),
+                ("Default (2.6x2.2x2.6)", Vec3::new(2.6, 2.2, 2.6)),
             ];
             for row in presets.chunks(2) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     for &(label, dims) in row {
                         let active = (state.sequence.trigger.size - dims).length() < 0.08;
-                        if blender_toggle_chip(
-                            ui,
-                            half_w,
-                            21.0,
-                            label,
-                            active,
-                            "Set trigger volume dimensions immediately",
-                        )
-                        .clicked()
-                        {
+                        if blender_toggle_chip(ui, half_w, 21.0, label, active, "").clicked() {
                             state.sequence.trigger.size = dims;
                             outcome.record_instant(format!("Set Zone Size: {label}"));
                         }
@@ -3159,7 +3077,7 @@ fn draw_trigger_zone_inspector(
     theme::collapsible_section(
         ui,
         "insp_zone_dialogue",
-        "DO (Narrative Dialogue)",
+        "Dialogue",
         Some((&count_badge, theme::PillTone::Neutral)),
         true,
         |ui| {
@@ -3178,16 +3096,11 @@ fn draw_trigger_zone_inspector(
                             .color(theme::TEXT_SECONDARY),
                     );
                 });
-                ui.add_space(4.0);
             } else {
                 ui.small(
-                    RichText::new("No inline dialogue nodes. Click 'Open in Node Graph' to wire branching story logic.")
+                    RichText::new("No dialogue nodes. Use Open in Node Graph.")
                         .color(theme::TEXT_MUTED),
                 );
-            }
-            if theme::styled_button(ui, "Test Dialogue Now", theme::ButtonRole::Secondary).clicked()
-            {
-                state.trigger_demo_dialogue();
             }
         },
     );
@@ -3222,7 +3135,7 @@ fn draw_live_entity_inspector(
             "LIVE",
             theme::PillTone::Info,
             &title,
-            Some("Reset Yaw and Pitch to 0 deg"),
+            Some("Reset rotation"),
         );
 
         let mut changed = false;
@@ -3302,11 +3215,8 @@ fn draw_live_entity_inspector(
             despawn_id = Some(ent.id);
         }
     } else {
-        theme::empty_state_card(
-            ui,
-            "Entity Not Loaded",
-            &format!("Live entity #{entity_id} is no longer active in the world."),
-            None,
+        ui.small(
+            RichText::new(format!("Entity #{entity_id} is not loaded.")).color(theme::TEXT_MUTED),
         );
     }
 
@@ -3327,12 +3237,7 @@ fn draw_scene_light_inspector(
     outcome: &mut InspectorOutcome,
 ) {
     if idx >= state.cinematics.lighting.lights.len() {
-        theme::empty_state_card(
-            ui,
-            "Light Removed",
-            "The selected dynamic light no longer exists in the scene.",
-            None,
-        );
+        ui.small(RichText::new("Selected light was removed.").color(theme::TEXT_MUTED));
         return;
     }
     state.cinematics.lighting.selected_light = Some(idx);
@@ -3347,7 +3252,7 @@ fn draw_scene_light_inspector(
             "LIGHT",
             theme::PillTone::Warn,
             &title,
-            Some("Reset light color, intensity, range and cone to defaults"),
+            Some("Reset light to defaults"),
         ) {
             let defaults = SceneLight::new(light.id, light.kind.clone(), light.position);
             light.color_rgb = defaults.color_rgb;
@@ -3365,7 +3270,7 @@ fn draw_scene_light_inspector(
         theme::collapsible_section(
             ui,
             ("insp_light_essential", idx),
-            "Light Properties",
+            "Light",
             None,
             true,
             |ui| {
@@ -3487,7 +3392,7 @@ fn draw_scene_light_inspector(
         theme::collapsible_section(
             ui,
             ("insp_light_volumetric_spot", idx),
-            "Volumetric & Spotlight Cone",
+            "Cone & Volumetrics",
             cone_badge,
             false,
             |ui| {
@@ -3562,12 +3467,8 @@ fn draw_scene_light_inspector(
                         outcome,
                         "Edit Spot Direction",
                     );
-                    if theme::styled_button(
-                        ui,
-                        "Point Straight Down (-Y)",
-                        theme::ButtonRole::Secondary,
-                    )
-                    .clicked()
+                    if theme::styled_button(ui, "Point Down (-Y)", theme::ButtonRole::Secondary)
+                        .clicked()
                     {
                         dir = -Vec3::Y;
                         dir_changed = true;
@@ -3621,12 +3522,7 @@ fn draw_particle_emitter_inspector(
     outcome: &mut InspectorOutcome,
 ) {
     if idx >= state.cinematics.lighting.emitters.len() {
-        theme::empty_state_card(
-            ui,
-            "Emitter Removed",
-            "The selected particle emitter no longer exists in the scene.",
-            None,
-        );
+        ui.small(RichText::new("Selected emitter was removed.").color(theme::TEXT_MUTED));
         return;
     }
 
@@ -3640,7 +3536,7 @@ fn draw_particle_emitter_inspector(
             "FX",
             theme::PillTone::Info,
             &title,
-            Some("Reset emitter rate, spread, rise speed, size and color to preset defaults"),
+            Some("Reset emitter to defaults"),
         ) {
             let defaults = ParticleEmitter::new(emitter.id, emitter.kind, emitter.position);
             emitter.rate = defaults.rate;
@@ -3656,7 +3552,7 @@ fn draw_particle_emitter_inspector(
         theme::collapsible_section(
             ui,
             ("insp_emitter_essential", idx),
-            "Emitter Properties",
+            "Emitter",
             None,
             true,
             |ui| {
@@ -3721,7 +3617,7 @@ fn draw_particle_emitter_inspector(
         theme::collapsible_section(
             ui,
             ("insp_emitter_advanced", idx),
-            "Advanced Shaping & Velocity",
+            "Shaping",
             None,
             false,
             |ui| {
@@ -3925,24 +3821,14 @@ fn interaction_kind_human_label(kind: &InteractionKind) -> &'static str {
 
 fn interaction_kind_hint(kind: &InteractionKind) -> &'static str {
     match kind {
-        InteractionKind::ZoneTrigger => {
-            "Fires automatically when the player walks into this invisible 3D volume."
-        }
-        InteractionKind::NpcTalk { .. } => {
-            "Shows a [F] talk prompt near the linked NPC or Actor."
-        }
-        InteractionKind::InspectPoint => {
-            "Shows an interactive [F]/[E] prompt when inspecting this point or prop."
-        }
-        InteractionKind::PickupItem { .. } => {
-            "Collects the specified item when the player interacts within range."
-        }
-        InteractionKind::CommandTrigger { auto_trigger: true } => {
-            "Runs attached actions & scripts automatically when the player enters."
-        }
+        InteractionKind::ZoneTrigger => "Fires when player enters volume",
+        InteractionKind::NpcTalk { .. } => "Shows [F] talk prompt near NPC",
+        InteractionKind::InspectPoint => "Shows [F]/[E] inspect prompt",
+        InteractionKind::PickupItem { .. } => "Collects item on interact",
+        InteractionKind::CommandTrigger { auto_trigger: true } => "Runs actions on enter",
         InteractionKind::CommandTrigger {
             auto_trigger: false,
-        } => "Runs attached actions & scripts when the player presses [E] inside the volume.",
+        } => "Runs actions on [E] inside volume",
     }
 }
 
@@ -3963,12 +3849,7 @@ fn draw_interaction_inspector(
     outcome: &mut InspectorOutcome,
 ) {
     if idx >= state.npc_world.interactions.len() {
-        theme::empty_state_card(
-            ui,
-            "Trigger Removed",
-            "The selected trigger or interaction no longer exists.",
-            None,
-        );
+        ui.small(RichText::new("Selected trigger was removed.").color(theme::TEXT_MUTED));
         return;
     }
 
@@ -4090,7 +3971,7 @@ fn draw_interaction_inspector(
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if theme::styled_button(ui, "Reset", theme::ButtonRole::Ghost)
-                    .on_hover_text("Reset volume to Doorway (2x3x1) / radius 2.5 and re-arm trigger")
+                    .on_hover_text("Reset volume and re-arm")
                     .clicked()
                 {
                     if inter.box_size.is_some() {
@@ -4120,16 +4001,16 @@ fn draw_interaction_inspector(
                 test_w,
                 24.0,
                 "Test Now",
-                "Execute this trigger's actions, schematics, animations, scripts & node event immediately",
+                "Run trigger actions now",
             )
             .clicked()
             {
                 test_now_requested = true;
             }
             let graph_tip = if wired_in_graph {
-                "Focus the existing wired trigger event node in Workspace::Logic"
+                "Focus trigger node in Logic"
             } else {
-                "Create & wire an OnTriggerEnter / OnNpcInteract node in Workspace::Logic"
+                "Create trigger node in Logic"
             };
             if blender_primary_cta(ui, graph_w, 24.0, "Open in Node Graph", graph_tip).clicked() {
                 open_node_graph_requested = true;
@@ -4139,7 +4020,7 @@ fn draw_interaction_inspector(
         // ── Compact WHEN -> DO Summary Banner ───────────────────────────────
         ui.add_space(5.0);
         let geom_desc = if let Some(sz) = inter.box_size {
-            format!("{:.1}×{:.1}×{:.1} Box", sz.x, sz.y, sz.z)
+            format!("{:.1}x{:.1}x{:.1} Box", sz.x, sz.y, sz.z)
         } else {
             format!("r={:.1} Sphere", inter.radius)
         };
@@ -4156,7 +4037,7 @@ fn draw_interaction_inspector(
             InteractionKind::InspectPoint => format!("Click / [F] Inspect ({geom_desc})"),
             InteractionKind::PickupItem { item_id, count } => {
                 let short = item_id.strip_prefix("minecraft:").unwrap_or(item_id);
-                format!("Pickup {count}× {short}")
+                format!("Pickup {count}x {short}")
             }
             InteractionKind::CommandTrigger { auto_trigger: true } => {
                 format!("Walk into {geom_desc} (Auto)")
@@ -4190,7 +4071,7 @@ fn draw_interaction_inspector(
             do_parts.push("Rhai".to_string());
         }
         let do_summary = if do_parts.is_empty() {
-            "No actions yet — add below or open Node Graph".to_string()
+            "No actions yet".to_string()
         } else {
             do_parts.join(" + ")
         };
@@ -4206,7 +4087,7 @@ fn draw_interaction_inspector(
         theme::collapsible_section(
             ui,
             ("insp_trig_when", idx),
-            "WHEN (Trigger Condition)",
+            "Trigger",
             Some((geom_badge, theme::PillTone::Info)),
             true,
             |ui| {
@@ -4215,7 +4096,7 @@ fn draw_interaction_inspector(
                 theme::property_row(
                     ui,
                     "Trigger Type",
-                    Some("How the player activates this trigger or interaction"),
+                    Some(interaction_kind_hint(&inter.kind)),
                     |ui, control_w| {
                         egui::ComboBox::from_id_salt(("interaction_kind_combo", idx))
                             .width((control_w - 4.0).max(96.0))
@@ -4298,12 +4179,6 @@ fn draw_interaction_inspector(
                     },
                 );
 
-                ui.label(
-                    RichText::new(interaction_kind_hint(&inter.kind))
-                        .size(10.5)
-                        .color(theme::TEXT_MUTED),
-                );
-
                 // Kind-specific controls (real scene Actors dropdown for NpcTalk!)
                 match &mut inter.kind {
                     InteractionKind::NpcTalk { npc_name } => {
@@ -4316,7 +4191,7 @@ fn draw_interaction_inspector(
                             theme::property_row(
                                 ui,
                                 "Scene Actor",
-                                Some("Link this interaction directly to an Actor in your scene"),
+                                Some("Link trigger to a scene actor"),
                                 |ui, control_w| {
                                     egui::ComboBox::from_id_salt(("npc_talk_actor_combo", idx))
                                         .width((control_w - 4.0).max(90.0))
@@ -4382,19 +4257,12 @@ fn draw_interaction_inspector(
                 theme::property_row(
                     ui,
                     "Volume Shape",
-                    Some("Switch between a 3D Box AABB (great for doorways/rooms) or Sphere radius"),
+                    Some("Box or sphere trigger volume"),
                     |ui, control_w| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let half = ((control_w - 4.0) * 0.5).max(52.0);
-                        if blender_toggle_chip(
-                            ui,
-                            half,
-                            21.0,
-                            "Box (W×H×D)",
-                            is_box,
-                            "Use a rectangular 3D box volume centered at Position",
-                        )
-                        .clicked()
+                        if blender_toggle_chip(ui, half, 21.0, "Box (WxHxD)", is_box, "")
+                            .clicked()
                             && !is_box
                         {
                             let d = (inter.radius * 2.0).clamp(1.0, 12.0);
@@ -4402,15 +4270,8 @@ fn draw_interaction_inspector(
                             changed = true;
                             outcome.record_instant("Switch Trigger to Box Volume");
                         }
-                        if blender_toggle_chip(
-                            ui,
-                            half,
-                            21.0,
-                            "Sphere Radius",
-                            !is_box,
-                            "Use a spherical distance radius around Position",
-                        )
-                        .clicked()
+                        if blender_toggle_chip(ui, half, 21.0, "Sphere Radius", !is_box, "")
+                            .clicked()
                             && is_box
                         {
                             inter.box_size = None;
@@ -4423,7 +4284,7 @@ fn draw_interaction_inspector(
                 // 1-Click Size Presets (2x2 clean matte grid)
                 ui.add_space(2.0);
                 ui.label(
-                    RichText::new("1-Click Volume Presets")
+                    RichText::new("Volume Presets")
                         .size(10.5)
                         .color(theme::TEXT_MUTED),
                 );
@@ -4436,15 +4297,8 @@ fn draw_interaction_inspector(
                     let is_doorway = inter
                         .box_size
                         .is_some_and(|s| (s - doorway).length() < 0.08);
-                    if blender_toggle_chip(
-                        ui,
-                        preset_w,
-                        21.0,
-                        "Doorway (2×3×1)",
-                        is_doorway,
-                        "Set volume to a 2x3x1 doorway trigger box",
-                    )
-                    .clicked()
+                    if blender_toggle_chip(ui, preset_w, 21.0, "Doorway (2x3x1)", is_doorway, "")
+                        .clicked()
                     {
                         inter.box_size = Some(doorway);
                         changed = true;
@@ -4457,9 +4311,9 @@ fn draw_interaction_inspector(
                         ui,
                         preset_w,
                         21.0,
-                        "Corridor (4×3×2)",
+                        "Corridor (4x3x2)",
                         is_corridor,
-                        "Set volume to a 4x3x2 corridor trigger box",
+                        "",
                     )
                     .clicked()
                     {
@@ -4471,30 +4325,16 @@ fn draw_interaction_inspector(
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let is_room = inter.box_size.is_some_and(|s| (s - room).length() < 0.08);
-                    if blender_toggle_chip(
-                        ui,
-                        preset_w,
-                        21.0,
-                        "Room (6×4×6)",
-                        is_room,
-                        "Set volume to a 6x4x6 room trigger box",
-                    )
-                    .clicked()
+                    if blender_toggle_chip(ui, preset_w, 21.0, "Room (6x4x6)", is_room, "")
+                        .clicked()
                     {
                         inter.box_size = Some(room);
                         changed = true;
                         outcome.record_instant("Trigger Preset: Room");
                     }
                     let is_point = inter.box_size.is_none() && (inter.radius - 2.5).abs() < 0.08;
-                    if blender_toggle_chip(
-                        ui,
-                        preset_w,
-                        21.0,
-                        "Point (r=2.5)",
-                        is_point,
-                        "Set volume to a spherical point trigger (radius 2.5 blocks)",
-                    )
-                    .clicked()
+                    if blender_toggle_chip(ui, preset_w, 21.0, "Point (r=2.5)", is_point, "")
+                        .clicked()
                     {
                         inter.box_size = None;
                         inter.radius = 2.5;
@@ -4534,7 +4374,7 @@ fn draw_interaction_inspector(
                             &mut inter.radius,
                             0.5..=24.0,
                             " blk",
-                            Some("Activation sphere radius in blocks"),
+                            Some("Activation radius in blocks"),
                         ),
                         outcome,
                         "Edit Trigger Radius",
@@ -4567,7 +4407,7 @@ fn draw_interaction_inspector(
                     }
                     if inter.triggered
                         && theme::styled_button(ui, "Re-arm", theme::ButtonRole::Secondary)
-                            .on_hover_text("Reset triggered state so this volume can fire again")
+                            .on_hover_text("Allow trigger to fire again")
                             .clicked()
                     {
                         inter.triggered = false;
@@ -4615,7 +4455,7 @@ fn draw_interaction_inspector(
         theme::collapsible_section(
             ui,
             ("insp_trig_do_actions", idx),
-            "DO (Visual Actions)",
+            "Actions",
             Some((&actions_badge, actions_tone)),
             true,
             |ui| {
@@ -4712,7 +4552,7 @@ fn draw_interaction_inspector(
                             });
 
                             // 3. Paste Schematic (Open Door / Spawn Build)
-                            ui.menu_button("Paste Schematic (Open Door / Spawn Build)", |ui| {
+                            ui.menu_button("Paste Schematic", |ui| {
                                 ui.set_min_width(220.0);
                                 if schematic_choices.is_empty() {
                                     if ui.button("Paste Active Schematic").clicked() {
@@ -4731,7 +4571,7 @@ fn draw_interaction_inspector(
                                 } else {
                                     for (name, size, blocks) in &schematic_choices {
                                         let row_lbl = format!(
-                                            "{name}  ({}×{}×{}, {blocks} blk)",
+                                            "{name}  ({}x{}x{}, {blocks} blk)",
                                             size[0], size[1], size[2]
                                         );
                                         if ui.button(row_lbl).clicked() {
@@ -4776,7 +4616,7 @@ fn draw_interaction_inspector(
                                     outcome.record_instant("Add Time Transition Action");
                                     ui.close();
                                 }
-                                if ui.button("Change Weather (Clear / Rain / Storm)").clicked() {
+                                if ui.button("Change Weather").clicked() {
                                     inter.actions.push(TriggerAction::RunMcCommand {
                                         command: "/weather rain".to_string(),
                                     });
@@ -4865,10 +4705,8 @@ fn draw_interaction_inspector(
                 ui.add_space(4.0);
                 if inter.actions.is_empty() {
                     ui.small(
-                        RichText::new(
-                            "Add an action above, or click 'Open in Node Graph' for branching logic & variables.",
-                        )
-                        .color(theme::TEXT_MUTED),
+                        RichText::new("No actions. Add one above or open Node Graph.")
+                            .color(theme::TEXT_MUTED),
                     );
                 }
 
@@ -4917,7 +4755,7 @@ fn draw_interaction_inspector(
                                 theme::property_row(
                                     ui,
                                     "Sound",
-                                    Some("Legal minecraft:* event, custom audio file path, or SFX override key"),
+                                    Some("Minecraft sound event, audio path, or SFX key"),
                                     |ui, control_w| {
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 4.0;
@@ -4930,7 +4768,7 @@ fn draw_interaction_inspector(
                                                 changed = true;
                                             }
                                             if ui
-                                                .small_button("▶")
+                                                .small_button("Play")
                                                 .on_hover_text("Audition sound")
                                                 .clicked()
                                             {
@@ -4945,7 +4783,7 @@ fn draw_interaction_inspector(
                                             }
                                             if ui
                                                 .small_button("MC Browser")
-                                                .on_hover_text("Pick from your legal local Minecraft sound library")
+                                                .on_hover_text("Pick from local Minecraft sounds")
                                                 .clicked()
                                             {
                                                 open_mc_picker_for_action = Some(a_idx);
@@ -4956,7 +4794,7 @@ fn draw_interaction_inspector(
                                 theme::property_row(
                                     ui,
                                     "Vol / Pitch",
-                                    Some("Playback gain and pitch multiplier"),
+                                    Some("Volume and pitch multiplier"),
                                     |ui, _| {
                                         ui.horizontal(|ui| {
                                             if ui
@@ -5010,7 +4848,7 @@ fn draw_interaction_inspector(
                                 theme::property_row(
                                     ui,
                                     "Actor",
-                                    Some("Target actor rig or entity (empty uses first scene actor)"),
+                                    Some("Target actor (blank = first actor)"),
                                     |ui, control_w| {
                                         egui::ComboBox::from_id_salt((
                                             "trig_play_anim_actor_combo",
@@ -5056,7 +4894,7 @@ fn draw_interaction_inspector(
                                 theme::property_row(
                                     ui,
                                     "Clip",
-                                    Some("Choose a reusable AnimationClip from the Clip Library or a scene sequence"),
+                                    Some("Clip Library or sequence name"),
                                     |ui, control_w| {
                                         egui::ComboBox::from_id_salt((
                                             "trig_play_anim_combo",
@@ -5101,7 +4939,7 @@ fn draw_interaction_inspector(
                                 theme::property_row(
                                     ui,
                                     "Blend In",
-                                    Some("Crossfade duration in seconds & looping flag"),
+                                    Some("Crossfade seconds and loop"),
                                     |ui, _| {
                                         ui.horizontal(|ui| {
                                             if ui
@@ -5131,7 +4969,7 @@ fn draw_interaction_inspector(
                                 theme::property_row(
                                     ui,
                                     "Actor",
-                                    Some("Target actor whose moveset executes this combat/action move"),
+                                    Some("Target actor for moveset action"),
                                     |ui, control_w| {
                                         egui::ComboBox::from_id_salt((
                                             "trig_moveset_actor_combo",
@@ -5177,7 +5015,7 @@ fn draw_interaction_inspector(
                                 theme::property_row(
                                     ui,
                                     "Action",
-                                    Some("Moveset action ID (e.g. light_1, heavy_launcher, uppercut, dodge)"),
+                                    Some("Moveset action ID"),
                                     |ui, control_w| {
                                         egui::ComboBox::from_id_salt((
                                             "trig_moveset_action_combo",
@@ -5220,7 +5058,7 @@ fn draw_interaction_inspector(
                                 theme::property_row(
                                     ui,
                                     "Schematic",
-                                    Some("Paste a saved schematic build at Trigger Position + Offset (e.g. swap a closed door for an open doorway)"),
+                                    Some("Schematic pasted at trigger + offset"),
                                     |ui, control_w| {
                                         egui::ComboBox::from_id_salt((
                                             "trig_paste_schem_combo",
@@ -5232,7 +5070,7 @@ fn draw_interaction_inspector(
                                         .show_ui(ui, |ui| {
                                             for (name, size, blocks) in &schematic_choices {
                                                 let item_lbl = format!(
-                                                    "{name} ({}×{}×{})",
+                                                    "{name} ({}x{}x{})",
                                                     size[0], size[1], size[2]
                                                 );
                                                 let resp = ui
@@ -5253,7 +5091,7 @@ fn draw_interaction_inspector(
                                 theme::property_row(
                                     ui,
                                     "Offset",
-                                    Some("Block offset (X, Y, Z) relative to the trigger position"),
+                                    Some("Block offset from trigger"),
                                     |ui, control_w| {
                                         let gap = 4.0;
                                         let cell_w = ((control_w - gap * 2.0) / 3.0).max(32.0);
@@ -5277,13 +5115,13 @@ fn draw_interaction_inspector(
                                 theme::property_row(
                                     ui,
                                     "Transform",
-                                    Some("Rotate clockwise (0°/90°/180°/270°), mirror X/Z, or preserve existing blocks where schematic has air"),
+                                    Some("Rotation, mirror, and air handling"),
                                     |ui, _control_w| {
                                         ui.horizontal_wrapped(|ui| {
                                             ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
                                             for turn in 0..4u8 {
                                                 let active = (*rotation % 4) == turn;
-                                                let label = format!("{}°", u32::from(turn) * 90);
+                                                let label = format!("{} deg", u32::from(turn) * 90);
                                                 if ui.selectable_label(active, label).clicked() {
                                                     *rotation = turn;
                                                     changed = true;
@@ -5300,7 +5138,7 @@ fn draw_interaction_inspector(
                                             }
                                             if ui
                                                 .checkbox(skip_air, "Skip Air")
-                                                .on_hover_text("Keep existing world blocks where schematic has air")
+                                                .on_hover_text("Keep existing blocks where schematic has air")
                                                 .changed()
                                             {
                                                 changed = true;
@@ -5376,7 +5214,7 @@ fn draw_interaction_inspector(
                                 theme::property_row(
                                     ui,
                                     "Passage",
-                                    Some("Passage in your Twine Dialogue Tree to start"),
+                                    Some("Starting Twine passage"),
                                     |ui, control_w| {
                                         egui::ComboBox::from_id_salt((
                                             "trig_dialogue_combo",
@@ -5450,7 +5288,7 @@ fn draw_interaction_inspector(
                                 theme::property_row(
                                     ui,
                                     "Post-FX",
-                                    Some("Smoothly blend screen Post-FX into this look"),
+                                    Some("Target Post-FX preset"),
                                     |ui, control_w| {
                                         egui::ComboBox::from_id_salt((
                                             "trig_postfx_combo",
@@ -5506,7 +5344,7 @@ fn draw_interaction_inspector(
                                             20.0,
                                             lbl,
                                             active,
-                                            &format!("Transition sky to {lbl} ({ticks} ticks)"),
+                                            &format!("{lbl} ({ticks} ticks)"),
                                         )
                                         .clicked()
                                         {
@@ -5729,7 +5567,7 @@ fn draw_interaction_inspector(
                                     }
                                     ui.horizontal(|ui| {
                                         ui.small(
-                                            RichText::new("Fires SignalBus / Node Graph listeners.")
+                                            RichText::new("Emits Node Graph event.")
                                                 .color(theme::TEXT_MUTED),
                                         );
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -5780,7 +5618,7 @@ fn draw_interaction_inspector(
         theme::collapsible_section(
             ui,
             ("insp_trig_advanced", idx),
-            "Advanced: Node Event, MC Command & Rhai Script",
+            "Advanced",
             adv_badge,
             has_advanced_script,
             |ui| {
@@ -5819,7 +5657,7 @@ fn draw_interaction_inspector(
                 theme::property_row(
                     ui,
                     "Wireframe Color",
-                    Some("Viewport gizmo outline color for this trigger volume"),
+                    Some("Viewport outline color"),
                     |ui, _| {
                         changed |= track_edit(
                             &ui.color_edit_button_srgb(&mut inter.color_rgb),
@@ -5902,12 +5740,14 @@ fn draw_logic_node_inspector(
                 }
             } else {
                 draw_object_header(ui, "NODE", theme::PillTone::Info, "Node Inspector", None);
-                if theme::empty_state_card(
-                    ui,
-                    "No Node Selected",
-                    "Click any node in the Logic Graph to inspect its fields, or right-click the canvas to add Events, Conditions, and Actions.",
-                    Some("+ Add On Start Node"),
-                ) {
+                ui.small(
+                    RichText::new("Select a node, or right-click canvas to add one.")
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(4.0);
+                if theme::styled_button(ui, "+ Add On Start", theme::ButtonRole::Secondary)
+                    .clicked()
+                {
                     let offset = state.logic_graph.nodes.len() as f32 * 28.0;
                     let nid = state
                         .logic_graph
@@ -5931,15 +5771,12 @@ fn draw_logic_node_inspector(
             theme::collapsible_section(
                 ui,
                 "insp_logic_initial_vars",
-                "Graph Initial Variables",
+                "Graph Variables",
                 Some((&var_badge, theme::PillTone::Neutral)),
                 !keys.is_empty(),
                 |ui| {
                     if keys.is_empty() {
-                        ui.small(
-                            RichText::new("No initial variables defined in this graph.")
-                                .color(theme::TEXT_MUTED),
-                        );
+                        ui.small(RichText::new("No variables.").color(theme::TEXT_MUTED));
                     } else {
                         for key in keys {
                             if let Some(val) = state.logic_graph.variables.get_mut(&key) {

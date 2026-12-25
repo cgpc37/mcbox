@@ -1,18 +1,23 @@
-//! Unity Spark-inspired clean AI/ACP Chat Panel for MC Rust Studio.
+//! Calm 2-pane AI Chat panel for MCBOX (left pane of `Workspace::AiChat`).
 //!
-//! Renders the calm dark left pane (`CHAT | TWEAKS`), collapsible ACP Agent &
-//! External RPC/MCP Bridge drawer, editorial conversation feed with tool badges
-//! and screenshot strips, collapsible steel-blue Task Plan card, and rounded
-//! prompt composer with 1-click starter chips.
+//! Layout, top to bottom:
+//! 1. A single 34px header: `Chat | Tweaks` tabs, a ghost `Clear`, and one harness
+//!    pill (status dot + harness name) that opens the Connections drawer.
+//! 2. Connections drawer (on demand): harness list with cached availability dots,
+//!    per-harness model picker, connect/disconnect, collapsible advanced command
+//!    fields, and the MCP tools section (MCBOX bridge + Blockbench headless MCP).
+//! 3. Conversation feed (starter chips only while the conversation is empty).
+//! 4. Collapsible task plan card + composer with snapshot, model pill, capability
+//!    pill, and Send/Stop.
 //!
-//! Strictly uses pure ASCII text and custom painted `egui::Painter` vector shapes
-//! (zero tofu-prone Unicode symbols).
+//! Strictly pure-ASCII text and painted vector icons (zero tofu-prone glyphs).
 
 #![forbid(unsafe_code)]
 
 use crate::acp_chat::{
-    AcpAgentPreset, AcpChatState, AcpConnectionStatus, AcpUiAction, AiChatSubTab, ChatMessage,
-    ChatRole, ChatScreenshotThumb, ChatTaskItem, ChatToolBadge,
+    AcpAgentPreset, AcpChatState, AcpConnectionStatus, AcpUiAction, AiChatSubTab,
+    BlockbenchMcpTransport, ChatMessage, ChatRole, ChatScreenshotThumb, ChatTaskItem,
+    ChatToolBadge, HarnessAvailability,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Frame, Key, KeyboardShortcut, Layout, Margin,
@@ -25,7 +30,7 @@ use studio_ui_kit::{
     paint_play, paint_stop,
 };
 
-// Unity Spark-inspired calm dark palette
+// Calm dark palette
 const SPARK_BG_BASE: Color32 = Color32::from_rgb(24, 25, 29); // #18191D
 const SPARK_BG_CARD: Color32 = Color32::from_rgb(31, 33, 38); // #1F2126
 const SPARK_BG_COMPOSER: Color32 = Color32::from_rgb(34, 36, 42); // #22242A
@@ -43,6 +48,7 @@ const SPARK_ACCENT_BLUE_TINT: Color32 = Color32::from_rgb(32, 43, 62);
 const SPARK_EMERALD: Color32 = Color32::from_rgb(76, 184, 114);
 const SPARK_EMERALD_BG: Color32 = Color32::from_rgb(25, 44, 33);
 const SPARK_DANGER_BG: Color32 = Color32::from_rgb(56, 28, 30);
+const SPARK_BLOCKBENCH: Color32 = Color32::from_rgb(92, 170, 230);
 
 const SPARK_TEXT_PRIMARY: Color32 = Color32::from_rgb(232, 234, 240);
 const SPARK_TEXT_SECONDARY: Color32 = Color32::from_rgb(174, 179, 190);
@@ -67,7 +73,7 @@ const STARTER_CHIPS: [(&str, &str); 4] = [
     ),
 ];
 
-/// Renders the full Unity Spark-inspired AI Chat & Tweaks left pane.
+/// Renders the full AI Chat & Tweaks left pane.
 ///
 /// Emits declarative [`AcpUiAction`] commands into `chat.pending_actions` for
 /// the engine host to drain via [`AcpChatState::take_actions`].
@@ -77,7 +83,7 @@ pub fn draw_ai_chat_panel(
     project_name: &str,
     tweaks_body: impl FnOnce(&mut egui::Ui),
 ) {
-    // 1. Top minimal sub-tab bar + optional ACP drawer + Chat header strip
+    // 1. Single header row + optional Connections drawer
     egui::Panel::top("ai_chat_panel_top_chrome")
         .resizable(false)
         .show_separator_line(false)
@@ -88,12 +94,9 @@ pub fn draw_ai_chat_panel(
                 .inner_margin(Margin::ZERO),
         )
         .show(ui, |ui| {
-            draw_top_subtab_bar(ui, chat);
+            draw_header_bar(ui, chat);
             if chat.connect_drawer_open {
-                draw_acp_connection_drawer(ui, chat);
-            }
-            if chat.sub_tab == AiChatSubTab::Chat {
-                draw_chat_header_strip(ui, chat, project_name);
+                draw_connections_drawer(ui, chat);
             }
         });
 
@@ -116,7 +119,7 @@ pub fn draw_ai_chat_panel(
         AiChatSubTab::Chat => {
             let plan_list_max_h = (ui.available_height() * 0.22).clamp(52.0, 132.0);
 
-            // 2. Bottom-anchored Collapsible Task Plan Card + Rounded Composer Card
+            // 2. Bottom-anchored task plan card + composer
             egui::Panel::bottom("ai_chat_panel_bottom_dock")
                 .resizable(false)
                 .show_separator_line(false)
@@ -139,7 +142,7 @@ pub fn draw_ai_chat_panel(
                     draw_composer_card(ui, chat);
                 });
 
-            // 3. Scrollable Conversation Feed filling remaining middle space
+            // 3. Scrollable conversation feed
             egui::CentralPanel::default()
                 .frame(
                     Frame::new()
@@ -148,14 +151,23 @@ pub fn draw_ai_chat_panel(
                         .inner_margin(Margin {
                             left: 12,
                             right: 12,
-                            top: 8,
+                            top: 10,
                             bottom: 6,
                         }),
                 )
                 .show(ui, |ui| {
-                    draw_conversation_feed(ui, chat);
+                    draw_conversation_feed(ui, chat, project_name);
                 });
         }
+    }
+}
+
+fn availability_color(availability: HarnessAvailability) -> Color32 {
+    match availability {
+        HarnessAvailability::Installed => SPARK_EMERALD,
+        HarnessAvailability::ViaNpx => AMBER,
+        HarnessAvailability::Missing => Color32::from_rgb(150, 82, 82),
+        HarnessAvailability::Unknown => SPARK_TEXT_MUTED,
     }
 }
 
@@ -163,22 +175,48 @@ fn status_dot_color(chat: &AcpChatState) -> Color32 {
     match &chat.status {
         AcpConnectionStatus::Error(_) => DANGER_RED,
         AcpConnectionStatus::Starting => AMBER,
-        AcpConnectionStatus::Connected { .. } | AcpConnectionStatus::LocalReady => SPARK_EMERALD,
-        AcpConnectionStatus::Disconnected => {
-            if chat.bridge_listening {
-                SPARK_EMERALD
+        AcpConnectionStatus::Connected { .. } => SPARK_EMERALD,
+        AcpConnectionStatus::LocalReady | AcpConnectionStatus::Disconnected => {
+            if chat.preset.is_external() {
+                availability_color(chat.availability(chat.preset))
             } else {
-                SPARK_TEXT_MUTED
+                SPARK_EMERALD
             }
         }
     }
 }
 
-fn draw_top_subtab_bar(ui: &mut Ui, chat: &mut AcpChatState) {
+/// One-line human status for the active harness (header tooltip + drawer).
+fn status_line(chat: &AcpChatState) -> String {
+    match &chat.status {
+        AcpConnectionStatus::Connected { agent_name, .. } => {
+            let name = agent_name.trim();
+            if name.is_empty() {
+                "Connected".to_string()
+            } else {
+                format!("Connected to {name}")
+            }
+        }
+        AcpConnectionStatus::Starting => "Connecting...".to_string(),
+        AcpConnectionStatus::Error(_) => "Connection failed".to_string(),
+        AcpConnectionStatus::LocalReady | AcpConnectionStatus::Disconnected => {
+            if chat.preset.is_external() {
+                format!("Not connected ({})", chat.availability(chat.preset).label())
+            } else {
+                "Built-in, ready".to_string()
+            }
+        }
+    }
+}
+
+fn conversation_has_user_turns(chat: &AcpChatState) -> bool {
+    chat.messages.iter().any(|m| m.role == ChatRole::User)
+}
+
+fn draw_header_bar(ui: &mut Ui, chat: &mut AcpChatState) {
     let bar_h = 34.0;
     let width = ui.available_width().max(120.0);
     let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(width, bar_h), Sense::hover());
-
     ui.painter().rect_filled(bar_rect, CornerRadius::ZERO, SPARK_BG_BASE);
 
     let inner = Rect::from_min_max(
@@ -192,14 +230,13 @@ fn draw_top_subtab_bar(ui: &mut Ui, chat: &mut AcpChatState) {
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
-
-            if draw_minimal_subtab(ui, "CHAT", chat.sub_tab == AiChatSubTab::Chat, bar_rect.bottom())
+            if draw_minimal_subtab(ui, "Chat", chat.sub_tab == AiChatSubTab::Chat, bar_rect.bottom())
             {
                 chat.sub_tab = AiChatSubTab::Chat;
             }
             if draw_minimal_subtab(
                 ui,
-                "TWEAKS",
+                "Tweaks",
                 chat.sub_tab == AiChatSubTab::Tweaks,
                 bar_rect.bottom(),
             ) {
@@ -207,28 +244,46 @@ fn draw_top_subtab_bar(ui: &mut Ui, chat: &mut AcpChatState) {
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let dot_color = status_dot_color(chat);
-                let pill_label = format!("ACP :{}", chat.bridge_port);
-                let resp = draw_acp_toggle_pill(
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let pulsing = matches!(chat.status, AcpConnectionStatus::Starting);
+                let resp = draw_harness_pill(
                     ui,
-                    &pill_label,
-                    dot_color,
+                    chat.preset.short_label(),
+                    status_dot_color(chat),
                     chat.connect_drawer_open,
-                    matches!(chat.status, AcpConnectionStatus::Starting),
+                    pulsing,
                 );
-                let tooltip = format!(
-                    "ACP Agent & Bridge (127.0.0.1:{})\nStatus: {}\nClick to configure external agents or copy MCP config",
-                    chat.bridge_port,
-                    chat.status.short_label()
+                let tip = format!(
+                    "{} - {}\nClick to change harness, model, or MCP tools",
+                    chat.preset.short_label(),
+                    status_line(chat)
                 );
-                if resp.on_hover_text(tooltip).clicked() {
+                if resp.on_hover_text(tip).clicked() {
                     chat.connect_drawer_open = !chat.connect_drawer_open;
+                }
+
+                if chat.sub_tab == AiChatSubTab::Chat
+                    && conversation_has_user_turns(chat)
+                    && ui.available_width() > 60.0
+                {
+                    let clear = egui::Button::new(
+                        RichText::new("Clear").size(10.5).color(SPARK_TEXT_MUTED),
+                    )
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(4));
+                    if ui
+                        .add(clear)
+                        .on_hover_text("Clear conversation and plan")
+                        .clicked()
+                    {
+                        chat.pending_actions.push(AcpUiAction::ClearConversation);
+                    }
                 }
             });
         },
     );
 
-    // Crisp 1px bottom hairline
     ui.painter().line_segment(
         [
             Pos2::new(bar_rect.left(), bar_rect.bottom() - 0.5),
@@ -239,13 +294,10 @@ fn draw_top_subtab_bar(ui: &mut Ui, chat: &mut AcpChatState) {
 }
 
 fn draw_minimal_subtab(ui: &mut Ui, label: &str, active: bool, bar_bottom: f32) -> bool {
-    let font = FontId::proportional(11.0);
-    let text_col = if active {
-        SPARK_TEXT_PRIMARY
-    } else {
-        SPARK_TEXT_MUTED
-    };
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, text_col);
+    let font = FontId::proportional(11.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), SPARK_TEXT_PRIMARY);
     let desired = Vec2::new(galley.size().x + 6.0, 28.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
 
@@ -258,13 +310,7 @@ fn draw_minimal_subtab(ui: &mut Ui, label: &str, active: bool, bar_bottom: f32) 
             SPARK_TEXT_MUTED
         };
         let painter = ui.painter();
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(11.0),
-            fg,
-        );
+        painter.text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
         if active {
             painter.line_segment(
                 [
@@ -279,21 +325,21 @@ fn draw_minimal_subtab(ui: &mut Ui, label: &str, active: bool, bar_bottom: f32) 
     resp.clicked()
 }
 
-fn draw_acp_toggle_pill(
+fn draw_harness_pill(
     ui: &mut Ui,
     label: &str,
     dot_color: Color32,
     open: bool,
     pulsing: bool,
 ) -> Response {
-    let font = FontId::monospace(10.5);
+    let font = FontId::proportional(11.0);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, SPARK_TEXT_PRIMARY);
     let dot_d = 6.0;
     let chev_w = 8.0;
-    let pad_x = 7.0;
-    let gap = 5.0;
+    let pad_x = 8.0;
+    let gap = 6.0;
     let desired = Vec2::new(
         pad_x * 2.0 + dot_d + gap + galley.size().x + gap + chev_w,
         22.0,
@@ -313,7 +359,6 @@ fn draw_acp_toggle_pill(
         } else {
             (SPARK_BG_CARD, SPARK_BORDER_COMPOSER)
         };
-
         let painter = ui.painter();
         painter.rect(
             rect,
@@ -337,7 +382,7 @@ fn draw_acp_toggle_pill(
             dot_color.b(),
             dot_alpha,
         );
-        paint_status_dot(painter, dot_center, dot_d * 0.5, animated_dot, true);
+        paint_status_dot(painter, dot_center, dot_d * 0.5, animated_dot, pulsing);
 
         let text_pos = Pos2::new(
             rect.left() + pad_x + dot_d + gap,
@@ -357,21 +402,37 @@ fn draw_acp_toggle_pill(
         if open {
             paint_chevron_down(painter, chev_rect, SPARK_ACCENT_BLUE_BRIGHT);
         } else {
-            paint_chevron_right(painter, chev_rect, SPARK_TEXT_MUTED);
+            paint_chevron_down(painter, chev_rect, SPARK_TEXT_MUTED);
         }
     }
 
     resp
 }
 
-fn draw_acp_connection_drawer(ui: &mut Ui, chat: &mut AcpChatState) {
+fn draw_section_label(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(10.5).strong().color(SPARK_TEXT_MUTED));
+}
+
+fn draw_hairline(ui: &mut Ui) {
+    let (sep_rect, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width().max(40.0), 1.0),
+        Sense::hover(),
+    );
+    ui.painter().line_segment(
+        [sep_rect.left_center(), sep_rect.right_center()],
+        Stroke::new(1.0, SPARK_BORDER),
+    );
+}
+
+fn draw_connections_drawer(ui: &mut Ui, chat: &mut AcpChatState) {
+    let max_h = (ui.ctx().content_rect().height() * 0.62).clamp(220.0, 560.0);
     Frame::new()
         .fill(SPARK_BG_BASE)
         .inner_margin(Margin {
             left: 10,
             right: 10,
             top: 8,
-            bottom: 4,
+            bottom: 6,
         })
         .show(ui, |ui| {
             Frame::new()
@@ -381,254 +442,499 @@ fn draw_acp_connection_drawer(ui: &mut Ui, chat: &mut AcpChatState) {
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width().max(120.0));
-                    ui.spacing_mut().item_spacing.y = 7.0;
-
-                    // Drawer header
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("ACP Agent & External Bridge")
-                                .size(11.5)
-                                .strong()
-                                .color(SPARK_TEXT_PRIMARY),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let (x_rect, x_resp) =
-                                ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
-                            if ui.is_rect_visible(x_rect) {
-                                let col = if x_resp.hovered() {
-                                    SPARK_TEXT_PRIMARY
-                                } else {
-                                    SPARK_TEXT_MUTED
-                                };
-                                paint_close_x(ui.painter(), x_rect.shrink(3.0), col);
-                            }
-                            if x_resp.on_hover_text("Close ACP drawer").clicked() {
-                                chat.connect_drawer_open = false;
-                            }
+                    ScrollArea::vertical()
+                        .id_salt("ai_chat_connections_scroll")
+                        .max_height(max_h)
+                        .min_scrolled_height(max_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            draw_drawer_harness_section(ui, chat);
+                            draw_hairline(ui);
+                            draw_drawer_tools_section(ui, chat);
                         });
-                    });
-
-                    // Agent Preset selector
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Agent Preset")
-                                .size(11.0)
-                                .color(SPARK_TEXT_SECONDARY),
-                        );
-                        let combo_w = (ui.available_width() - 4.0).max(110.0);
-                        egui::ComboBox::from_id_salt("ai_chat_acp_preset_combo")
-                            .width(combo_w)
-                            .selected_text(
-                                RichText::new(chat.preset.label())
-                                    .size(11.5)
-                                    .color(SPARK_TEXT_PRIMARY),
-                            )
-                            .show_ui(ui, |ui| {
-                                for preset in AcpAgentPreset::ALL {
-                                    let selected = chat.preset == preset;
-                                    if ui
-                                        .selectable_label(selected, preset.label())
-                                        .clicked()
-                                        && !selected
-                                    {
-                                        chat.select_preset(preset);
-                                    }
-                                }
-                            });
-                    });
-
-                    // Command + Args inputs for external ACP presets
-                    if chat.preset != AcpAgentPreset::LocalDirector {
-                        draw_drawer_input_row(
-                            ui,
-                            "Command",
-                            &mut chat.custom_command,
-                            "e.g. claude-code-acp",
-                        );
-                        draw_drawer_input_row(
-                            ui,
-                            "Args",
-                            &mut chat.custom_args,
-                            "e.g. --acp",
-                        );
-                    }
-
-                    // Connect / Disconnect controls
-                    ui.horizontal_wrapped(|ui| {
-                        let is_connected_or_starting = chat.status.is_connected()
-                            || matches!(chat.status, AcpConnectionStatus::Starting);
-
-                        if is_connected_or_starting {
-                            if draw_action_button(
-                                ui,
-                                "Disconnect",
-                                SPARK_DANGER_BG,
-                                DANGER_RED,
-                                Color32::WHITE,
-                                true,
-                                Some(paint_stop),
-                            )
-                            .clicked()
-                            {
-                                chat.pending_actions.push(AcpUiAction::DisconnectAgent);
-                            }
-                            ui.label(
-                                RichText::new(chat.status.short_label())
-                                    .size(11.0)
-                                    .color(SPARK_TEXT_SECONDARY),
-                            );
-                        } else if chat.preset != AcpAgentPreset::LocalDirector {
-                            let can_connect = !chat.custom_command.trim().is_empty();
-                            let fill = if can_connect {
-                                SPARK_ACCENT_BLUE
-                            } else {
-                                SPARK_BG_ELEVATED
-                            };
-                            let border = if can_connect {
-                                SPARK_ACCENT_BLUE_BRIGHT
-                            } else {
-                                SPARK_BORDER_COMPOSER
-                            };
-                            let fg = if can_connect {
-                                Color32::WHITE
-                            } else {
-                                SPARK_TEXT_MUTED
-                            };
-
-                            if draw_action_button(
-                                ui,
-                                "Connect ACP",
-                                fill,
-                                border,
-                                fg,
-                                can_connect,
-                                Some(paint_play),
-                            )
-                            .clicked()
-                            {
-                                chat.pending_actions.push(AcpUiAction::ConnectAgent {
-                                    preset: chat.preset,
-                                    command: chat.custom_command.trim().to_string(),
-                                    args: chat.custom_args.trim().to_string(),
-                                });
-                            }
-
-                            if !can_connect {
-                                ui.label(
-                                    RichText::new("Enter an ACP binary command")
-                                        .size(10.5)
-                                        .color(SPARK_TEXT_MUTED),
-                                );
-                            }
-                        } else {
-                            let (dot_rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                            paint_status_dot(
-                                ui.painter(),
-                                dot_rect.center(),
-                                3.0,
-                                SPARK_EMERALD,
-                                false,
-                            );
-                            ui.label(
-                                RichText::new("Built-in Local Studio Director active")
-                                    .size(11.0)
-                                    .color(SPARK_TEXT_SECONDARY),
-                            );
-                        }
-                    });
-
-                    if let AcpConnectionStatus::Error(err) = &chat.status {
-                        Frame::new()
-                            .fill(SPARK_DANGER_BG)
-                            .stroke(Stroke::new(1.0, DANGER_RED))
-                            .corner_radius(CornerRadius::same(4))
-                            .inner_margin(Margin::symmetric(8, 5))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(format!("ACP Error: {err}"))
-                                        .size(10.5)
-                                        .color(Color32::from_rgb(245, 186, 186)),
-                                );
-                            });
-                    }
-
-                    // Hairline separator
-                    let (sep_rect, _) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width().max(40.0), 1.0),
-                        Sense::hover(),
-                    );
-                    ui.painter().line_segment(
-                        [sep_rect.left_center(), sep_rect.right_center()],
-                        Stroke::new(1.0, SPARK_BORDER),
-                    );
-
-                    // Live External RPC/MCP Bridge status + Copy MCP Config button
-                    ui.horizontal_wrapped(|ui| {
-                        let (dot_rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                        let bridge_col = if chat.bridge_listening {
-                            SPARK_EMERALD
-                        } else {
-                            AMBER
-                        };
-                        paint_status_dot(ui.painter(), dot_rect.center(), 3.0, bridge_col, false);
-
-                        let bridge_label =
-                            format!("Live RPC/MCP Bridge: 127.0.0.1:{}", chat.bridge_port);
-                        ui.label(
-                            RichText::new(bridge_label)
-                                .size(10.5)
-                                .monospace()
-                                .color(SPARK_TEXT_SECONDARY),
-                        );
-                    });
-
-                    let copied_id = ui.make_persistent_id("ai_chat_mcp_copied_time");
-                    let now = ui.input(|i| i.time);
-                    let recently_copied = ui
-                        .ctx()
-                        .data(|d| d.get_temp::<f64>(copied_id))
-                        .is_some_and(|t| (now - t) < 2.0);
-                    if recently_copied {
-                        ui.ctx().request_repaint_after(Duration::from_millis(120));
-                    }
-
-                    let copy_label = if recently_copied {
-                        "Copied MCP Config"
-                    } else {
-                        "Copy MCP Config"
-                    };
-                    let copy_border = if recently_copied {
-                        SPARK_EMERALD
-                    } else {
-                        SPARK_BORDER_COMPOSER
-                    };
-                    let copy_fill = if recently_copied {
-                        SPARK_EMERALD_BG
-                    } else {
-                        SPARK_BG_ELEVATED
-                    };
-
-                    if draw_action_button(
-                        ui,
-                        copy_label,
-                        copy_fill,
-                        copy_border,
-                        SPARK_TEXT_PRIMARY,
-                        true,
-                        Some(paint_copy_icon),
-                    )
-                    .on_hover_text(
-                        "Copy JSON MCP config snippet for T3 Code, Antigravity, Claude Code, Codex, or Zed",
-                    )
-                    .clicked()
-                    {
-                        ui.ctx().copy_text(chat.mcp_config_snippet());
-                        ui.ctx().data_mut(|d| d.insert_temp(copied_id, now));
-                    }
                 });
         });
+}
+
+fn draw_drawer_harness_section(ui: &mut Ui, chat: &mut AcpChatState) {
+    // Header: "Harness" + rescan + close
+    ui.horizontal(|ui| {
+        draw_section_label(ui, "Harness");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let (x_rect, x_resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+            if ui.is_rect_visible(x_rect) {
+                let col = if x_resp.hovered() {
+                    SPARK_TEXT_PRIMARY
+                } else {
+                    SPARK_TEXT_MUTED
+                };
+                paint_close_x(ui.painter(), x_rect.shrink(3.0), col);
+            }
+            if x_resp.on_hover_text("Close").clicked() {
+                chat.connect_drawer_open = false;
+            }
+            let rescan_label = if chat.probe_in_flight {
+                "Scanning..."
+            } else {
+                "Rescan"
+            };
+            let rescan = egui::Button::new(
+                RichText::new(rescan_label).size(10.5).color(SPARK_TEXT_MUTED),
+            )
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE);
+            if ui
+                .add_enabled(!chat.probe_in_flight, rescan)
+                .on_hover_text("Re-detect installed harness CLIs and Blockbench")
+                .clicked()
+            {
+                chat.pending_actions.push(AcpUiAction::RescanHarnesses);
+            }
+        });
+    });
+
+    // Harness rows
+    let live_preset = if chat.status.is_live() {
+        chat.connected_preset
+    } else {
+        None
+    };
+    for preset in AcpAgentPreset::ALL {
+        let availability = chat.availability(preset);
+        let right_text = if live_preset == Some(preset) {
+            if chat.status.is_connected() {
+                "Connected"
+            } else {
+                "Connecting"
+            }
+        } else if preset == AcpAgentPreset::LocalDirector {
+            "Built in"
+        } else if preset == AcpAgentPreset::Custom {
+            "Command"
+        } else {
+            availability.label()
+        };
+        let dot = if live_preset == Some(preset) {
+            status_dot_color(chat)
+        } else if preset == AcpAgentPreset::Custom {
+            SPARK_TEXT_MUTED
+        } else {
+            availability_color(availability)
+        };
+        let selected = chat.preset == preset;
+        let resp = draw_harness_row(ui, preset.short_label(), right_text, dot, selected);
+        let tip = if preset.is_external() && preset != AcpAgentPreset::Custom {
+            let probe = chat.probe(preset);
+            if probe.detail.is_empty() {
+                preset.install_hint().to_string()
+            } else {
+                probe.detail
+            }
+        } else {
+            preset.install_hint().to_string()
+        };
+        if resp.on_hover_text(tip).clicked() && !selected {
+            chat.select_preset(preset);
+        }
+    }
+
+    // Selected harness detail
+    let preset = chat.preset;
+    if preset.is_external() {
+        let availability = chat.availability(preset);
+        if availability == HarnessAvailability::Missing {
+            ui.label(
+                RichText::new(preset.install_hint())
+                    .size(10.5)
+                    .color(SPARK_TEXT_MUTED),
+            );
+        }
+
+        // Model picker
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Model").size(11.0).color(SPARK_TEXT_SECONDARY));
+            ui.add_space(6.0);
+            draw_model_picker(ui, chat, "ai_chat_drawer_model", (ui.available_width() - 4.0).max(110.0));
+        });
+
+        // Connect / Disconnect
+        ui.horizontal_wrapped(|ui| {
+            let live_here = chat.status.is_live() && chat.connected_preset == Some(preset);
+            if live_here {
+                if draw_action_button(
+                    ui,
+                    "Disconnect",
+                    SPARK_DANGER_BG,
+                    DANGER_RED,
+                    Color32::WHITE,
+                    true,
+                    Some(paint_stop),
+                )
+                .clicked()
+                {
+                    chat.pending_actions.push(AcpUiAction::DisconnectAgent);
+                }
+            } else {
+                let can_connect = !chat.custom_command.trim().is_empty();
+                let (fill, border, fg) = if can_connect {
+                    (SPARK_ACCENT_BLUE, SPARK_ACCENT_BLUE_BRIGHT, Color32::WHITE)
+                } else {
+                    (SPARK_BG_ELEVATED, SPARK_BORDER_COMPOSER, SPARK_TEXT_MUTED)
+                };
+                let label = if chat.status.is_live() {
+                    "Switch"
+                } else {
+                    "Connect"
+                };
+                if draw_action_button(ui, label, fill, border, fg, can_connect, Some(paint_play))
+                    .on_hover_text(format!(
+                        "Start {} over ACP with MCBOX tools",
+                        preset.short_label()
+                    ))
+                    .clicked()
+                {
+                    chat.pending_actions.push(chat.connect_action());
+                }
+                if !can_connect {
+                    ui.label(
+                        RichText::new("Set a command under Advanced")
+                            .size(10.5)
+                            .color(SPARK_TEXT_MUTED),
+                    );
+                }
+            }
+            ui.label(
+                RichText::new(status_line(chat))
+                    .size(10.5)
+                    .color(SPARK_TEXT_MUTED),
+            );
+        });
+
+        if let AcpConnectionStatus::Error(err) = &chat.status {
+            Frame::new()
+                .fill(SPARK_DANGER_BG)
+                .stroke(Stroke::new(1.0, Color32::from_rgb(112, 52, 56)))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(err.as_str())
+                            .size(10.5)
+                            .color(Color32::from_rgb(245, 186, 186)),
+                    );
+                });
+        }
+
+        // Advanced: command + args
+        if preset == AcpAgentPreset::Custom {
+            chat.show_advanced = true;
+        }
+        if draw_disclosure_row(ui, "Advanced", chat.show_advanced) {
+            chat.show_advanced = !chat.show_advanced;
+        }
+        if chat.show_advanced {
+            draw_drawer_input_row(ui, "Command", &mut chat.custom_command, "e.g. claude-code-acp");
+            draw_drawer_input_row(ui, "Args", &mut chat.custom_args, "e.g. --experimental-acp");
+        }
+    }
+}
+
+fn draw_drawer_tools_section(ui: &mut Ui, chat: &mut AcpChatState) {
+    draw_section_label(ui, "MCP tools");
+
+    // MCBOX bridge row + copy config
+    ui.horizontal(|ui| {
+        let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+        let bridge_col = if chat.bridge_listening {
+            SPARK_EMERALD
+        } else {
+            AMBER
+        };
+        paint_status_dot(ui.painter(), dot_rect.center(), 3.0, bridge_col, false);
+        ui.label(RichText::new("MCBOX studio").size(11.0).color(SPARK_TEXT_PRIMARY))
+            .on_hover_text(format!(
+                "Always attached to connected agents. External IDEs can use 127.0.0.1:{}",
+                chat.bridge_port
+            ));
+        ui.label(
+            RichText::new(format!(":{}", chat.bridge_port))
+                .size(10.5)
+                .monospace()
+                .color(SPARK_TEXT_MUTED),
+        );
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let copied_id = ui.make_persistent_id("ai_chat_mcp_copied_time");
+            let now = ui.input(|i| i.time);
+            let recently_copied = ui
+                .ctx()
+                .data(|d| d.get_temp::<f64>(copied_id))
+                .is_some_and(|t| (now - t) < 2.0);
+            if recently_copied {
+                ui.ctx().request_repaint_after(Duration::from_millis(120));
+            }
+            let (label, fill, border) = if recently_copied {
+                ("Copied", SPARK_EMERALD_BG, SPARK_EMERALD)
+            } else {
+                ("Copy config", SPARK_BG_ELEVATED, SPARK_BORDER_COMPOSER)
+            };
+            if draw_action_button(
+                ui,
+                label,
+                fill,
+                border,
+                SPARK_TEXT_PRIMARY,
+                true,
+                Some(paint_copy_icon),
+            )
+            .on_hover_text("Copy mcpServers JSON for external IDE agents")
+            .clicked()
+            {
+                ui.ctx().copy_text(chat.mcp_config_snippet());
+                ui.ctx().data_mut(|d| d.insert_temp(copied_id, now));
+            }
+        });
+    });
+
+    // Blockbench headless MCP toggle
+    let probe = chat.blockbench_probe.clone();
+    ui.horizontal(|ui| {
+        ui.checkbox(
+            &mut chat.blockbench.enabled,
+            RichText::new("Blockbench").size(11.0).color(SPARK_TEXT_PRIMARY),
+        )
+        .on_hover_text(
+            "Attach the Blockbench MCP server so agents can build .bbmodel assets, then place them with studio.import_bbmodel",
+        );
+        let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+        paint_status_dot(
+            ui.painter(),
+            dot_rect.center(),
+            3.0,
+            availability_color(probe.availability),
+            false,
+        );
+        let transport = chat.blockbench.transport;
+        ui.label(
+            RichText::new(format!(
+                "{} - {}",
+                transport.label(),
+                probe.availability.label()
+            ))
+            .size(10.5)
+            .color(SPARK_TEXT_MUTED),
+        )
+        .on_hover_text(if probe.detail.is_empty() {
+            "Detecting Blockbench...".to_string()
+        } else {
+            probe.detail.clone()
+        });
+    });
+
+    if chat.blockbench.enabled {
+        if chat.status.is_live() {
+            ui.label(
+                RichText::new("Applies on next connect")
+                    .size(10.5)
+                    .color(SPARK_TEXT_MUTED),
+            );
+        }
+        if chat.show_advanced {
+            ui.horizontal(|ui| {
+                for transport in [
+                    BlockbenchMcpTransport::Headless,
+                    BlockbenchMcpTransport::DesktopPlugin,
+                ] {
+                    if ui
+                        .selectable_label(
+                            chat.blockbench.transport == transport,
+                            RichText::new(transport.label()).size(10.5),
+                        )
+                        .clicked()
+                    {
+                        chat.blockbench.transport = transport;
+                    }
+                }
+            });
+            match chat.blockbench.transport {
+                BlockbenchMcpTransport::Headless => draw_drawer_input_row(
+                    ui,
+                    "Root",
+                    &mut chat.blockbench.root,
+                    "project folder",
+                ),
+                BlockbenchMcpTransport::DesktopPlugin => draw_drawer_input_row(
+                    ui,
+                    "URL",
+                    &mut chat.blockbench.url,
+                    crate::acp_chat::BLOCKBENCH_MCP_DESKTOP_URL,
+                ),
+            }
+        }
+    }
+}
+
+fn draw_disclosure_row(ui: &mut Ui, label: &str, open: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(80.0), 18.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let col = if resp.hovered() {
+            SPARK_TEXT_PRIMARY
+        } else {
+            SPARK_TEXT_MUTED
+        };
+        let chev = Rect::from_center_size(Pos2::new(rect.left() + 5.0, rect.center().y), Vec2::splat(8.0));
+        if open {
+            paint_chevron_down(ui.painter(), chev, col);
+        } else {
+            paint_chevron_right(ui.painter(), chev, col);
+        }
+        ui.painter().text(
+            Pos2::new(rect.left() + 14.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(10.5),
+            col,
+        );
+    }
+    resp.clicked()
+}
+
+fn draw_harness_row(
+    ui: &mut Ui,
+    label: &str,
+    right_text: &str,
+    dot: Color32,
+    selected: bool,
+) -> Response {
+    let width = ui.available_width().max(120.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let hovered = resp.hovered();
+        if selected {
+            painter.rect(
+                rect,
+                CornerRadius::same(5),
+                SPARK_ACCENT_BLUE_TINT,
+                Stroke::new(1.0, SPARK_ACCENT_BLUE),
+                StrokeKind::Inside,
+            );
+        } else if hovered {
+            painter.rect_filled(rect, CornerRadius::same(5), SPARK_BG_HOVER);
+        }
+        paint_status_dot(
+            painter,
+            Pos2::new(rect.left() + 11.0, rect.center().y),
+            3.2,
+            dot,
+            false,
+        );
+        painter.text(
+            Pos2::new(rect.left() + 22.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(11.5),
+            if selected || hovered {
+                SPARK_TEXT_PRIMARY
+            } else {
+                SPARK_TEXT_SECONDARY
+            },
+        );
+        painter.text(
+            Pos2::new(rect.right() - 8.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            right_text,
+            FontId::proportional(10.5),
+            SPARK_TEXT_MUTED,
+        );
+    }
+    resp
+}
+
+/// Model dropdown pill for the active harness (drawer + composer).
+fn draw_model_picker(ui: &mut Ui, chat: &mut AcpChatState, id_salt: &str, max_w: f32) {
+    let preset = chat.preset;
+    let label = chat.selected_model_label(preset);
+    let live = chat.live_models_preset == Some(preset) && !chat.live_models.is_empty();
+    let resp = draw_dropdown_pill(ui, &label, max_w);
+    let tip = if live {
+        format!("{} model (live list from agent)", preset.short_label())
+    } else {
+        format!(
+            "{} model (suggested; live list loads on connect)",
+            preset.short_label()
+        )
+    };
+    let resp = resp.on_hover_text(tip);
+    let models = chat.models_for(preset);
+    let selected = chat.selected_model(preset).to_string();
+    let mut picked: Option<String> = None;
+    egui::Popup::menu(&resp)
+        .id(ui.make_persistent_id((id_salt, "popup")))
+        .show(|ui| {
+            ui.set_min_width(170.0);
+            for opt in &models {
+                let is_sel = opt.id == selected;
+                let row = ui.selectable_label(is_sel, RichText::new(&opt.label).size(11.5));
+                let row = if opt.label != opt.id {
+                    row.on_hover_text(&opt.id)
+                } else {
+                    row
+                };
+                if row.clicked() {
+                    picked = Some(opt.id.clone());
+                    ui.close();
+                }
+            }
+        });
+    if let Some(id) = picked {
+        chat.select_model(id);
+    }
+}
+
+fn draw_dropdown_pill(ui: &mut Ui, label: &str, max_w: f32) -> Response {
+    let font = FontId::proportional(10.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, SPARK_TEXT_SECONDARY);
+    let pad_x = 8.0;
+    let chev_w = 8.0;
+    let desired_w = (pad_x * 2.0 + galley.size().x + 6.0 + chev_w).min(max_w.max(60.0));
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(desired_w, 24.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        let (bg, border, fg) = if hovered {
+            (SPARK_BG_HOVER, SPARK_BORDER_STRONG, SPARK_TEXT_PRIMARY)
+        } else {
+            (SPARK_BG_ELEVATED, SPARK_BORDER_COMPOSER, SPARK_TEXT_SECONDARY)
+        };
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(5),
+            bg,
+            Stroke::new(1.0, border),
+            StrokeKind::Inside,
+        );
+        let text_left = rect.left() + pad_x;
+        let chev_rect = Rect::from_center_size(
+            Pos2::new(rect.right() - pad_x - chev_w * 0.5, rect.center().y),
+            Vec2::splat(chev_w),
+        );
+        let clip = Rect::from_min_max(
+            Pos2::new(text_left, rect.top()),
+            Pos2::new((chev_rect.left() - 4.0).max(text_left), rect.bottom()),
+        );
+        painter.with_clip_rect(clip).galley(
+            Pos2::new(text_left, rect.center().y - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
+        paint_chevron_down(painter, chev_rect, SPARK_TEXT_MUTED);
+    }
+    resp
 }
 
 fn draw_drawer_input_row(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {
@@ -707,114 +1013,8 @@ fn draw_action_button(
     resp
 }
 
-fn draw_chat_header_strip(ui: &mut Ui, chat: &mut AcpChatState, project_name: &str) {
-    let title = if project_name.trim().is_empty() {
-        "MC Rust Studio Scene"
-    } else {
-        project_name.trim()
-    };
-
-    let strip_h = 34.0;
-    let width = ui.available_width().max(120.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, strip_h), Sense::hover());
-
-    let inner = Rect::from_min_max(
-        Pos2::new(rect.left() + 12.0, rect.top()),
-        Pos2::new(rect.right() - 10.0, rect.bottom()),
-    );
-
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(Layout::right_to_left(Align::Center)),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-
-            // Ghost Clear button
-            let clear_btn = egui::Button::new(
-                RichText::new("Clear")
-                    .size(10.5)
-                    .color(SPARK_TEXT_MUTED),
-            )
-            .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::new(1.0, SPARK_BORDER))
-            .corner_radius(CornerRadius::same(4));
-            if ui
-                .add(clear_btn)
-                .on_hover_text("Clear chat messages and active plan")
-                .clicked()
-            {
-                chat.pending_actions.push(AcpUiAction::ClearConversation);
-            }
-
-            // Live status pill
-            let status_text = chat.status.short_label();
-            let dot_col = status_dot_color(chat);
-            draw_compact_status_pill(ui, &status_text, dot_col);
-
-            // Project title occupying remaining left space with clean truncation
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(title)
-                            .size(12.5)
-                            .strong()
-                            .color(SPARK_TEXT_PRIMARY),
-                    )
-                    .truncate(),
-                );
-            });
-        },
-    );
-
-    ui.painter().line_segment(
-        [
-            Pos2::new(rect.left(), rect.bottom() - 0.5),
-            Pos2::new(rect.right(), rect.bottom() - 0.5),
-        ],
-        Stroke::new(1.0, SPARK_BORDER),
-    );
-}
-
-fn draw_compact_status_pill(ui: &mut Ui, label: &str, dot_color: Color32) {
-    let font = FontId::proportional(10.0);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, SPARK_TEXT_SECONDARY);
-    let dot_d = 5.0;
-    let pad_x = 6.0;
-    let gap = 4.5;
-    let desired = Vec2::new(pad_x * 2.0 + dot_d + gap + galley.size().x, 20.0);
-    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
-
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        painter.rect(
-            rect,
-            CornerRadius::same(10),
-            SPARK_BG_CARD,
-            Stroke::new(1.0, SPARK_BORDER),
-            StrokeKind::Inside,
-        );
-        paint_status_dot(
-            painter,
-            Pos2::new(rect.left() + pad_x + dot_d * 0.5, rect.center().y),
-            dot_d * 0.5,
-            dot_color,
-            false,
-        );
-        painter.galley(
-            Pos2::new(
-                rect.left() + pad_x + dot_d + gap,
-                rect.center().y - galley.size().y * 0.5,
-            ),
-            galley,
-            SPARK_TEXT_SECONDARY,
-        );
-    }
-}
-
-fn draw_conversation_feed(ui: &mut Ui, chat: &AcpChatState) {
+fn draw_conversation_feed(ui: &mut Ui, chat: &mut AcpChatState, project_name: &str) {
+    let mut chip_prompt: Option<String> = None;
     ScrollArea::vertical()
         .id_salt("ai_chat_conversation_feed")
         .auto_shrink([false, false])
@@ -824,36 +1024,50 @@ fn draw_conversation_feed(ui: &mut Ui, chat: &AcpChatState) {
             ui.spacing_mut().item_spacing.y = 12.0;
 
             if chat.messages.is_empty() && !chat.busy && chat.streaming_buffer.is_empty() {
-                ui.add_space(28.0);
+                ui.add_space(24.0);
                 ui.vertical_centered(|ui| {
+                    let title = project_name.trim();
                     ui.label(
-                        RichText::new("Studio AI Chat")
+                        RichText::new(if title.is_empty() { "AI Chat" } else { title })
                             .size(13.0)
                             .strong()
                             .color(SPARK_TEXT_PRIMARY),
                     );
-                    ui.add_space(4.0);
+                    ui.add_space(2.0);
                     ui.label(
-                        RichText::new(
-                            "Describe a Minecraft scene, camera shot, or lighting mood below.",
-                        )
-                        .size(11.5)
-                        .color(SPARK_TEXT_MUTED),
+                        RichText::new("Describe a scene, shot, or mood.")
+                            .size(11.5)
+                            .color(SPARK_TEXT_MUTED),
                     );
                 });
-                return;
+            } else {
+                for msg in &chat.messages {
+                    draw_chat_message(ui, msg);
+                }
+                if chat.busy || !chat.streaming_buffer.is_empty() {
+                    draw_live_streaming_block(ui, chat);
+                }
             }
 
-            for msg in &chat.messages {
-                draw_chat_message(ui, msg);
-            }
-
-            if chat.busy || !chat.streaming_buffer.is_empty() {
-                draw_live_streaming_block(ui, chat);
+            // Starter chips only while nothing has been asked yet.
+            if !conversation_has_user_turns(chat) && !chat.busy {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                    for &(chip_label, prompt) in &STARTER_CHIPS {
+                        if draw_starter_chip(ui, chip_label, prompt).clicked() {
+                            chip_prompt = Some(prompt.to_string());
+                        }
+                    }
+                });
             }
 
             ui.add_space(4.0);
         });
+
+    if let Some(prompt) = chip_prompt {
+        chat.draft_prompt.clear();
+        chat.pending_actions.push(AcpUiAction::SendPrompt(prompt));
+    }
 }
 
 fn draw_chat_message(ui: &mut Ui, msg: &ChatMessage) {
@@ -866,45 +1080,32 @@ fn draw_chat_message(ui: &mut Ui, msg: &ChatMessage) {
 }
 
 fn draw_user_message(ui: &mut Ui, msg: &ChatMessage) {
-    let indent = if ui.available_width() > 260.0 { 16.0 } else { 0.0 };
+    let indent = if ui.available_width() > 260.0 { 24.0 } else { 0.0 };
     ui.horizontal(|ui| {
         if indent > 0.0 {
             ui.add_space(indent);
         }
-        Frame::new()
+        let resp = Frame::new()
             .fill(SPARK_BG_USER_MSG)
             .stroke(Stroke::new(1.0, SPARK_BORDER_COMPOSER))
             .corner_radius(CornerRadius::same(7))
-            .inner_margin(Margin::symmetric(10, 8))
+            .inner_margin(Margin::symmetric(10, 7))
             .show(ui, |ui| {
                 ui.set_width((ui.available_width()).max(90.0));
-                ui.spacing_mut().item_spacing.y = 4.0;
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("You")
-                            .size(10.5)
-                            .strong()
-                            .color(SPARK_ACCENT_BLUE_BRIGHT),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(&msg.timestamp)
-                                .size(10.0)
-                                .color(SPARK_TEXT_MUTED),
-                        );
-                    });
-                });
                 ui.label(
                     RichText::new(&msg.text)
                         .size(12.0)
                         .color(SPARK_TEXT_PRIMARY),
                 );
-            });
+            })
+            .response;
+        if !msg.timestamp.is_empty() {
+            let _ = resp.on_hover_text(format!("Sent {} UTC", msg.timestamp));
+        }
     });
 }
 
 fn draw_assistant_message(ui: &mut Ui, msg: &ChatMessage) {
-    // Borderless Unity Spark editorial layout directly on #18191D
     ui.vertical(|ui| {
         ui.set_width(ui.available_width().max(100.0));
         ui.spacing_mut().item_spacing.y = 5.0;
@@ -926,15 +1127,6 @@ fn draw_assistant_message(ui: &mut Ui, msg: &ChatMessage) {
         if !msg.screenshots.is_empty() {
             ui.add_space(3.0);
             draw_screenshot_strip(ui, &msg.screenshots);
-        }
-
-        if !msg.timestamp.is_empty() {
-            ui.add_space(1.0);
-            ui.label(
-                RichText::new(&msg.timestamp)
-                    .size(10.0)
-                    .color(SPARK_TEXT_MUTED),
-            );
         }
     });
 }
@@ -1011,13 +1203,12 @@ fn draw_prefixed_body_text(ui: &mut Ui, line: &str, max_width: f32) {
 }
 
 fn draw_tool_badge(ui: &mut Ui, badge: &ChatToolBadge) {
-    let prefix = if badge.success { "[OK]" } else { "[ERR]" };
     let full_text = if badge.summary.trim().is_empty() {
-        format!("{prefix} {}", badge.name)
+        badge.name.clone()
     } else {
-        format!("{prefix} {}: {}", badge.name, badge.summary)
+        format!("{}: {}", badge.name, badge.summary)
     };
-    let display_text = truncate_display(&full_text, 46);
+    let display_text = truncate_display(&full_text, 42);
 
     let (accent, border, fg) = if badge.success {
         (SPARK_EMERALD, SPARK_BORDER_COMPOSER, SPARK_TEXT_SECONDARY)
@@ -1069,39 +1260,24 @@ fn draw_tool_badge(ui: &mut Ui, badge: &ChatToolBadge) {
         );
     }
 
-    let _ = resp.on_hover_text(full_text);
+    let status = if badge.success { "OK" } else { "Failed" };
+    let _ = resp.on_hover_text(format!("{status} - {full_text}"));
 }
 
 fn draw_screenshot_strip(ui: &mut Ui, shots: &[ChatScreenshotThumb]) {
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 5.0;
-
-        // "Screenshots - N" header with painted camera icon
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            let (cam_rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-            paint_camera_icon(ui.painter(), cam_rect, SPARK_TEXT_MUTED);
+    let visible_count = shots.len().min(4);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+        for (idx, thumb) in shots.iter().take(visible_count).enumerate() {
+            draw_screenshot_tile(ui, idx + 1, thumb);
+        }
+        if shots.len() > visible_count {
             ui.label(
-                RichText::new(format!("Screenshots - {}", shots.len()))
+                RichText::new(format!("+{} more", shots.len() - visible_count))
                     .size(10.5)
                     .color(SPARK_TEXT_MUTED),
             );
-        });
-
-        let visible_count = shots.len().min(4);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-            for (idx, thumb) in shots.iter().take(visible_count).enumerate() {
-                draw_screenshot_tile(ui, idx + 1, thumb);
-            }
-            if shots.len() > visible_count {
-                ui.label(
-                    RichText::new(format!("+{} more", shots.len() - visible_count))
-                        .size(10.5)
-                        .color(SPARK_TEXT_MUTED),
-                );
-            }
-        });
+        }
     });
 }
 
@@ -1153,7 +1329,6 @@ fn draw_screenshot_tile(ui: &mut Ui, index: usize, thumb: &ChatScreenshotThumb) 
             );
         }
 
-        // Top-left numbered corner pill (Unity Spark screenshot badge)
         let badge_rect = Rect::from_min_size(
             Pos2::new(rect.left() + 3.0, rect.top() + 3.0),
             Vec2::new(13.0, 12.0),
@@ -1215,12 +1390,6 @@ fn draw_tool_role_message(ui: &mut Ui, msg: &ChatMessage) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width().max(90.0));
             ui.label(
-                RichText::new("[TOOL]")
-                    .size(10.0)
-                    .monospace()
-                    .color(SPARK_ACCENT_BLUE_BRIGHT),
-            );
-            ui.label(
                 RichText::new(&msg.text)
                     .size(11.0)
                     .monospace()
@@ -1265,10 +1434,13 @@ fn draw_live_streaming_block(ui: &mut Ui, chat: &AcpChatState) {
             } else {
                 chat.last_activity_pill.trim()
             };
-            ui.label(
-                RichText::new(activity)
-                    .size(11.0)
-                    .color(SPARK_ACCENT_BLUE_BRIGHT),
+            ui.add(
+                egui::Label::new(
+                    RichText::new(activity)
+                        .size(11.0)
+                        .color(SPARK_ACCENT_BLUE_BRIGHT),
+                )
+                .truncate(),
             );
         });
 
@@ -1295,7 +1467,7 @@ fn draw_task_plan_card(ui: &mut Ui, chat: &mut AcpChatState, list_max_height: f3
     };
     let all_done = total > 0 && done == total;
     let plan_title = if chat.task_plan_title.trim().is_empty() {
-        "Active Task Plan"
+        "Plan"
     } else {
         chat.task_plan_title.trim()
     };
@@ -1309,7 +1481,6 @@ fn draw_task_plan_card(ui: &mut Ui, chat: &mut AcpChatState, list_max_height: f3
             ui.set_width(ui.available_width().max(120.0));
             ui.spacing_mut().item_spacing.y = 6.0;
 
-            // Clickable header row
             let header_w = ui.available_width().max(100.0);
             let (header_rect, header_resp) =
                 ui.allocate_exact_size(Vec2::new(header_w, 22.0), Sense::click());
@@ -1331,7 +1502,6 @@ fn draw_task_plan_card(ui: &mut Ui, chat: &mut AcpChatState, list_max_height: f3
                 };
                 paint_check_mark(painter, check_rect, check_col);
 
-                // Right-side collapse chevron + "X of Y tasks"
                 let chev_rect = Rect::from_center_size(
                     Pos2::new(header_rect.right() - 7.0, header_rect.center().y),
                     Vec2::splat(10.0),
@@ -1347,7 +1517,7 @@ fn draw_task_plan_card(ui: &mut Ui, chat: &mut AcpChatState, list_max_height: f3
                     paint_chevron_right(painter, chev_rect, chev_col);
                 }
 
-                let count_label = format!("{done} of {total} tasks");
+                let count_label = format!("{done}/{total}");
                 let count_galley = painter.layout_no_wrap(
                     count_label,
                     FontId::proportional(10.5),
@@ -1364,7 +1534,6 @@ fn draw_task_plan_card(ui: &mut Ui, chat: &mut AcpChatState, list_max_height: f3
                     SPARK_TEXT_MUTED,
                 );
 
-                // Clipped title on the left
                 let title_left = header_rect.left() + 20.0;
                 let title_right = (count_x - 8.0).max(title_left);
                 let clip = Rect::from_min_max(
@@ -1380,7 +1549,6 @@ fn draw_task_plan_card(ui: &mut Ui, chat: &mut AcpChatState, list_max_height: f3
                 );
             }
 
-            // Crisp 3px steel-blue progress bar
             let bar_w = ui.available_width().max(80.0);
             let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 3.0), Sense::hover());
             if ui.is_rect_visible(bar_rect) {
@@ -1404,7 +1572,6 @@ fn draw_task_plan_card(ui: &mut Ui, chat: &mut AcpChatState, list_max_height: f3
                 }
             }
 
-            // Expanded task checklist
             if chat.plan_expanded {
                 let t = ui.input(|i| i.time) as f32;
                 let pulse = (t * 4.5).sin() * 0.5 + 0.5;
@@ -1453,24 +1620,13 @@ fn draw_composer_card(ui: &mut Ui, chat: &mut AcpChatState) {
             ui.set_width(ui.available_width().max(120.0));
             ui.spacing_mut().item_spacing.y = 7.0;
 
-            // 1. Compact horizontal row of 1-click starter prompt chips
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
-                for &(chip_label, chip_prompt) in &STARTER_CHIPS {
-                    if draw_starter_chip(ui, chip_label, chip_prompt).clicked() {
-                        if chat.busy {
-                            chat.draft_prompt = chip_prompt.to_string();
-                        } else {
-                            chat.draft_prompt.clear();
-                            chat.pending_actions
-                                .push(AcpUiAction::SendPrompt(chip_prompt.to_string()));
-                        }
-                    }
-                }
-            });
-
-            // 2. Multiline TextEdit (Enter sends, Shift+Enter inserts newline)
+            // 1. Multiline input (Enter sends, Shift+Enter inserts newline)
             let mut submit_now = false;
+            let hint = if chat.preset.is_external() && chat.status.is_live() {
+                format!("Message {}...", chat.preset.short_label())
+            } else {
+                "Describe a scene, animation, or game...".to_string()
+            };
             ScrollArea::vertical()
                 .id_salt("ai_chat_composer_text_scroll")
                 .max_height(84.0)
@@ -1482,11 +1638,7 @@ fn draw_composer_card(ui: &mut Ui, chat: &mut AcpChatState) {
                             .desired_width(f32::INFINITY)
                             .frame(Frame::NONE)
                             .font(FontId::proportional(12.0))
-                            .hint_text(
-                                RichText::new("Describe a scene, animation, or game...")
-                                    .size(12.0)
-                                    .color(SPARK_TEXT_MUTED),
-                            )
+                            .hint_text(RichText::new(hint).size(12.0).color(SPARK_TEXT_MUTED))
                             .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
                     );
 
@@ -1516,11 +1668,10 @@ fn draw_composer_card(ui: &mut Ui, chat: &mut AcpChatState) {
                     }
                 });
 
-            // 3. Composer footer bar: Camera + Agent pill (left), Send / Stop (right)
+            // 2. Footer: snapshot, model, capability pill (left) | Send / Stop (right)
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
 
-                // Painted Camera Snapshot button
                 let (cam_rect, cam_resp) =
                     ui.allocate_exact_size(Vec2::new(26.0, 24.0), Sense::click());
                 if ui.is_rect_visible(cam_rect) {
@@ -1550,28 +1701,26 @@ fn draw_composer_card(ui: &mut Ui, chat: &mut AcpChatState) {
                     paint_camera_icon(ui.painter(), cam_rect.shrink(5.5), fg);
                 }
                 if cam_resp
-                    .on_hover_text("Capture 3D viewport snapshot into chat")
+                    .on_hover_text("Attach a viewport snapshot")
                     .clicked()
                 {
                     chat.pending_actions
                         .push(AcpUiAction::CaptureViewportSnapshot);
                 }
 
-                // Active Agent / Mode pill (click opens ACP drawer)
-                let mode_pill = draw_composer_mode_pill(
-                    ui,
-                    chat.preset.short_label(),
-                    status_dot_color(chat),
-                    chat.connect_drawer_open,
-                );
-                if mode_pill
-                    .on_hover_text("Click to switch ACP agent preset or copy MCP bridge config")
-                    .clicked()
-                {
-                    chat.connect_drawer_open = !chat.connect_drawer_open;
+                // Reserve room for the Send/Stop button on the right.
+                let send_reserve = 70.0;
+                if chat.preset.is_external() {
+                    let model_w = (ui.available_width() - send_reserve).clamp(60.0, 150.0);
+                    draw_model_picker(ui, chat, "ai_chat_composer_model", model_w);
+
+                    if chat.blockbench.enabled && ui.available_width() > send_reserve + 84.0 {
+                        draw_capability_pill(ui, "Blockbench", SPARK_BLOCKBENCH).on_hover_text(
+                            "Blockbench MCP attached: the agent can model .bbmodel assets and place them with studio.import_bbmodel",
+                        );
+                    }
                 }
 
-                // Right-aligned Send or Stop CTA
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if chat.busy {
                         if draw_action_button(
@@ -1583,27 +1732,17 @@ fn draw_composer_card(ui: &mut Ui, chat: &mut AcpChatState) {
                             true,
                             Some(paint_stop),
                         )
-                        .on_hover_text("Cancel active agent generation")
+                        .on_hover_text("Stop generating")
                         .clicked()
                         {
                             chat.pending_actions.push(AcpUiAction::CancelPrompt);
                         }
                     } else {
                         let has_text = !chat.draft_prompt.trim().is_empty();
-                        let fill = if has_text {
-                            SPARK_ACCENT_BLUE
+                        let (fill, border, fg) = if has_text {
+                            (SPARK_ACCENT_BLUE, SPARK_ACCENT_BLUE_BRIGHT, Color32::WHITE)
                         } else {
-                            SPARK_BG_ELEVATED
-                        };
-                        let border = if has_text {
-                            SPARK_ACCENT_BLUE_BRIGHT
-                        } else {
-                            SPARK_BORDER_COMPOSER
-                        };
-                        let fg = if has_text {
-                            Color32::WHITE
-                        } else {
-                            SPARK_TEXT_MUTED
+                            (SPARK_BG_ELEVATED, SPARK_BORDER_COMPOSER, SPARK_TEXT_MUTED)
                         };
                         if draw_action_button(
                             ui,
@@ -1614,7 +1753,7 @@ fn draw_composer_card(ui: &mut Ui, chat: &mut AcpChatState) {
                             has_text,
                             Some(paint_send_arrow),
                         )
-                        .on_hover_text("Send prompt (Enter to send, Shift+Enter for new line)")
+                        .on_hover_text("Send (Enter) - Shift+Enter for a new line")
                         .clicked()
                         {
                             submit_now = true;
@@ -1633,12 +1772,46 @@ fn draw_composer_card(ui: &mut Ui, chat: &mut AcpChatState) {
         });
 }
 
+fn draw_capability_pill(ui: &mut Ui, label: &str, accent: Color32) -> Response {
+    let font = FontId::proportional(10.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, SPARK_TEXT_SECONDARY);
+    let icon_w = 9.0;
+    let desired = Vec2::new(galley.size().x + icon_w + 16.0, 20.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(10),
+            Color32::from_rgb(28, 38, 50),
+            Stroke::new(1.0, Color32::from_rgb(54, 84, 112)),
+            StrokeKind::Inside,
+        );
+        let icon_rect = Rect::from_center_size(
+            Pos2::new(rect.left() + 6.0 + icon_w * 0.5, rect.center().y),
+            Vec2::splat(icon_w),
+        );
+        paint_cube_icon(painter, icon_rect, accent);
+        painter.galley(
+            Pos2::new(
+                rect.left() + 10.0 + icon_w,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            SPARK_TEXT_SECONDARY,
+        );
+    }
+    resp
+}
+
 fn draw_starter_chip(ui: &mut Ui, label: &str, full_prompt: &str) -> Response {
     let font = FontId::proportional(10.5);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, SPARK_TEXT_SECONDARY);
-    let desired = Vec2::new(galley.size().x + 14.0, 20.0);
+    let desired = Vec2::new(galley.size().x + 16.0, 22.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
 
     if ui.is_rect_visible(rect) {
@@ -1646,7 +1819,7 @@ fn draw_starter_chip(ui: &mut Ui, label: &str, full_prompt: &str) -> Response {
         let bg = if hovered {
             SPARK_BG_HOVER
         } else {
-            SPARK_BG_ELEVATED
+            SPARK_BG_CARD
         };
         let border = if hovered {
             SPARK_ACCENT_BLUE
@@ -1662,7 +1835,7 @@ fn draw_starter_chip(ui: &mut Ui, label: &str, full_prompt: &str) -> Response {
         let painter = ui.painter();
         painter.rect(
             rect,
-            CornerRadius::same(10),
+            CornerRadius::same(11),
             bg,
             Stroke::new(1.0, border),
             StrokeKind::Inside,
@@ -1678,59 +1851,6 @@ fn draw_starter_chip(ui: &mut Ui, label: &str, full_prompt: &str) -> Response {
     }
 
     resp.on_hover_text(full_prompt)
-}
-
-fn draw_composer_mode_pill(
-    ui: &mut Ui,
-    label: &str,
-    dot_color: Color32,
-    drawer_open: bool,
-) -> Response {
-    let font = FontId::proportional(10.5);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, SPARK_TEXT_SECONDARY);
-    let dot_d = 5.5;
-    let pad_x = 7.0;
-    let gap = 5.0;
-    let desired = Vec2::new(pad_x * 2.0 + dot_d + gap + galley.size().x, 24.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
-
-    if ui.is_rect_visible(rect) {
-        let hovered = resp.hovered();
-        let (bg, border, fg) = if drawer_open {
-            (SPARK_ACCENT_BLUE_TINT, SPARK_ACCENT_BLUE, SPARK_TEXT_PRIMARY)
-        } else if hovered {
-            (SPARK_BG_HOVER, SPARK_BORDER_STRONG, SPARK_TEXT_PRIMARY)
-        } else {
-            (SPARK_BG_ELEVATED, SPARK_BORDER_COMPOSER, SPARK_TEXT_SECONDARY)
-        };
-        let painter = ui.painter();
-        painter.rect(
-            rect,
-            CornerRadius::same(5),
-            bg,
-            Stroke::new(1.0, border),
-            StrokeKind::Inside,
-        );
-        paint_status_dot(
-            painter,
-            Pos2::new(rect.left() + pad_x + dot_d * 0.5, rect.center().y),
-            dot_d * 0.5,
-            dot_color,
-            false,
-        );
-        painter.galley(
-            Pos2::new(
-                rect.left() + pad_x + dot_d + gap,
-                rect.center().y - galley.size().y * 0.5,
-            ),
-            galley,
-            fg,
-        );
-    }
-
-    resp
 }
 
 // ============================================================================
@@ -1806,11 +1926,9 @@ fn paint_camera_icon(painter: &Painter, rect: Rect, color: Color32) {
     let w = (rect.width().min(rect.height()) * 0.11).clamp(1.1, 1.8);
     let stroke = Stroke::new(w, color);
 
-    // Camera body
     let body = Rect::from_min_max(pt(rect, 0.10, 0.30), pt(rect, 0.90, 0.84));
     painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Inside);
 
-    // Top viewfinder bump
     let bump = vec![
         pt(rect, 0.32, 0.30),
         pt(rect, 0.39, 0.16),
@@ -1819,7 +1937,6 @@ fn paint_camera_icon(painter: &Painter, rect: Rect, color: Color32) {
     ];
     painter.add(Shape::line(bump, stroke));
 
-    // Lens ring
     let lens_c = pt(rect, 0.50, 0.57);
     let lens_r = (rect.width().min(rect.height()) * 0.17).max(1.8);
     painter.circle_stroke(lens_c, lens_r, stroke);
@@ -1833,6 +1950,24 @@ fn paint_copy_icon(painter: &Painter, rect: Rect, color: Color32) {
     painter.rect_stroke(back, CornerRadius::same(1), stroke, StrokeKind::Inside);
     painter.rect_filled(front, CornerRadius::same(1), SPARK_BG_ELEVATED);
     painter.rect_stroke(front, CornerRadius::same(1), stroke, StrokeKind::Inside);
+}
+
+/// Small isometric cube outline (Blockbench capability glyph).
+fn paint_cube_icon(painter: &Painter, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.2, color);
+    let top = pt(rect, 0.5, 0.05);
+    let left = pt(rect, 0.06, 0.28);
+    let right = pt(rect, 0.94, 0.28);
+    let center = pt(rect, 0.5, 0.52);
+    let bottom = pt(rect, 0.5, 0.97);
+    let bl = pt(rect, 0.06, 0.74);
+    let br = pt(rect, 0.94, 0.74);
+    painter.add(Shape::closed_line(vec![top, right, center, left], stroke));
+    painter.line_segment([left, bl], stroke);
+    painter.line_segment([right, br], stroke);
+    painter.line_segment([center, bottom], stroke);
+    painter.line_segment([bl, bottom], stroke);
+    painter.line_segment([br, bottom], stroke);
 }
 
 fn lighten_color(col: Color32, delta: u8) -> Color32 {
@@ -1861,6 +1996,7 @@ fn truncate_display(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acp_chat::{HarnessProbe, HarnessProbeReport, HARNESS_DEFAULT_MODEL};
     use egui::{Event, PointerButton, RawInput};
 
     fn run_panel_frame(
@@ -1884,6 +2020,22 @@ mod tests {
         });
         out.textures_delta.clear();
         out
+    }
+
+    /// Collects every painted text string from a frame's shapes.
+    fn painted_texts(out: &egui::FullOutput) -> Vec<String> {
+        fn walk(shape: &Shape, acc: &mut Vec<String>) {
+            match shape {
+                Shape::Text(t) => acc.push(t.galley.text().to_string()),
+                Shape::Vec(v) => v.iter().for_each(|s| walk(s, acc)),
+                _ => {}
+            }
+        }
+        let mut acc = Vec::new();
+        for clipped in &out.shapes {
+            walk(&clipped.shape, &mut acc);
+        }
+        acc
     }
 
     #[test]
@@ -1910,6 +2062,8 @@ mod tests {
         chat.busy = true;
         chat.streaming_buffer = "Adjusting camera focal length...".to_string();
         chat.connect_drawer_open = true;
+        chat.show_advanced = true;
+        chat.blockbench.enabled = true;
         chat.select_preset(AcpAgentPreset::ClaudeCode);
         chat.status = AcpConnectionStatus::Error("binary not found".to_string());
 
@@ -1925,7 +2079,6 @@ mod tests {
         assert!(!out_chat.shapes.is_empty());
         assert!(!tweaks_called);
 
-        // Narrow dock sanity pass with collapsed task plan
         chat.plan_expanded = false;
         chat.busy = false;
         chat.streaming_buffer.clear();
@@ -1939,7 +2092,6 @@ mod tests {
         );
         assert!(!out_narrow.shapes.is_empty());
 
-        // Tweaks sub-tab invokes tweaks_body closure
         chat.sub_tab = AiChatSubTab::Tweaks;
         let out_tweaks = run_panel_frame(
             &ctx,
@@ -1951,6 +2103,90 @@ mod tests {
         );
         assert!(!out_tweaks.shapes.is_empty());
         assert!(tweaks_called);
+    }
+
+    #[test]
+    fn calm_default_panel_has_single_status_surface_and_no_noise() {
+        let ctx = egui::Context::default();
+        studio_ui_kit::apply_studio_theme(&ctx);
+        let mut chat = AcpChatState::default();
+        let mut tweaks_called = false;
+        let size = Vec2::new(360.0, 720.0);
+        let mut out = run_panel_frame(&ctx, size, Vec::new(), &mut chat, "Demo", &mut tweaks_called);
+        for _ in 0..2 {
+            out = run_panel_frame(&ctx, size, Vec::new(), &mut chat, "Demo", &mut tweaks_called);
+        }
+        let texts = painted_texts(&out);
+        let joined = texts.join(" | ");
+        // Exactly one harness label on screen (header pill); no duplicate status pills.
+        assert_eq!(
+            texts.iter().filter(|t| t.as_str() == "Local Director").count(),
+            1,
+            "texts: {joined}"
+        );
+        assert!(!joined.contains("ACP :"), "no port pill in the header: {joined}");
+        assert!(!joined.contains("Local Ready"), "no redundant status pill: {joined}");
+        assert!(!joined.contains("Clear"), "Clear only appears once there is a conversation");
+        // Starter chips visible in the empty conversation; no model pill for Local Director.
+        assert!(joined.contains("Spawn Steve"), "{joined}");
+        assert!(!joined.contains("Built-in planner"), "{joined}");
+
+        // After a user turn, chips disappear and Clear appears.
+        chat.push_user_message("hello");
+        for _ in 0..2 {
+            out = run_panel_frame(&ctx, size, Vec::new(), &mut chat, "Demo", &mut tweaks_called);
+        }
+        let joined = painted_texts(&out).join(" | ");
+        assert!(!joined.contains("Spawn Steve"), "{joined}");
+        assert!(joined.contains("Clear"), "{joined}");
+    }
+
+    #[test]
+    fn external_harness_shows_model_pill_capability_pill_and_drawer_rows() {
+        let ctx = egui::Context::default();
+        studio_ui_kit::apply_studio_theme(&ctx);
+        let mut chat = AcpChatState::default();
+        chat.apply_probe_report(HarnessProbeReport {
+            harnesses: vec![(
+                AcpAgentPreset::Codex,
+                HarnessProbe {
+                    availability: HarnessAvailability::ViaNpx,
+                    command: "npx".to_string(),
+                    args: "-y @zed-industries/codex-acp".to_string(),
+                    ..Default::default()
+                },
+            )],
+            blockbench: crate::acp_chat::BlockbenchProbe {
+                availability: HarnessAvailability::ViaNpx,
+                ..Default::default()
+            },
+        });
+        chat.select_preset(AcpAgentPreset::Codex);
+        chat.select_model("gpt-6.3-astra");
+        chat.blockbench.enabled = true;
+        chat.connect_drawer_open = true;
+        let mut tweaks_called = false;
+        let size = Vec2::new(380.0, 760.0);
+        let mut out = run_panel_frame(&ctx, size, Vec::new(), &mut chat, "Demo", &mut tweaks_called);
+        for _ in 0..2 {
+            out = run_panel_frame(&ctx, size, Vec::new(), &mut chat, "Demo", &mut tweaks_called);
+        }
+        let joined = painted_texts(&out).join(" | ");
+        for expected in [
+            "Codex",
+            "Via npx",
+            "GPT-6.3 Astra",
+            "Blockbench",
+            "MCBOX studio",
+            "Connect",
+            "Antigravity",
+            "Gemini CLI",
+        ] {
+            assert!(joined.contains(expected), "missing `{expected}` in: {joined}");
+        }
+        assert_eq!(chat.selected_model(AcpAgentPreset::Codex), "gpt-6.3-astra");
+        assert_ne!(chat.selected_model(AcpAgentPreset::ClaudeCode), "gpt-6.3-astra");
+        assert_eq!(chat.selected_model(AcpAgentPreset::ClaudeCode), HARNESS_DEFAULT_MODEL);
     }
 
     #[test]
@@ -1975,7 +2211,8 @@ mod tests {
             paint_send_arrow(p, r(106.0), Color32::WHITE);
             paint_camera_icon(p, r(130.0), SPARK_TEXT_SECONDARY);
             paint_copy_icon(p, r(154.0), SPARK_TEXT_SECONDARY);
-            paint_status_dot(p, Pos2::new(186.0, 21.0), 3.0, SPARK_EMERALD, true);
+            paint_cube_icon(p, r(178.0), SPARK_BLOCKBENCH);
+            paint_status_dot(p, Pos2::new(210.0, 21.0), 3.0, SPARK_EMERALD, true);
         });
         assert!(!out.shapes.is_empty());
         out.textures_delta.clear();
@@ -2014,18 +2251,15 @@ mod tests {
         let size = Vec2::new(360.0, 720.0);
         let mut tweaks_called = false;
 
-        // Warm up 2 frames so Panel::bottom settles its exact height & hit-test rects
         for _ in 0..2 {
             let _ = run_panel_frame(&ctx, size, Vec::new(), &mut chat, "Shrine", &mut tweaks_called);
         }
 
-        // Click inside the composer multiline input area to focus it
         let click_pos = Pos2::new(140.0, size.y - 68.0);
         let (down, up) = click_events(click_pos);
         let _ = run_panel_frame(&ctx, size, down, &mut chat, "Shrine", &mut tweaks_called);
         let _ = run_panel_frame(&ctx, size, up, &mut chat, "Shrine", &mut tweaks_called);
 
-        // Shift+Enter inserts a newline and does NOT send
         let _ = run_panel_frame(
             &ctx,
             size,
@@ -2048,7 +2282,6 @@ mod tests {
         );
         let expected_prompt = chat.draft_prompt.trim().to_string();
 
-        // Plain Enter sends the prompt and clears draft_prompt
         let _ = run_panel_frame(
             &ctx,
             size,
@@ -2078,27 +2311,26 @@ mod tests {
         let size = Vec2::new(360.0, 720.0);
         let mut tweaks_called = false;
 
-        // Warm up 2 frames
         for _ in 0..2 {
             let _ = run_panel_frame(&ctx, size, Vec::new(), &mut chat, "Demo", &mut tweaks_called);
         }
 
-        // Click the ACP :47321 pill in the top-right corner of the tab bar
-        let acp_pill_pos = Pos2::new(size.x - 45.0, 17.0);
-        let (down, up) = click_events(acp_pill_pos);
+        // Harness pill in the top-right corner opens the Connections drawer.
+        let pill_pos = Pos2::new(size.x - 45.0, 17.0);
+        let (down, up) = click_events(pill_pos);
         let _ = run_panel_frame(&ctx, size, down, &mut chat, "Demo", &mut tweaks_called);
         let _ = run_panel_frame(&ctx, size, up, &mut chat, "Demo", &mut tweaks_called);
-        assert!(chat.connect_drawer_open, "clicking ACP pill should open drawer");
+        assert!(chat.connect_drawer_open, "clicking harness pill should open drawer");
 
-        // Click TWEAKS tab near top-left
-        let tweaks_pos = Pos2::new(78.0, 17.0);
+        // Tweaks tab near top-left
+        let tweaks_pos = Pos2::new(72.0, 17.0);
         let (down, up) = click_events(tweaks_pos);
         let _ = run_panel_frame(&ctx, size, down, &mut chat, "Demo", &mut tweaks_called);
         let _ = run_panel_frame(&ctx, size, up, &mut chat, "Demo", &mut tweaks_called);
         assert_eq!(chat.sub_tab, AiChatSubTab::Tweaks);
         assert!(tweaks_called);
 
-        // Switch back to CHAT and click Camera Snapshot button in bottom-left of composer
+        // Back to Chat; camera snapshot button in the composer footer.
         chat.sub_tab = AiChatSubTab::Chat;
         chat.connect_drawer_open = false;
         for _ in 0..2 {
@@ -2110,7 +2342,7 @@ mod tests {
         let _ = run_panel_frame(&ctx, size, up, &mut chat, "Demo", &mut tweaks_called);
         assert_eq!(chat.take_actions(), vec![AcpUiAction::CaptureViewportSnapshot]);
 
-        // While busy, clicking Stop in bottom-right emits CancelPrompt
+        // While busy, Stop (bottom-right) emits CancelPrompt.
         chat.busy = true;
         for _ in 0..2 {
             let _ = run_panel_frame(&ctx, size, Vec::new(), &mut chat, "Demo", &mut tweaks_called);

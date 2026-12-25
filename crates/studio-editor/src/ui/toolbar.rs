@@ -970,7 +970,7 @@ fn draw_header_left_zone(state: &mut StudioState, ui: &mut egui::Ui, zone_w: f32
     let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
     draw_isometric_block_icon(ui.painter(), logo_rect, "minecraft:grass_block");
     ui.label(
-        RichText::new("MC Studio")
+        RichText::new("MCBOX")
             .strong()
             .size(12.5)
             .color(theme::TEXT_PRIMARY),
@@ -1273,13 +1273,11 @@ fn draw_ai_chat_workspace_pill(
     }
 
     let bridge_tip = if bridge_listening {
-        format!("ACP Bridge LIVE on 127.0.0.1:{bridge_port}")
+        format!("Bridge live on 127.0.0.1:{bridge_port}")
     } else {
-        format!("Local Studio Director (Bridge port :{bridge_port})")
+        "Bridge offline".to_string()
     };
-    resp.on_hover_text(format!(
-        "AI Chat Workspace (Ctrl+0)\nClean 2-pane Unity Spark-style AI Chat + interactive 3D Viewport\n{bridge_tip}"
-    ))
+    resp.on_hover_text(format!("AI Chat (Ctrl+0)\n{bridge_tip}"))
 }
 
 fn draw_header_right_zone(state: &mut StudioState, ui: &mut egui::Ui, total_header_w: f32) {
@@ -1293,7 +1291,7 @@ fn draw_header_right_zone(state: &mut StudioState, ui: &mut egui::Ui, total_head
         "Standalone",
         ButtonRole::Secondary,
         paint_external_window,
-        "Launch the current experience in a clean Standalone Game Window (zero Editor UI)",
+        "Run in a standalone game window",
     )
     .clicked()
     {
@@ -1311,10 +1309,10 @@ fn draw_header_right_zone(state: &mut StudioState, ui: &mut egui::Ui, total_head
 
         if draw_icon_label_button(
             ui,
-            "Stop (Shift+F5)",
+            "Stop",
             ButtonRole::Danger,
             paint_stop,
-            "Stop Play in Editor and restore pre-play scene state (Shift+F5)",
+            "Stop playtest and restore the scene (Shift+F5)",
         )
         .clicked()
         {
@@ -1322,10 +1320,10 @@ fn draw_header_right_zone(state: &mut StudioState, ui: &mut egui::Ui, total_head
         }
     } else if draw_icon_label_button(
         ui,
-        "Play (F5)",
+        "Play",
         ButtonRole::Primary,
         paint_play,
-        "Playtest inside Studio Editor (F5) — scene & world changes restored on Stop",
+        "Playtest in the editor (F5) - changes are restored on Stop",
     )
     .clicked()
     {
@@ -1852,21 +1850,18 @@ pub fn draw_status_bar(state: &mut StudioState, ui: &mut egui::Ui) {
             // Clickable Sim: Paused | Live flat toggle
             draw_status_sim_toggle(state, &mut right_ui);
 
-            // Clickable World: <name> (<N> entities) -> open_world_hub(1)
+            // Clickable entity count -> open_world_hub(1) (world name already lives in the header pill)
             if state.telemetry.in_world {
                 draw_status_hairline(&mut right_ui);
                 let world_full = active_world_display_name(state);
-                let world_short = truncate_chars(&world_full, 18);
                 let ent_count = state.telemetry.entities.len();
                 let world_resp = draw_status_segment(
                     &mut right_ui,
-                    &format!("World: {world_short} ({ent_count} entities)"),
-                    theme::TEXT_PRIMARY,
+                    &format!("{ent_count} entities"),
+                    theme::TEXT_SECONDARY,
                     Some(theme::ACCENT_BLUE),
                 )
-                .on_hover_text(format!(
-                    "Active Horizon World: {world_full} ({ent_count} live entities)\nClick to open My Worlds (Ctrl+O)"
-                ));
+                .on_hover_text(format!("{world_full} - open My Worlds (Ctrl+O)"));
                 if world_resp.clicked() {
                     state.open_world_hub(1);
                 }

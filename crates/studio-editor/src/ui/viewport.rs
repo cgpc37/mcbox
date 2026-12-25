@@ -17,10 +17,9 @@ use super::{
     StudioTab, ViewportCameraBinding, ViewportId, ViewportLayoutPreset, apply_auto_snap_drop,
     resolve_auto_snap_target,
 };
-use crate::acp_chat::AcpUiAction;
 use crate::camera::{EditorCamera, ortho_basis};
 use crate::gizmo::{
-    GizmoDragEvent, GizmoMode, GizmoSpace, draw_and_interact_gizmos_with_helpers,
+    GizmoDragEvent, GizmoSpace, draw_and_interact_gizmos_with_helpers,
     project_world_to_screen, screen_to_world_ray,
 };
 use crate::runtime_bridge;
@@ -1978,7 +1977,6 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
     let mut reset_ortho = false;
     let mut focus_or_reset_camera: Option<bool> = None; // Some(force_reset_orbit)
     let mut requested_layout: Option<ViewportLayoutPreset> = None;
-    let mut requested_transform_mode: Option<GizmoMode> = None;
     let mut toggle_gizmo_space = false;
     let mut toggle_surface_snap = false;
     let mut clear_axis_lock = false;
@@ -1987,6 +1985,8 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
     let mut requested_open_tab: Option<StudioTab> = None;
     let mut requested_anim_stage_mode: Option<AnimateStageMode> = None;
     let is_animate_workspace = state.workspace == Workspace::Animate;
+    // AI Chat keeps the viewport header to camera essentials (no layout / panel pop-outs).
+    let is_ai_chat_workspace = state.workspace == Workspace::AiChat;
     let current_anim_stage_mode = state.anim_stage.mode;
 
     let open_tabs_snapshot: Vec<(StudioTab, bool)> = workspace::all_dockable_panels()
@@ -1995,7 +1995,6 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
         .collect();
 
     let current_layout = state.viewport_layout;
-    let current_gizmo_mode = state.gizmo_mode;
     let is_sculpting = state.voxel.is_sculpting();
     let mirror_x_on = state.voxel.mirror_x;
     let mirror_z_on = state.voxel.mirror_z;
@@ -2129,7 +2128,7 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
                 }
 
                 // Left 3: Primary viewport compact Layout Switcher (1x | Dual | Top+3D | Quad)
-                if vp_id == PRIMARY_VIEWPORT_ID && !in_play {
+                if vp_id == PRIMARY_VIEWPORT_ID && !in_play && !is_ai_chat_workspace {
                     let use_inline_layout = header_w >= 540.0 && ui.available_width() >= 430.0;
                     if use_inline_layout {
                         egui::Frame::new()
@@ -2272,17 +2271,17 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
                         | ViewportCameraBinding::DirectorTimeline
                 );
                 let show_transform_strip =
-                    !in_play && is_persp_or_dir && header_w >= 580.0 && rem_w >= 368.0;
+                    !in_play && is_persp_or_dir && header_w >= 420.0 && rem_w >= 200.0;
                 let show_aspect_badge = !in_play
                     && aspect_guide != AspectRatioGuide::Free
-                    && rem_w >= if show_transform_strip { 412.0 } else { 210.0 };
+                    && rem_w >= if show_transform_strip { 260.0 } else { 210.0 };
 
                 // Right + Center-Right controls (right-to-left places rightmost controls first)
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
 
-                    // Right 0: Unity Spark-inspired `+ Window` quick panel pop-open menu
-                    if !in_play {
+                    // Right 0: `+ Window` quick panel pop-open menu
+                    if !in_play && !is_ai_chat_workspace {
                         let win_label = if header_w >= 380.0 {
                             "+ Window"
                         } else {
@@ -2293,7 +2292,7 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
                             ("vp_add_window_btn", vp_id),
                             win_label,
                             false,
-                            "Pop open any Studio panel in 1 click without leaving your flow",
+                            "Open a Studio panel",
                         );
                         egui::Popup::menu(&win_resp).show(|ui| {
                             ui.set_min_width(184.0);
@@ -2453,7 +2452,8 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
                         );
                     }
 
-                    // Center-Right: Compact Blender 4.2 Transform strip (Move | Rot | Scale, World/Local, Snap)
+                    // Center-Right: transform options (Snap, World/Local). Move/Rotate/Scale
+                    // live in the viewport tool rail (G/R/T), so they are not duplicated here.
                     if show_transform_strip {
                         // Subtle 1px vertical separator
                         let (sep_rect, _) =
@@ -2495,52 +2495,6 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
                             toggle_gizmo_space = true;
                             clicked_focus = true;
                         }
-
-                        // Move | Rot | Scale segmented pill group (iterated in reverse inside
-                        // right_to_left so visual left-to-right order is Move | Rot | Scale
-                        // and the frame hugs tightly on the right without stretching across the gap)
-                        egui::Frame::new()
-                            .fill(theme::BG_VOID)
-                            .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
-                            .corner_radius(CornerRadius::same(theme::CHIP_RADIUS_U8))
-                            .inner_margin(egui::Margin::symmetric(2, 1))
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
-                                for (mode, short_lbl, tip) in [
-                                    (GizmoMode::Scale, "Scale", "Scale gizmo (T / Alt+S)"),
-                                    (GizmoMode::Rotate, "Rot", "Rotate gizmo (R)"),
-                                    (GizmoMode::Translate, "Move", "Translate gizmo (G)"),
-                                ] {
-                                    let active = !is_sculpting && current_gizmo_mode == mode;
-                                    if draw_header_pill_button(
-                                        ui,
-                                        short_lbl,
-                                        16.0,
-                                        active,
-                                        HeaderPillAccent::Blue,
-                                        tip,
-                                    )
-                                    .clicked()
-                                    {
-                                        requested_transform_mode = Some(mode);
-                                        clicked_focus = true;
-                                    }
-                                }
-                            });
-                    }
-
-                    // Muted resolution readout only when ample space remains
-                    if ui.available_width() >= 76.0 {
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "{}x{}",
-                                slot_snapshot.desired_size[0], slot_snapshot.desired_size[1]
-                            ))
-                            .monospace()
-                            .size(10.0)
-                            .color(theme::TEXT_MUTED),
-                        );
                     }
                 });
             });
@@ -2548,9 +2502,6 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
 
     if clicked_focus {
         state.active_viewport_id = vp_id;
-    }
-    if let Some(mode) = requested_transform_mode {
-        state.set_transform_tool(mode);
     }
     if clear_axis_lock {
         state.gizmo.clear_axis_lock();
@@ -2614,8 +2565,9 @@ fn draw_viewport_header(state: &mut StudioState, ui: &mut egui::Ui, vp_id: Viewp
     }
 }
 
-/// Renders the Unity Spark-inspired bottom-left floating activity pill and bottom-center
-/// transport/snapshot pill inside the primary 3D viewport while in `Workspace::AiChat`.
+/// Renders the minimal floating timeline pill (play/pause + scrub readout) and, while the
+/// agent is working, an activity pill inside the primary viewport in `Workspace::AiChat`.
+/// Snapshots live in the chat composer (single source), not here.
 fn draw_ai_chat_viewport_pills(
     state: &mut StudioState,
     ctx: &egui::Context,
@@ -2633,7 +2585,7 @@ fn draw_ai_chat_viewport_pills(
     // 1. Bottom-center compact floating transport & snapshot pill
     let dur = state.sequence.duration.max(0.1);
     let time_readout = format!("t = {:.1}s / {:.1}s", state.sequence.current_time, dur);
-    let center_est_w = 236.0f32.min((rect.width() - 24.0).max(180.0));
+    let center_est_w = 150.0f32.min((rect.width() - 24.0).max(140.0));
     let center_pos = Pos2::new(
         (rect.center().x - center_est_w * 0.5).clamp(
             rect.left() + 8.0,
@@ -2644,7 +2596,6 @@ fn draw_ai_chat_viewport_pills(
 
     let mut toggle_play = false;
     let mut scrub_delta_px = 0.0f32;
-    let mut snap_clicked = false;
     let is_playing = state.sequence.playing;
 
     let center_area = Area::new(Id::unique("studio_ai_chat_vp_center_pill"))
@@ -2730,70 +2681,6 @@ fn draw_ai_chat_viewport_pills(
                         if readout_resp.dragged() {
                             scrub_delta_px += readout_resp.drag_delta().x;
                         }
-
-                        // Subtle 1px divider
-                        let (sep_r, _) =
-                            ui.allocate_exact_size(Vec2::new(1.0, 14.0), Sense::hover());
-                        ui.painter().line_segment(
-                            [sep_r.center_top(), sep_r.center_bottom()],
-                            Stroke::new(1.0, Color32::from_rgb(54, 58, 70)),
-                        );
-
-                        // Snap camera icon button
-                        let snap_font = FontId::proportional(11.0);
-                        let snap_galley = ui.painter().layout_no_wrap(
-                            "Snap".to_owned(),
-                            snap_font,
-                            Color32::PLACEHOLDER,
-                        );
-                        let (snap_rect, snap_resp) = ui.allocate_exact_size(
-                            Vec2::new(snap_galley.size().x + 26.0, 20.0),
-                            Sense::click(),
-                        );
-                        if ui.is_rect_visible(snap_rect) {
-                            let hovered = snap_resp.hovered();
-                            let fill = if hovered {
-                                Color32::from_rgb(48, 52, 64)
-                            } else {
-                                Color32::from_rgb(32, 35, 44)
-                            };
-                            let stroke = if hovered {
-                                Color32::from_rgb(106, 148, 212)
-                            } else {
-                                Color32::from_rgb(56, 60, 74)
-                            };
-                            let fg = if hovered {
-                                Color32::WHITE
-                            } else {
-                                theme::TEXT_PRIMARY
-                            };
-                            ui.painter().rect(
-                                snap_rect,
-                                CornerRadius::same(10),
-                                fill,
-                                Stroke::new(1.0, stroke),
-                                StrokeKind::Inside,
-                            );
-                            let cam_r = Rect::from_center_size(
-                                Pos2::new(snap_rect.left() + 11.0, snap_rect.center().y),
-                                Vec2::splat(11.0),
-                            );
-                            paint_snap_camera_icon(ui.painter(), cam_r, fg);
-                            ui.painter().galley_with_override_text_color(
-                                Pos2::new(
-                                    snap_rect.left() + 20.0,
-                                    snap_rect.center().y - snap_galley.size().y * 0.5,
-                                ),
-                                snap_galley,
-                                fg,
-                            );
-                        }
-                        if snap_resp
-                            .on_hover_text("Capture 3D viewport snapshot into AI Chat")
-                            .clicked()
-                        {
-                            snap_clicked = true;
-                        }
                     });
                 });
         });
@@ -2815,38 +2702,18 @@ fn draw_ai_chat_viewport_pills(
         state.sequence.current_time = (state.sequence.current_time + dt_s).clamp(0.0, dur);
         out.consumed_pointer = true;
     }
-    if snap_clicked {
-        state
-            .acp_chat
-            .pending_actions
-            .push(AcpUiAction::CaptureViewportSnapshot);
-        out.consumed_pointer = true;
-    }
 
-    // 2. Bottom-left subtle Unity Spark activity pill (only if enough room left of center pill)
+    // 2. Bottom-left activity pill: only while the agent is working (the chat feed
+    //    already records every finished action, so an idle "Ready" pill is noise).
     let left_avail_w = (center_rect.left() - 10.0) - (rect.left() + 12.0);
-    if left_avail_w >= 110.0 {
-        let activity_text = if !state.acp_chat.last_activity_pill.trim().is_empty() {
+    if state.acp_chat.busy && left_avail_w >= 110.0 {
+        let activity_text = if state.acp_chat.last_activity_pill.trim().is_empty() {
+            "Working...".to_string()
+        } else {
             state.acp_chat.last_activity_pill.trim().to_string()
-        } else if state.acp_chat.bridge_listening {
-            format!("ACP Bridge :{}  |  Ready", state.acp_chat.bridge_port)
-        } else {
-            format!("Local Director :{}  |  Ready", state.acp_chat.bridge_port)
         };
-        let accent_border = if state.acp_chat.busy {
-            theme::AMBER
-        } else if state.acp_chat.bridge_listening {
-            Color32::from_rgb(106, 148, 212)
-        } else {
-            Color32::from_rgb(168, 114, 72)
-        };
-        let spark_dot_col = if state.acp_chat.busy {
-            theme::AMBER
-        } else if state.acp_chat.bridge_listening {
-            Color32::from_rgb(76, 184, 114)
-        } else {
-            Color32::from_rgb(232, 168, 92)
-        };
+        let accent_border = theme::AMBER;
+        let spark_dot_col = theme::AMBER;
 
         let left_pos = Pos2::new(rect.left() + 12.0, bottom_y);
         let max_pill_w = left_avail_w.min(280.0);
@@ -2919,22 +2786,6 @@ fn paint_pause_bars(painter: &egui::Painter, rect: Rect, color: Color32) {
     );
     painter.rect_filled(left_bar, CornerRadius::same(1), color);
     painter.rect_filled(right_bar, CornerRadius::same(1), color);
-}
-
-/// Paints a crisp pure-vector snapshot camera icon inside `rect`.
-fn paint_snap_camera_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
-    let st = Stroke::new(1.2, color);
-    let body = Rect::from_min_max(
-        Pos2::new(rect.left() + 0.5, rect.top() + rect.height() * 0.24),
-        Pos2::new(rect.right() - 0.5, rect.bottom() - 0.5),
-    );
-    painter.rect_stroke(body, CornerRadius::same(2), st, StrokeKind::Inside);
-    let hump = Rect::from_min_max(
-        Pos2::new(rect.center().x - rect.width() * 0.20, rect.top() + 0.5),
-        Pos2::new(rect.center().x + rect.width() * 0.20, body.top() + 1.0),
-    );
-    painter.rect_filled(hump, CornerRadius::same(1), color);
-    painter.circle_stroke(body.center(), (body.height() * 0.27).max(1.8), st);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

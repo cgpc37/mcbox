@@ -607,6 +607,7 @@ impl SurvivorsEngine {
         let card = self.levelup_choices[idx].clone();
         self.levelup_selected_idx = None;
         self.levelup_select_timer = 0.0;
+        self.player_vel = Vec3::ZERO;
         self.apply_upgrade_payload(&card.payload, events);
         self.recompute_stats();
         self.levelup_choices.clear();
@@ -4638,5 +4639,38 @@ mod tests {
         }
         assert!(hitstop_seen, "Mace Air-Slam must trigger 0.030-0.045s micro hitstop");
         assert!(landing_squash_seen, "Mace Air-Slam landing must squash player_squash_y to ~0.76");
+    }
+
+    #[test]
+    fn picking_levelup_card_stops_residual_movement_velocity() {
+        let mut eng = SurvivorsEngine::new(IVec3::new(0, 64, 0));
+        eng.start_run();
+        for _ in 0..10 {
+            let _ = eng.tick(
+                0.03,
+                SurvivorsInput {
+                    move_wasd: Vec2::new(1.0, 0.0),
+                    ..Default::default()
+                },
+                |_| false,
+            );
+        }
+        assert!(eng.player_vel.length() > 1.0);
+
+        let mut ev = SurvivorsStepEvents::default();
+        eng.open_next_levelup_modal(&mut ev);
+        assert_eq!(eng.phase, SurvivorsPhase::LevelUpChoice);
+        assert!(eng.pick_upgrade_card(0, &mut ev));
+        assert_eq!(eng.phase, SurvivorsPhase::Playing);
+        assert_eq!(eng.player_vel, Vec3::ZERO);
+
+        let pos_after_pick = eng.player_pos;
+        for _ in 0..10 {
+            let _ = eng.tick(0.03, SurvivorsInput::default(), |_| false);
+        }
+        assert!(
+            (eng.player_pos - pos_after_pick).length() < 1e-4,
+            "hero must not drift after picking a level-up card with no movement keys held"
+        );
     }
 }

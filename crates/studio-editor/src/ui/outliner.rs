@@ -206,7 +206,7 @@ pub fn draw_outliner_v2(
                 theme::status_pill(ui, &format!("{} sel", sel.len()), theme::PillTone::Info);
             } else if ui_state.filter != OutlinerFilter::All {
                 if theme::styled_button(ui, "Reset", theme::ButtonRole::Ghost)
-                    .on_hover_text("Show all scene categories")
+                    .on_hover_text("Reset filter")
                     .clicked()
                 {
                     ui_state.filter = OutlinerFilter::All;
@@ -255,21 +255,25 @@ pub fn draw_outliner_v2(
             if visible_order.is_empty() {
                 ui.add_space(6.0);
                 if searching || filter != OutlinerFilter::All {
-                    if theme::empty_state_card(
-                        ui,
-                        "No Matching Objects",
-                        "No scene objects match the current search or category filter.",
-                        Some("Clear Filter"),
-                    ) {
-                        reset_filters_clicked = true;
-                    }
-                } else if theme::empty_state_card(
-                    ui,
-                    "Scene Is Empty",
-                    "Use + Add above to insert Actors, Lights, Triggers, or browse the Entity Library.",
-                    Some("+ Add Actor"),
-                ) {
-                    quick_add_actor_clicked = true;
+                    ui.horizontal(|ui| {
+                        ui.small(
+                            RichText::new("No matching objects.").color(theme::TEXT_MUTED),
+                        );
+                        if theme::styled_button(ui, "Clear Filter", theme::ButtonRole::Ghost)
+                            .clicked()
+                        {
+                            reset_filters_clicked = true;
+                        }
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.small(RichText::new("Scene is empty.").color(theme::TEXT_MUTED));
+                        if theme::styled_button(ui, "+ Add Actor", theme::ButtonRole::Ghost)
+                            .clicked()
+                        {
+                            quick_add_actor_clicked = true;
+                        }
+                    });
                 }
                 return;
             }
@@ -285,7 +289,7 @@ pub fn draw_outliner_v2(
                         "World & Environment",
                         selected,
                         true,
-                        "World stage environment, lighting, and scene settings (drop an attached object here to detach to World)",
+                        "World settings (drop here to detach)",
                         None,
                     );
                     if let Some(child) = active_drag_child
@@ -306,7 +310,7 @@ pub fn draw_outliner_v2(
                     let selected = is_row_selected(state, sel, s);
                     let cam_pos = state.sequence.camera.sample(t).position;
                     let tip = format!(
-                        "Director Camera\nPos: ({:.1}, {:.1}, {:.1})",
+                        "Director Camera ({:.1}, {:.1}, {:.1})",
                         cam_pos.x, cam_pos.y, cam_pos.z
                     );
                     let resp = draw_scene_row(
@@ -339,7 +343,7 @@ pub fn draw_outliner_v2(
                     let selected = is_row_selected(state, sel, s);
                     let trig_pos = state.sequence.trigger.center;
                     let tip = format!(
-                        "{trig_name}\nType: Narrative Trigger Zone\nPos: ({:.1}, {:.1}, {:.1})",
+                        "Trigger Zone ({:.1}, {:.1}, {:.1})",
                         trig_pos.x, trig_pos.y, trig_pos.z
                     );
                     let resp = draw_scene_row(
@@ -352,7 +356,7 @@ pub fn draw_outliner_v2(
                         Some((
                             state.overlays.show_trigger_zone,
                             theme::ACCENT_BLUE,
-                            "Toggle Trigger Zone overlay",
+                            "Toggle visibility",
                         )),
                     );
                     if resp.eye_clicked {
@@ -401,10 +405,7 @@ pub fn draw_outliner_v2(
                         total > 0 || filter == OutlinerFilter::Actors,
                         |ui| {
                             if matched_indices.is_empty() {
-                                ui.small(
-                                    RichText::new("No actors yet. Use + Add to insert one.")
-                                        .color(theme::TEXT_MUTED),
-                                );
+                                ui.small(RichText::new("No actors.").color(theme::TEXT_MUTED));
                                 return;
                             }
                             for actor_idx in matched_indices {
@@ -433,7 +434,7 @@ pub fn draw_outliner_v2(
                                     let selected = is_row_selected(state, sel, root_sel);
                                     let vis_text = if visible { "Visible" } else { "Hidden" };
                                     let tip = format!(
-                                        "{actor_name}\nType: Animated Actor ({skin_name}, {vis_text})\nPos: ({:.1}, {:.1}, {:.1})\nDouble-click to rename | Right-click for menu",
+                                        "Actor ({skin_name}, {vis_text}) at ({:.1}, {:.1}, {:.1})",
                                         root_pos.x, root_pos.y, root_pos.z
                                     );
                                     let resp = draw_scene_row(
@@ -446,7 +447,7 @@ pub fn draw_outliner_v2(
                                         Some((
                                             visible,
                                             theme::ACCENT_GREEN,
-                                            "Toggle actor visibility (opacity)",
+                                            "Toggle visibility",
                                         )),
                                     );
                                     if resp.eye_clicked {
@@ -534,7 +535,7 @@ pub fn draw_outliner_v2(
                                                 _ => 16.0,
                                             };
                                             let bone_tip = format!(
-                                                "{actor_name} :: {}\nPos: ({:.1}, {:.1}, {:.1})",
+                                                "{actor_name} :: {} ({:.1}, {:.1}, {:.1})",
                                                 bone.label(),
                                                 root_pos.x,
                                                 root_pos.y,
@@ -608,15 +609,12 @@ pub fn draw_outliner_v2(
                     theme::collapsible_section(
                         ui,
                         salt,
-                        "Dynamic Lights",
+                        "Lights",
                         Some((&badge, theme::PillTone::Neutral)),
                         total > 0 || filter == OutlinerFilter::Lights,
                         |ui| {
                             if matched_indices.is_empty() {
-                                ui.small(
-                                    RichText::new("No dynamic lights. Use + Add to insert one.")
-                                        .color(theme::TEXT_MUTED),
-                                );
+                                ui.small(RichText::new("No lights.").color(theme::TEXT_MUTED));
                                 return;
                             }
                             for idx in matched_indices {
@@ -645,7 +643,7 @@ pub fn draw_outliner_v2(
                                         .unwrap_or_default();
                                     let display_name = format!("{light_name}{parent_suffix}");
                                     let tip = format!(
-                                        "{light_name}\nType: {kind_label} Light ({status})\nPos: ({:.1}, {:.1}, {:.1})\nDrag onto an Actor or Bone to parent · Double-click to rename",
+                                        "{kind_label} light ({status}) at ({:.1}, {:.1}, {:.1})",
                                         pos.x, pos.y, pos.z
                                     );
                                     let resp = draw_scene_row(
@@ -655,7 +653,7 @@ pub fn draw_outliner_v2(
                                         selected,
                                         enabled,
                                         &tip,
-                                        Some((enabled, theme::AMBER, "Toggle light enabled")),
+                                        Some((enabled, theme::AMBER, "Toggle light")),
                                     );
                                     if resp.row.drag_started() {
                                         started_drag_child = Some(row_sel);
@@ -709,15 +707,12 @@ pub fn draw_outliner_v2(
                     theme::collapsible_section(
                         ui,
                         salt,
-                        "Triggers & Interactions",
+                        "Triggers",
                         Some((&badge, theme::PillTone::Info)),
                         total > 0 || filter == OutlinerFilter::Zones,
                         |ui| {
                             if matched_indices.is_empty() {
-                                ui.small(
-                                    RichText::new("No triggers yet. Use + Add to insert one.")
-                                        .color(theme::TEXT_MUTED),
-                                );
+                                ui.small(RichText::new("No triggers.").color(theme::TEXT_MUTED));
                                 return;
                             }
                             for idx in matched_indices {
@@ -741,14 +736,13 @@ pub fn draw_outliner_v2(
                                         "Hidden in Play"
                                     };
                                     let geom_text = if let Some(sz) = inter.box_size {
-                                        format!("{:.1}×{:.1}×{:.1} Box", sz.x, sz.y, sz.z)
+                                        format!("{:.1}x{:.1}x{:.1} Box", sz.x, sz.y, sz.z)
                                     } else {
                                         format!("r={:.1} Sphere", inter.radius)
                                     };
                                     let action_count = inter.actions.len();
                                     let tip = format!(
-                                        "{inter_label}\nType: {kind_label} ({geom_text}, {action_count} actions, {vis_text})\nPos: ({:.1}, {:.1}, {:.1})\nDouble-click to rename | Right-click for menu",
-                                        pos.x, pos.y, pos.z
+                                        "{kind_label} ({geom_text}, {action_count} actions, {vis_text})"
                                     );
                                     let resp = draw_scene_row(
                                         ui,
@@ -760,7 +754,7 @@ pub fn draw_outliner_v2(
                                         Some((
                                             visible,
                                             theme::ACCENT_BLUE,
-                                            "Toggle visibility in Play mode",
+                                            "Toggle play visibility",
                                         )),
                                     );
                                     if resp.eye_clicked {
@@ -815,15 +809,12 @@ pub fn draw_outliner_v2(
                     theme::collapsible_section(
                         ui,
                         salt,
-                        "Particle Emitters",
+                        "Particles",
                         Some((&badge, theme::PillTone::Neutral)),
                         total > 0 || filter == OutlinerFilter::Particles,
                         |ui| {
                             if matched_indices.is_empty() {
-                                ui.small(
-                                    RichText::new("No emitters yet. Use + Add to insert one.")
-                                        .color(theme::TEXT_MUTED),
-                                );
+                                ui.small(RichText::new("No emitters.").color(theme::TEXT_MUTED));
                                 return;
                             }
                             for idx in matched_indices {
@@ -853,7 +844,7 @@ pub fn draw_outliner_v2(
                                         .unwrap_or_default();
                                     let display_name = format!("{emit_name}{parent_suffix}");
                                     let tip = format!(
-                                        "{emit_name}\nType: {kind_label} Particles ({status})\nPos: ({:.1}, {:.1}, {:.1})\nDrag onto an Actor or Bone to parent · Double-click to rename",
+                                        "{kind_label} particles ({status}) at ({:.1}, {:.1}, {:.1})",
                                         pos.x, pos.y, pos.z
                                     );
                                     let resp = draw_scene_row(
@@ -863,7 +854,7 @@ pub fn draw_outliner_v2(
                                         selected,
                                         enabled,
                                         &tip,
-                                        Some((enabled, theme::CYAN, "Toggle emitter enabled")),
+                                        Some((enabled, theme::CYAN, "Toggle emitter")),
                                     );
                                     if resp.row.drag_started() {
                                         started_drag_child = Some(row_sel);
@@ -919,12 +910,7 @@ pub fn draw_outliner_v2(
                         total > 0 || filter == OutlinerFilter::Models,
                         |ui| {
                             if matched_indices.is_empty() {
-                                ui.small(
-                                    RichText::new(
-                                        "Import .bbmodel or use + Add -> Browse Entity Library.",
-                                    )
-                                    .color(theme::TEXT_MUTED),
-                                );
+                                ui.small(RichText::new("No 3D models.").color(theme::TEXT_MUTED));
                                 return;
                             }
                             for idx in matched_indices {
@@ -951,7 +937,7 @@ pub fn draw_outliner_v2(
                                     };
                                     let display_name = format!("{model_name}{parent_suffix}");
                                     let tip = format!(
-                                        "{model_name}\nType: 3D Model ({cube_count} cubes)\nPos: ({:.1}, {:.1}, {:.1})\nDrag onto an Actor or Bone to parent · Double-click to rename",
+                                        "3D model ({cube_count} cubes) at ({:.1}, {:.1}, {:.1})",
                                         pos.x, pos.y, pos.z
                                     );
                                     let resp = draw_scene_row(
@@ -1018,12 +1004,7 @@ pub fn draw_outliner_v2(
                         total > 0,
                         |ui| {
                             if matched_indices.is_empty() {
-                                ui.small(
-                                    RichText::new(
-                                        "Drag any item from Workbench -> Items into the 3D viewport.",
-                                    )
-                                    .color(theme::TEXT_MUTED),
-                                );
+                                ui.small(RichText::new("No item props.").color(theme::TEXT_MUTED));
                                 return;
                             }
                             for idx in matched_indices {
@@ -1053,7 +1034,7 @@ pub fn draw_outliner_v2(
                                 } else {
                                     let display = format!("{prop_name}{parent_suffix}");
                                     let tip = format!(
-                                        "{prop_name}\nItem: {item_id}\nPos: ({:.1}, {:.1}, {:.1})\nDrag onto an Actor or Bone to parent · Double-click to rename",
+                                        "{item_id} at ({:.1}, {:.1}, {:.1})",
                                         pos.x, pos.y, pos.z
                                     );
                                     let resp = draw_scene_row_with_delete(
@@ -1124,9 +1105,9 @@ pub fn draw_outliner_v2(
                             if matched_indices.is_empty() {
                                 ui.small(
                                     RichText::new(if state.telemetry.in_world {
-                                        "No live entities nearby. Use + Add -> Browse Entity Library."
+                                        "No live entities."
                                     } else {
-                                        "Open a World Project to inspect live Minecraft entities."
+                                        "No world loaded."
                                     })
                                     .color(theme::TEXT_MUTED),
                                 );
@@ -1147,8 +1128,8 @@ pub fn draw_outliner_v2(
                                 };
                                 let role = if ent.is_mob { "Mob" } else { "Entity" };
                                 let tip = format!(
-                                    "{display_name}\nType: Live {role} ({})\nID: #{} | Pos: ({:.1}, {:.1}, {:.1})",
-                                    ent.kind, ent.id, ent.pos.x, ent.pos.y, ent.pos.z
+                                    "Live {role} #{}: {} ({:.1}, {:.1}, {:.1})",
+                                    ent.id, ent.kind, ent.pos.x, ent.pos.y, ent.pos.z
                                 );
                                 let resp = draw_scene_row(
                                     ui,
@@ -1206,8 +1187,7 @@ pub fn draw_outliner_v2(
                         |ui| {
                             if matched_clips.is_empty() {
                                 ui.small(
-                                    RichText::new("No audio clips yet. Open Audio & MC Sounds or drop a .wav/.ogg/.mp3.")
-                                        .color(theme::TEXT_MUTED),
+                                    RichText::new("No audio clips.").color(theme::TEXT_MUTED),
                                 );
                                 return;
                             }
@@ -1223,8 +1203,7 @@ pub fn draw_outliner_v2(
                                     clip.start_time
                                 );
                                 let tip = format!(
-                                    "{}\nSource: {}\nStart: {:.2}s | Vol: {:.0}% | Pitch: {:.2}x",
-                                    clip.name,
+                                    "{} | {:.2}s | {:.0}% | {:.2}x",
                                     src.display_label(),
                                     clip.start_time,
                                     clip.volume * 100.0,
@@ -1267,7 +1246,7 @@ pub fn draw_outliner_v2(
         let ghost = if let Some(tgt) = hovered_drop_label {
             format!("Parent '{child_lbl}' -> {tgt}")
         } else {
-            format!("Drag '{child_lbl}' onto an Actor or Bone to parent")
+            format!("Drop '{child_lbl}' onto Actor or Bone")
         };
         egui::Area::new(egui::Id::unique("outliner_drag_parent_ghost"))
             .order(egui::Order::Tooltip)
@@ -1565,7 +1544,7 @@ fn draw_scene_row_with_delete(
                 };
                 theme::paint_close_x(ui.painter(), del_rect.shrink(5.0), col);
             }
-            if del_resp.on_hover_text("Delete Item Prop").clicked() {
+            if del_resp.on_hover_text("Delete").clicked() {
                 delete_clicked = true;
             }
             resp

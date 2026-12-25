@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod acp_bridge;
+mod acp_harness;
 pub mod animation_stage_pass;
 mod audio_decoder;
 mod audio_engine;

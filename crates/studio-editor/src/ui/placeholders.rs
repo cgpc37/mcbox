@@ -104,7 +104,7 @@ pub fn draw_scene_manager(state: &mut StudioState, ui: &mut egui::Ui) {
 
     // Prominent Blender 4.2 steel-blue Project & Showcase Hub CTA above world_projects_panel
     let hub_btn = egui::Button::new(
-        RichText::new("Open Project & Showcase Hub (Ctrl+O)...")
+        RichText::new("Project Hub (Ctrl+O)...")
             .size(11.5)
             .strong()
             .color(Color32::WHITE),
@@ -114,7 +114,7 @@ pub fn draw_scene_manager(state: &mut StudioState, ui: &mut egui::Ui) {
     .corner_radius(egui::CornerRadius::same(theme::CORNER_RADIUS_U8));
     if ui
         .add_sized([ui.available_width(), 26.0], hub_btn)
-        .on_hover_text("Browse flagship showcases, open existing worlds, or create/import a new Horizon world")
+        .on_hover_text("Open showcases, worlds, or import (Ctrl+O)")
         .clicked()
     {
         state.open_world_hub(0);
@@ -211,7 +211,7 @@ pub fn draw_scene_manager(state: &mut StudioState, ui: &mut egui::Ui) {
 pub fn draw_node_graph(state: &mut StudioState, ui: &mut egui::Ui) {
     let project_name = active_project_context_name(state);
     let graph_summary = format!(
-        "{} nodes · {} links",
+        "{} nodes, {} links",
         state.logic_graph.nodes.len(),
         state.logic_graph.links.len()
     );
@@ -286,7 +286,7 @@ pub fn draw_node_graph(state: &mut StudioState, ui: &mut egui::Ui) {
                         .iter()
                         .any(|d| matches!(d.severity, DiagnosticSeverity::Error));
                     ui.label(
-                        RichText::new("Validation Diagnostics")
+                        RichText::new("Diagnostics")
                             .strong()
                             .size(11.5)
                             .color(theme::TEXT_PRIMARY),
@@ -389,7 +389,7 @@ pub fn draw_game_rules(state: &mut StudioState, ui: &mut egui::Ui) {
 
             // 2. Apply GameRules straight to Horizon's live Minecraft 26.3 server
             let apply_btn = egui::Button::new(
-                RichText::new("Apply Rules to Live World")
+                RichText::new("Apply to World")
                     .strong()
                     .size(11.5)
                     .color(Color32::WHITE),
@@ -399,9 +399,7 @@ pub fn draw_game_rules(state: &mut StudioState, ui: &mut egui::Ui) {
             .corner_radius(egui::CornerRadius::same(theme::CORNER_RADIUS_U8));
             if ui
                 .add_sized([ui.available_width(), 26.0], apply_btn)
-                .on_hover_text(
-                    "Dispatch /gamemode, /difficulty, /gamerule & /attribute commands to Horizon's live server",
-                )
+                .on_hover_text("Send game rules to active world")
                 .clicked()
             {
                 let cmds = state.game_rules.to_horizon_commands();
@@ -427,7 +425,7 @@ pub fn draw_game_rules(state: &mut StudioState, ui: &mut egui::Ui) {
             theme::collapsible_section(
                 ui,
                 "game_rules_physics_section",
-                "Ragdoll & Rigid-Body Physics",
+                "Physics",
                 Some(phys_badge),
                 phys_enabled,
                 |ui| {
@@ -544,28 +542,20 @@ pub fn draw_dialogue_tree(state: &mut StudioState, ui: &mut egui::Ui) {
 
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("Twine Dialogue Tree")
+            RichText::new("Dialogue Tree")
                 .strong()
                 .size(12.0)
                 .color(theme::TEXT_PRIMARY),
         );
-        let p_badge = format!("{}", state.dialogue_tree.passages.len());
-        theme::status_pill(ui, &p_badge, theme::PillTone::Neutral);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if state.dialogue_tree_runtime.active_passage_id.is_some() {
                 if theme::styled_button(ui, "Stop Preview", theme::ButtonRole::Danger).clicked() {
                     state.dialogue_tree_runtime.stop();
                     state.status_message = "Stopped Twine dialogue preview".to_string();
                 }
-            } else if theme::styled_button(
-                ui,
-                "Preview Entry Passage",
-                theme::ButtonRole::Primary,
-            )
-            .on_hover_text(
-                "Launch the entry passage directly in the 3D Viewport with live typewriter box",
-            )
-            .clicked()
+            } else if theme::styled_button(ui, "Preview", theme::ButtonRole::Primary)
+                .on_hover_text("Preview entry passage in viewport")
+                .clicked()
             {
                 state.dialogue_tree_runtime.start(&state.dialogue_tree);
                 let acts = state.dialogue_tree_runtime.drain_actions();
@@ -610,7 +600,7 @@ pub fn draw_dialogue_tree(state: &mut StudioState, ui: &mut egui::Ui) {
     theme::collapsible_section(
         ui,
         "dialogue_tree_text_appearance",
-        "Text Appearance & Typewriter Box Styling",
+        "Text Style",
         None,
         false,
         |ui| {
@@ -698,7 +688,7 @@ pub fn draw_ui_menu_editor(state: &mut StudioState, ui: &mut egui::Ui) {
                 } else {
                     theme::ButtonRole::Ghost
                 };
-                if theme::styled_button(ui, "Visual UI Designer", vis_role).clicked() {
+                if theme::styled_button(ui, "UI Designer", vis_role).clicked() {
                     visual_mode = true;
                 }
                 let leg_role = if !visual_mode {
@@ -706,13 +696,13 @@ pub fn draw_ui_menu_editor(state: &mut StudioState, ui: &mut egui::Ui) {
                 } else {
                     theme::ButtonRole::Ghost
                 };
-                if theme::styled_button(ui, "Legacy Menu & NPCs", leg_role).clicked() {
+                if theme::styled_button(ui, "Legacy Menus", leg_role).clicked() {
                     visual_mode = false;
                 }
                 if state.workspace != Workspace::Ui {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if theme::styled_button(ui, "UI Studio", theme::ButtonRole::Secondary)
-                            .on_hover_text("Switch to dedicated 3-pane UI & Menu Designer workspace (Ctrl+4)")
+                            .on_hover_text("Open UI workspace (Ctrl+4)")
                             .clicked()
                         {
                             state.forced_workspace = None;
@@ -762,7 +752,7 @@ pub fn draw_ui_menu_editor(state: &mut StudioState, ui: &mut egui::Ui) {
     theme::collapsible_section(
         ui,
         "ui_menu_editor_text_appearance",
-        "Text Appearance & Typewriter Box Styling",
+        "Text Style",
         None,
         false,
         |ui| {
@@ -813,7 +803,7 @@ pub fn draw_live_variables(state: &mut StudioState, ui: &mut egui::Ui) {
                 theme::card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(
-                        RichText::new("Horizon Engine Telemetry")
+                        RichText::new("Telemetry")
                             .strong()
                             .size(11.5)
                             .color(theme::TEXT_PRIMARY),
@@ -846,13 +836,15 @@ pub fn draw_live_variables(state: &mut StudioState, ui: &mut egui::Ui) {
                         state.flash_clip.duration()
                     ));
                 });
-            } else if theme::empty_state_card(
-                ui,
-                "No Horizon World Loaded",
-                "Open or create a World Project to inspect live player telemetry, entities, and tick state.",
-                Some("Open Project Hub..."),
-            ) {
-                open_hub = true;
+            } else {
+                ui.horizontal(|ui| {
+                    ui.small(RichText::new("No world loaded.").color(theme::TEXT_MUTED));
+                    if theme::styled_button(ui, "Open Project Hub...", theme::ButtonRole::Ghost)
+                        .clicked()
+                    {
+                        open_hub = true;
+                    }
+                });
             }
 
             ui.add_space(6.0);
@@ -861,7 +853,7 @@ pub fn draw_live_variables(state: &mut StudioState, ui: &mut egui::Ui) {
             theme::card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
-                    RichText::new("Minecraft 26.3 Console")
+                    RichText::new("Console")
                         .strong()
                         .size(11.5)
                         .color(theme::TEXT_PRIMARY),
@@ -873,7 +865,7 @@ pub fn draw_live_variables(state: &mut StudioState, ui: &mut egui::Ui) {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut state.mc_command_input)
                             .desired_width(w)
-                            .hint_text("/time set day, /weather clear, /summon ..."),
+                            .hint_text("/command..."),
                     );
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         submit = true;
@@ -902,12 +894,12 @@ pub fn draw_live_variables(state: &mut StudioState, ui: &mut egui::Ui) {
             theme::collapsible_section(
                 ui,
                 "live_vars_blackboard_sec",
-                "Unified Blackboard & RPG State",
+                "Blackboard",
                 Some((&bb_badge, theme::PillTone::Neutral)),
                 !state.blackboard.vars.is_empty() || state.rpg_session.is_some(),
                 |ui| {
                     if state.blackboard.vars.is_empty() {
-                        ui.small(RichText::new("(no blackboard variables)").color(theme::TEXT_MUTED));
+                        ui.small(RichText::new("Empty").color(theme::TEXT_MUTED));
                     } else {
                         for (k, v) in &state.blackboard.vars {
                             ui.monospace(format!("{k} = {}", v.as_text()));
@@ -944,12 +936,12 @@ pub fn draw_live_variables(state: &mut StudioState, ui: &mut egui::Ui) {
             theme::collapsible_section(
                 ui,
                 "live_vars_rhai_sec",
-                "Runtime Variables (Rhai)",
+                "Rhai Variables",
                 Some((&rhai_badge, theme::PillTone::Neutral)),
                 !vars.is_empty(),
                 |ui| {
                     if vars.is_empty() {
-                        ui.small(RichText::new("(no Rhai variables set)").color(theme::TEXT_MUTED));
+                        ui.small(RichText::new("Empty").color(theme::TEXT_MUTED));
                     } else {
                         for (k, v) in &vars {
                             ui.monospace(format!("{k} = \"{v}\""));
@@ -966,12 +958,12 @@ pub fn draw_live_variables(state: &mut StudioState, ui: &mut egui::Ui) {
             theme::collapsible_section(
                 ui,
                 "live_vars_event_log_sec",
-                "Recent Event Log",
+                "Event Log",
                 Some((&log_badge, theme::PillTone::Neutral)),
                 true,
                 |ui| {
                     if state.event_log.is_empty() && state.scripts.console_log.is_empty() {
-                        ui.small(RichText::new("(no events logged yet)").color(theme::TEXT_MUTED));
+                        ui.small(RichText::new("No events").color(theme::TEXT_MUTED));
                     } else {
                         for line in state.event_log.iter().rev().take(12) {
                             ui.label(

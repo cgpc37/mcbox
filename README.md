@@ -12,6 +12,7 @@
 </p>
 
 <p align="center">
+  <a href="#built-with-mcbox--live-showcase-gallery">Showcase Gallery</a> ·
   <a href="#key-features">Features</a> ·
   <a href="#workspace-architecture">Architecture</a> ·
   <a href="#getting-started">Getting Started</a> ·
@@ -25,6 +26,51 @@
 **MCBOX** is an open-source, GPU-native **voxel animation, cinematics, world-building, and interactive game studio** written in **Rust**. It embeds the real-time [Horizon](https://github.com/horizon-rust/horizon) Minecraft 26.3 engine directly in-process inside a Blender-inspired `egui_dock` multi-viewport IDE sharing a single `winit` window and `wgpu` device — delivering 120+ FPS editing, instant **Play-in-Editor (`F5`)**, articulated **Blockbench `.bbmodel`** rigging, and a live **37-tool ACP/MCP JSON-RPC bridge** for AI-assisted scene creation.
 
 > **Legal & Clean-Room Notice:** MCBOX is an independent open-source project. **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.** Zero Mojang code/assets and zero third-party mod `.jar`s/code/assets are ever bundled in this repository — see [Legal, Minecraft Assets & Third-Party Mod Policy](#legal-minecraft-assets--third-party-mod-policy).
+
+---
+
+## Built with MCBOX — Live Showcase Gallery
+
+Every screenshot below was captured **live in-engine at 120 FPS** on Horizon (`wgpu`/Vulkan) inside MCBOX — showcasing custom gameplay runtimes, per-pixel GPU `.bbmodel` textures, articulated 64×64 characters, WGSL PostFX, and custom reactive HUDs:
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/media/showcase_wheelie.jpg"><img src="docs/media/showcase_wheelie.jpg" alt="MCBOX Wheelie — Sky Balance" width="100%" /></a>
+      <br />
+      <strong>MCBOX Wheelie — Sky Balance</strong> (<code>--showcase wheelie --standalone</code>)<br />
+      <sub>Inverted-pendulum wheel-balance physics above volumetric clouds with curved bridges, counter-rotating turntable discs, swinging oak barrel-log pendulums, per-pixel <code>.bbmodel</code> wheel, and curved balance HUD.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/media/showcase_blocksims.jpg"><img src="docs/media/showcase_blocksims.jpg" alt="BlockSims — Suburban Life" width="100%" /></a>
+      <br />
+      <strong>BlockSims — Suburban Life</strong> (<code>--showcase sims --standalone</code>)<br />
+      <sub>2-story suburban life-sim with free isometric camera, dynamic 1F/2F/Roof cutaway walls, 48 per-pixel <code>.bbmodel</code> furniture props, live 3D HUD character busts, A* collision pathing, and 2-Sim social interactions.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/media/showcase_survivors.jpg"><img src="docs/media/showcase_survivors.jpg" alt="MCBOX Survivors — Overworld Horde" width="100%" /></a>
+      <br />
+      <strong>MCBOX Survivors — Overworld Horde</strong> (<code>--showcase survivors --standalone</code>)<br />
+      <sub>Wave-survival incremental roguelite featuring 10 auto-weapons, Wind Charge Mace air-slams, reactive 3-card Level-Up drafts, treasure chests, pixel-art minimap, and Warden Champion boss fights.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/media/showcase_pine_hollow.jpg"><img src="docs/media/showcase_pine_hollow.jpg" alt="Pine Hollow — First-Person Forest Horror" width="100%" /></a>
+      <br />
+      <strong>Pine Hollow — Forest Horror</strong> (<code>--showcase pine_hollow --standalone</code>)<br />
+      <sub>First-person psychological horror adventure set in a 2-story woodland house &amp; attic with custom Blockbench car/boxes/furniture props, 1st-person carry viewmodels, tactical flashlight, and dynamic PostFX.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center" valign="top">
+      <a href="docs/media/showcase_tunnel_horror.jpg"><img src="docs/media/showcase_tunnel_horror.jpg" alt="Túnel Km. 14 — Cinta #04 Found-Footage POV Horror" width="76%" /></a>
+      <br />
+      <strong>Túnel Km. 14 — Cinta #04 (Found-Footage POV Horror)</strong><br />
+      <sub>1st-person VHS found-footage experience built with MCBOX's live ACP/MCP AI bridge, directional GPU Tactical Flashlight viewmodel, dynamic colored beacons, custom WGSL VHS/CRT PostFX, and locked POV reveal sequences.</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
