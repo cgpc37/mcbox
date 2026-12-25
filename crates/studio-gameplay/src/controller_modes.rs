@@ -295,7 +295,7 @@ pub fn compute_isometric_arpg_camera(
 ) -> ModeCameraOverride {
     let yaw_r = yaw_deg.to_radians();
     let pitch_r = pitch_deg.clamp(15.0, 75.0).to_radians();
-    let dist = distance.clamp(6.0, 36.0);
+    let dist = distance.clamp(6.0, 52.0);
     let forward = Vec3::new(
         -yaw_r.sin() * pitch_r.cos(),
         -pitch_r.sin(),

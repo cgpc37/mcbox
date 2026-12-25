@@ -219,12 +219,116 @@ impl NativeModAssetsCache {
             "melon_slice",
             "sweet_berries",
             "glow_berries",
+            // MCBOX Survivors — Overworld Horde combat, armor & consumable items
+            "mace",
+            "diamond_sword",
+            "iron_sword",
+            "iron_pickaxe",
+            "diamond_pickaxe",
+            "wind_charge",
+            "totem_of_undying",
+            "ender_pearl",
+            "golden_apple",
+            "golden_carrot",
+            "enchanted_book",
+            "diamond_helmet",
+            "diamond_chestplate",
+            "diamond_leggings",
+            "diamond_boots",
+            "iron_helmet",
+            "iron_chestplate",
+            "iron_leggings",
+            "iron_boots",
+            "golden_helmet",
+            "netherite_leggings",
+            "emerald",
+            "clock_00",
+            "bow",
+            "arrow",
+            "blaze_powder",
+            "feather",
+            "potion",
+            "experience_bottle",
         ] {
             self.load_vanilla_item_icon(egui_ctx, vanilla_resources_dir, item);
         }
         // Vanilla block-items whose icons live in `textures/block/`
         for blk in ["packed_ice", "blue_ice", "ice", "oak_planks", "snow"] {
             self.load_vanilla_item_icon(egui_ctx, vanilla_resources_dir, blk);
+        }
+
+        // 1b. Preload vanilla Minecraft 26.3 HUD & boss-bar sprites strictly from the user's
+        //     legally prepared `vanilla_resources_dir` (zero bundled Mojang assets!)
+        let sprites_root = vanilla_resources_dir
+            .join("assets")
+            .join("minecraft")
+            .join("textures")
+            .join("gui")
+            .join("sprites");
+        for (key, rel_path) in [
+            ("hud:heart_container", "hud/heart/container.png"),
+            ("hud:heart_full", "hud/heart/full.png"),
+            ("hud:heart_half", "hud/heart/half.png"),
+            ("hud:heart_absorbing_full", "hud/heart/absorbing_full.png"),
+            ("hud:heart_absorbing_half", "hud/heart/absorbing_half.png"),
+            ("hud:armor_empty", "hud/armor_empty.png"),
+            ("hud:armor_full", "hud/armor_full.png"),
+            ("hud:armor_half", "hud/armor_half.png"),
+            ("hud:food_empty", "hud/food_empty.png"),
+            ("hud:food_full", "hud/food_full.png"),
+            ("hud:food_half", "hud/food_half.png"),
+            ("hud:xp_bg", "hud/experience_bar_background.png"),
+            ("hud:xp_progress", "hud/experience_bar_progress.png"),
+            ("hud:hotbar", "hud/hotbar.png"),
+            ("hud:hotbar_offhand_left", "hud/hotbar_offhand_left.png"),
+            ("hud:hotbar_selection", "hud/hotbar_selection.png"),
+            ("hud:boss_pink_bg", "boss_bar/pink_background.png"),
+            ("hud:boss_pink_progress", "boss_bar/pink_progress.png"),
+        ] {
+            let full_path = sprites_root.join(rel_path);
+            if let Ok(bytes) = fs::read(&full_path) {
+                self.upload_png_bytes(egui_ctx, key, &bytes);
+            }
+        }
+
+        // 1c. Preload original MCBOX Survivors Nano Banana 3 pixel-art PNG icons from
+        //     `project_root/assets/ui/survivors/*.png` as `"survivors:<file_stem>"` (NEAREST),
+        //     converting any magenta chroma-key pixels (`r > 220 && g < 45 && b > 220`) to alpha=0.
+        let survivors_icons_dir = project_root.join("assets").join("ui").join("survivors");
+        if let Ok(entries) = fs::read_dir(&survivors_icons_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                    && let Ok(bytes) = fs::read(&path)
+                {
+                    let key = format!("survivors:{stem}");
+                    self.upload_png_bytes_chroma_key(egui_ctx, &key, &bytes);
+                }
+            }
+        }
+
+        // 1d. Preload original BlockSims — Suburban Life Nano Banana 3 PNG icons from
+        //     `project_root/assets/ui/sims/*.png` as `"sims:<file_stem>"` (NEAREST),
+        //     with magenta chroma-key safety net (`r > 220 && g < 45 && b > 220` -> alpha=0).
+        let sims_icons_dir = project_root.join("assets").join("ui").join("sims");
+        if let Ok(entries) = fs::read_dir(&sims_icons_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                    && let Ok(bytes) = fs::read(&path)
+                {
+                    let key = format!("sims:{stem}");
+                    self.upload_png_bytes_chroma_key(egui_ctx, &key, &bytes);
+                }
+            }
         }
 
         // 2. Scan every enabled imported mod's locally cached `.jar`
@@ -568,6 +672,46 @@ impl NativeModAssetsCache {
         self.handles.insert(key.to_owned(), handle);
         self.texture_ids.insert(key.to_owned(), (id, [w, h]));
         Some((id, w, h, rgba))
+    }
+
+    /// Copies all loaded vanilla HUD/item sprites and custom `survivors:*` pixel-art icon
+    /// handles into a [`studio_gameplay::SurvivorsTextureAtlas`].
+    pub fn sync_to_survivors_atlas(&self, atlas: &mut studio_gameplay::SurvivorsTextureAtlas) {
+        atlas.textures = self.texture_ids.clone();
+    }
+
+    /// Copies all loaded vanilla item sprites and custom `sims:*` icons into a
+    /// [`studio_gameplay::SimsTextureAtlas`].
+    pub fn sync_to_sims_atlas(&self, atlas: &mut studio_gameplay::SimsTextureAtlas) {
+        atlas.textures = self.texture_ids.clone();
+    }
+
+    fn upload_png_bytes_chroma_key(
+        &mut self,
+        egui_ctx: &egui::Context,
+        key: &str,
+        bytes: &[u8],
+    ) {
+        let Ok((w, h, mut rgba)) = decode_png_rgba(bytes) else {
+            return;
+        };
+        if w == 0 || h == 0 {
+            return;
+        }
+        for px in rgba.chunks_exact_mut(4) {
+            if px[0] > 220 && px[1] < 45 && px[2] > 220 {
+                px[3] = 0;
+            }
+        }
+        let color_img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+        let handle = egui_ctx.load_texture(
+            format!("native_mod_{key}"),
+            color_img,
+            egui::TextureOptions::NEAREST,
+        );
+        let id = handle.id();
+        self.handles.insert(key.to_owned(), handle);
+        self.texture_ids.insert(key.to_owned(), (id, [w, h]));
     }
 
     fn upload_png_bytes(&mut self, egui_ctx: &egui::Context, key: &str, bytes: &[u8]) {

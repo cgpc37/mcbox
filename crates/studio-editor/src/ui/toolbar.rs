@@ -673,6 +673,8 @@ fn draw_play_menu(state: &mut StudioState, ui: &mut egui::Ui) {
 
 fn showcase_menu_label(kind: StudioShowcaseKind) -> &'static str {
     match kind {
+        StudioShowcaseKind::BlockSims => "BlockSims — Suburban Life",
+        StudioShowcaseKind::MinecraftSurvivors => "MCBOX Survivors (Overworld Horde)",
         StudioShowcaseKind::ForestHorror => "Pine Hollow (1st-Person Horror)",
         StudioShowcaseKind::MinecraftDungeons => "Minecraft Dungeons (Isometric ARPG)",
         StudioShowcaseKind::CaveFallShort => "The Sign in the Dark (Animation)",
@@ -2210,10 +2212,15 @@ mod tests {
     #[test]
     fn showcases_menu_includes_minecraft_dungeons_isometric_arpg() {
         assert!(StudioShowcaseKind::ALL.contains(&StudioShowcaseKind::MinecraftDungeons));
+        assert!(StudioShowcaseKind::ALL.contains(&StudioShowcaseKind::MinecraftSurvivors));
         assert!(StudioShowcaseKind::ALL.contains(&StudioShowcaseKind::CaveFallShort));
         assert_eq!(
             showcase_menu_label(StudioShowcaseKind::MinecraftDungeons),
             "Minecraft Dungeons (Isometric ARPG)"
+        );
+        assert_eq!(
+            showcase_menu_label(StudioShowcaseKind::MinecraftSurvivors),
+            "MCBOX Survivors (Overworld Horde)"
         );
         assert_eq!(
             showcase_menu_label(StudioShowcaseKind::CaveFallShort),

@@ -419,7 +419,7 @@ pub fn world_projects_panel(
         ui,
         "world_projects_quick_showcase",
         "Quick Showcase Launch",
-        Some(("8", PillTone::Info)),
+        Some(("12", PillTone::Info)),
         false,
         |ui| {
             egui::Frame::new()
@@ -438,9 +438,10 @@ pub fn world_projects_panel(
                             | ShowcasePreset::RiverfrontFishing
                             | ShowcasePreset::CaveFallShort => PillTone::Info,
                             ShowcasePreset::ForestHorror => PillTone::Danger,
-                            ShowcasePreset::MinecraftSurfer | ShowcasePreset::EmeraldValeRpg => {
-                                PillTone::Success
-                            }
+                            ShowcasePreset::MinecraftSurfer
+                            | ShowcasePreset::EmeraldValeRpg
+                            | ShowcasePreset::MinecraftSurvivors
+                            | ShowcasePreset::BlockSims => PillTone::Success,
                             ShowcasePreset::DoomcraftFps => PillTone::Danger,
                         };
 
@@ -703,8 +704,23 @@ mod tests {
         });
         out_empty.textures_delta.clear();
 
-        // Populated with showcase + duplicate folder (including Pine Hollow & Minecraft Dungeons) renders cleanly
-        assert_eq!(ShowcasePreset::ALL.len(), 10);
+        // Populated with showcase + duplicate folder (including BlockSims, Pine Hollow, Survivors & Minecraft Dungeons) renders cleanly
+        assert_eq!(ShowcasePreset::ALL.len(), 12);
+        let mut sims = WorldProject::new("BlockSims — Suburban Life", WorldTemplate::default());
+        sims.folder_name = "blocksims_suburban".to_owned();
+        sims.id = "blocksims_suburban".to_owned();
+        assert_eq!(
+            matching_showcase_preset(&sims),
+            Some(ShowcasePreset::BlockSims)
+        );
+        let mut survivors =
+            WorldProject::new("MCBOX Survivors — Overworld Horde", WorldTemplate::default());
+        survivors.folder_name = "mcbox_survivors".to_owned();
+        survivors.id = "mcbox_survivors".to_owned();
+        assert_eq!(
+            matching_showcase_preset(&survivors),
+            Some(ShowcasePreset::MinecraftSurvivors)
+        );
         let mut horror = WorldProject::new("Pine Hollow — 1st-Person Horror", WorldTemplate::default());
         horror.folder_name = "pine_hollow_horror".to_owned();
         horror.id = "pine_hollow_horror".to_owned();

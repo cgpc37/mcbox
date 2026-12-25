@@ -1,0 +1,1991 @@
+{
+  "meta": {
+    "format_version": "4.10",
+    "model_format": "free",
+    "box_uv": false
+  },
+  "name": "sims_fish_aquarium",
+  "resolution": {
+    "width": 64,
+    "height": 64
+  },
+  "elements": [
+    {
+      "uuid": "c-0001-cabinet_plinth",
+      "name": "cabinet_plinth",
+      "from": [
+        -12.2,
+        0.0,
+        -5.3
+      ],
+      "to": [
+        12.2,
+        1.4,
+        5.3
+      ],
+      "origin": [
+        0.0,
+        0.7,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0002-cabinet_body",
+      "name": "cabinet_body",
+      "from": [
+        -12.6,
+        1.4,
+        -5.6
+      ],
+      "to": [
+        12.6,
+        11.2,
+        5.3
+      ],
+      "origin": [
+        0.0,
+        6.3,
+        -0.15
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0003-door_panel_l",
+      "name": "door_panel_l",
+      "from": [
+        -11.7,
+        2.0,
+        5.2
+      ],
+      "to": [
+        -0.5,
+        10.6,
+        5.75
+      ],
+      "origin": [
+        -6.1,
+        6.3,
+        5.475
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0004-door_trim_top_l",
+      "name": "door_trim_top_l",
+      "from": [
+        -11.7,
+        9.7,
+        5.65
+      ],
+      "to": [
+        -0.5,
+        10.6,
+        5.9
+      ],
+      "origin": [
+        -6.1,
+        10.15,
+        5.775
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0005-door_trim_bot_l",
+      "name": "door_trim_bot_l",
+      "from": [
+        -11.7,
+        2.0,
+        5.65
+      ],
+      "to": [
+        -0.5,
+        2.9,
+        5.9
+      ],
+      "origin": [
+        -6.1,
+        2.45,
+        5.775
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0006-door_handle_l",
+      "name": "door_handle_l",
+      "from": [
+        -1.95,
+        6.2,
+        5.8
+      ],
+      "to": [
+        -1.25,
+        8.6,
+        6.25
+      ],
+      "origin": [
+        -1.6,
+        7.4,
+        6.025
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            32.25,
+            54.25,
+            47.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            32.25,
+            54.25,
+            47.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            32.25,
+            54.25,
+            47.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            32.25,
+            54.25,
+            47.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            32.25,
+            54.25,
+            47.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            32.25,
+            54.25,
+            47.75,
+            63.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0007-door_panel_r",
+      "name": "door_panel_r",
+      "from": [
+        0.5,
+        2.0,
+        5.2
+      ],
+      "to": [
+        11.7,
+        10.6,
+        5.75
+      ],
+      "origin": [
+        6.1,
+        6.3,
+        5.475
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0008-door_trim_top_r",
+      "name": "door_trim_top_r",
+      "from": [
+        0.5,
+        9.7,
+        5.65
+      ],
+      "to": [
+        11.7,
+        10.6,
+        5.9
+      ],
+      "origin": [
+        6.1,
+        10.15,
+        5.775
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0009-door_trim_bot_r",
+      "name": "door_trim_bot_r",
+      "from": [
+        0.5,
+        2.0,
+        5.65
+      ],
+      "to": [
+        11.7,
+        2.9,
+        5.9
+      ],
+      "origin": [
+        6.1,
+        2.45,
+        5.775
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0010-door_handle_r",
+      "name": "door_handle_r",
+      "from": [
+        1.25,
+        6.2,
+        5.8
+      ],
+      "to": [
+        1.95,
+        8.6,
+        6.25
+      ],
+      "origin": [
+        1.6,
+        7.4,
+        6.025
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            32.25,
+            54.25,
+            47.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            32.25,
+            54.25,
+            47.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            32.25,
+            54.25,
+            47.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            32.25,
+            54.25,
+            47.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            32.25,
+            54.25,
+            47.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            32.25,
+            54.25,
+            47.75,
+            63.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0011-cabinet_countertop",
+      "name": "cabinet_countertop",
+      "from": [
+        -13.0,
+        11.2,
+        -6.0
+      ],
+      "to": [
+        13.0,
+        12.0,
+        6.0
+      ],
+      "origin": [
+        0.0,
+        11.6,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0.25,
+            36.25,
+            35.75,
+            53.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0012-tank_rim_bottom",
+      "name": "tank_rim_bottom",
+      "from": [
+        -12.5,
+        12.0,
+        -5.5
+      ],
+      "to": [
+        12.5,
+        12.85,
+        5.5
+      ],
+      "origin": [
+        0.0,
+        12.425,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0013-tank_rim_top",
+      "name": "tank_rim_top",
+      "from": [
+        -12.5,
+        23.6,
+        -5.5
+      ],
+      "to": [
+        12.5,
+        24.4,
+        5.5
+      ],
+      "origin": [
+        0.0,
+        24.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0014-tank_post_l_b",
+      "name": "tank_post_l_b",
+      "from": [
+        -12.52,
+        12.8,
+        -5.52
+      ],
+      "to": [
+        -11.48,
+        23.65,
+        -4.48
+      ],
+      "origin": [
+        -12.0,
+        18.225,
+        -5.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0015-tank_post_l_f",
+      "name": "tank_post_l_f",
+      "from": [
+        -12.52,
+        12.8,
+        4.48
+      ],
+      "to": [
+        -11.48,
+        23.65,
+        5.52
+      ],
+      "origin": [
+        -12.0,
+        18.225,
+        5.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0016-tank_post_r_b",
+      "name": "tank_post_r_b",
+      "from": [
+        11.48,
+        12.8,
+        -5.52
+      ],
+      "to": [
+        12.52,
+        23.65,
+        -4.48
+      ],
+      "origin": [
+        12.0,
+        18.225,
+        -5.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0017-tank_post_r_f",
+      "name": "tank_post_r_f",
+      "from": [
+        11.48,
+        12.8,
+        4.48
+      ],
+      "to": [
+        12.52,
+        23.65,
+        5.52
+      ],
+      "origin": [
+        12.0,
+        18.225,
+        5.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0018-coral_reef_tank_water",
+      "name": "coral_reef_tank_water",
+      "from": [
+        -11.9,
+        12.85,
+        -4.95
+      ],
+      "to": [
+        11.9,
+        23.6,
+        4.95
+      ],
+      "origin": [
+        0.0,
+        18.225,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            0.25,
+            0.25,
+            63.75,
+            35.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            32.25,
+            0.25,
+            63.75,
+            35.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0.25,
+            0.25,
+            63.75,
+            35.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0.25,
+            0.25,
+            31.75,
+            35.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            36.25,
+            36.25,
+            63.75,
+            51.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0.25,
+            0.25,
+            63.75,
+            35.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0019-emissive_aquarium_glow",
+      "name": "emissive_aquarium_glow",
+      "from": [
+        -11.3,
+        22.85,
+        -4.88
+      ],
+      "to": [
+        11.3,
+        23.62,
+        5.06
+      ],
+      "origin": [
+        0.0,
+        23.235,
+        0.09
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            36.25,
+            36.25,
+            63.75,
+            51.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            36.25,
+            36.25,
+            63.75,
+            51.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            36.25,
+            36.25,
+            63.75,
+            51.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            36.25,
+            36.25,
+            63.75,
+            51.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            36.25,
+            36.25,
+            63.75,
+            51.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            36.25,
+            36.25,
+            63.75,
+            51.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0020-canopy_hood_main",
+      "name": "canopy_hood_main",
+      "from": [
+        -12.7,
+        24.4,
+        -5.7
+      ],
+      "to": [
+        12.7,
+        25.4,
+        5.7
+      ],
+      "origin": [
+        0.0,
+        24.9,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0.25,
+            54.25,
+            31.75,
+            63.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0021-canopy_light_housing",
+      "name": "canopy_light_housing",
+      "from": [
+        -9.8,
+        25.4,
+        -3.2
+      ],
+      "to": [
+        9.8,
+        26.0,
+        2.4
+      ],
+      "origin": [
+        0.0,
+        25.7,
+        -0.4
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0022-canopy_feeder_flap",
+      "name": "canopy_feeder_flap",
+      "from": [
+        -3.2,
+        25.35,
+        3.0
+      ],
+      "to": [
+        3.2,
+        25.75,
+        5.1
+      ],
+      "origin": [
+        0.0,
+        25.55,
+        4.05
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0023-rear_filter_box",
+      "name": "rear_filter_box",
+      "from": [
+        -3.5,
+        20.4,
+        -6.0
+      ],
+      "to": [
+        3.5,
+        24.8,
+        -5.2
+      ],
+      "origin": [
+        0.0,
+        22.6,
+        -5.6
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            48.25,
+            54.25,
+            63.75,
+            63.75
+          ],
+          "texture": 0
+        }
+      }
+    }
+  ],
+  "outliner": [
+    {
+      "uuid": "g-0000-sims_fish_aquarium_root",
+      "name": "sims_fish_aquarium_root",
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "children": [
+        {
+          "uuid": "g-0001-cabinet_stand",
+          "name": "cabinet_stand",
+          "origin": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "children": [
+            "c-0001-cabinet_plinth",
+            "c-0002-cabinet_body",
+            "c-0003-door_panel_l",
+            "c-0004-door_trim_top_l",
+            "c-0005-door_trim_bot_l",
+            "c-0006-door_handle_l",
+            "c-0007-door_panel_r",
+            "c-0008-door_trim_top_r",
+            "c-0009-door_trim_bot_r",
+            "c-0010-door_handle_r",
+            "c-0011-cabinet_countertop"
+          ]
+        },
+        {
+          "uuid": "g-0002-aquarium_frame",
+          "name": "aquarium_frame",
+          "origin": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "children": [
+            "c-0012-tank_rim_bottom",
+            "c-0013-tank_rim_top",
+            "c-0014-tank_post_l_b",
+            "c-0015-tank_post_l_f",
+            "c-0016-tank_post_r_b",
+            "c-0017-tank_post_r_f"
+          ]
+        },
+        {
+          "uuid": "g-0003-aquarium_reef",
+          "name": "aquarium_reef",
+          "origin": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "children": [
+            "c-0018-coral_reef_tank_water",
+            "c-0019-emissive_aquarium_glow"
+          ]
+        },
+        {
+          "uuid": "g-0004-aquarium_hood",
+          "name": "aquarium_hood",
+          "origin": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "children": [
+            "c-0020-canopy_hood_main",
+            "c-0021-canopy_light_housing",
+            "c-0022-canopy_feeder_flap",
+            "c-0023-rear_filter_box"
+          ]
+        }
+      ]
+    }
+  ],
+  "textures": [
+    {
+      "id": "0",
+      "name": "sims_fish_aquarium.png",
+      "mode": "bitmap",
+      "visible": true,
+      "source": "data:image/png;base64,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"
+    }
+  ]
+}

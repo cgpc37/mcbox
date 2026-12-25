@@ -459,6 +459,12 @@ pub fn build_palette_items(state: &StudioState) -> Vec<PaletteItem> {
             StudioShowcaseKind::MinecraftDungeons => {
                 " arpg isometric diablo creeper woods redstone golem loot artifacts"
             }
+            StudioShowcaseKind::MinecraftSurvivors => {
+                " survivors megabonk vampire horde waves overworld warden mace"
+            }
+            StudioShowcaseKind::BlockSims => {
+                " sims life house suburban cutaway pie menu needs plumbob furniture"
+            }
             StudioShowcaseKind::CaveFallShort => {
                 " sign dark cave fall steve sad animation cinema short slowmo spotlight"
             }
@@ -1905,6 +1911,14 @@ mod tests {
         let arpg_results = rank_palette_items(&items, "isometric arpg");
         assert!(arpg_results.iter().any(|it| {
             it.action == PaletteAction::OpenShowcaseEditor(StudioShowcaseKind::MinecraftDungeons)
+        }));
+        let survivors_results = rank_palette_items(&items, "megabonk horde");
+        assert!(survivors_results.iter().any(|it| {
+            it.action == PaletteAction::OpenShowcaseEditor(StudioShowcaseKind::MinecraftSurvivors)
+        }));
+        let sims_results = rank_palette_items(&items, "suburban cutaway pie menu plumbob");
+        assert!(sims_results.iter().any(|it| {
+            it.action == PaletteAction::OpenShowcaseEditor(StudioShowcaseKind::BlockSims)
         }));
 
         // AI Chat Workspace & The Sign in the Dark Animation resolve cleanly

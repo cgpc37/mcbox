@@ -16,6 +16,12 @@ use std::collections::BTreeMap;
 
 /// Side length in pixels of the primary and secondary interactive orbit preview textures.
 const PREVIEW_SIZE: u32 = 256;
+/// Side length in pixels of the live 3D active Sim pop-out HUD bust texture.
+const SIMS_BUST_ACTIVE_SIZE: u32 = 256;
+/// Side length in pixels of the live 3D household switcher Sim bust textures.
+const SIMS_BUST_MEMBER_SIZE: u32 = 128;
+/// Vertical field of view (degrees) for the stable chest-up 3D Sim bust camera.
+const SIMS_BUST_FOV_DEG: f32 = 31.0;
 /// Side length in pixels of cached entity library thumbnail textures.
 const THUMBNAIL_SIZE: u32 = 64;
 /// Canonical front-3/4 orbit yaw (radians) used for cached entity thumbnails.
@@ -169,6 +175,55 @@ fn fs_entity(in: EntityVsOut) -> @location(0) vec4<f32> {
 }
 
 @fragment
+fn fs_entity_premult(in: EntityVsOut) -> @location(0) vec4<f32> {
+    let texel = textureSample(tex, samp, in.uv);
+    let c = texel * in.color;
+    if (c.a < 0.1) {
+        discard;
+    }
+
+    // Zero normal encodes full-bright emissive overlays (eyes/accents).
+    let n_len_sq = dot(in.world_normal, in.world_normal);
+    if (n_len_sq < 0.0001) {
+        let rgb = clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        return vec4<f32>(rgb * c.a, c.a);
+    }
+
+    var n = normalize(in.world_normal);
+    let to_cam = u.camera_pos.xyz - in.world_pos;
+    let view_dir = select(vec3<f32>(0.0, 0.0, 1.0), normalize(to_cam), dot(to_cam, to_cam) > 1e-8);
+    // Double-sided shading for thin outer skin layers (hair, jacket, sleeves) & open book pages.
+    if (dot(n, view_dir) < 0.0) {
+        n = -n;
+    }
+
+    let key_l = normalize(u.key_dir.xyz);
+    let fill_l = normalize(u.fill_dir.xyz);
+    // For Sims bust passes, `u.grid_params.xyz` carries the Sim's emotion rim RGB tint.
+    let rim_col = clamp(u.grid_params.xyz, vec3<f32>(0.0), vec3<f32>(1.0));
+
+    let ndl_key = max(dot(n, key_l), 0.0);
+    let ndl_fill = max(dot(n, fill_l), 0.0);
+    let hemi = n.y * 0.5 + 0.5;
+    let ambient = mix(vec3<f32>(0.42, 0.44, 0.49), vec3<f32>(0.54, 0.54, 0.57), hemi);
+
+    // Warm front-right studio key light + emotion-kissed back-left fill light.
+    let key_light = vec3<f32>(1.08, 1.03, 0.95) * (ndl_key * 0.56);
+    let fill_tint = mix(vec3<f32>(0.86, 0.92, 1.04), rim_col, 0.38);
+    let fill_light = fill_tint * (ndl_fill * 0.28);
+
+    // Vibrant silhouette Fresnel rim tinted by the Sim's live emotion so the bust gleams cleanly
+    // inside the frosted pearl-white Sims HUD card.
+    let f1 = 1.0 - clamp(dot(n, view_dir), 0.0, 1.0);
+    let fresnel = f1 * f1 * sqrt(max(f1, 0.0));
+    let rim_light = mix(vec3<f32>(0.88, 0.94, 1.00), rim_col, 0.72) * (fresnel * 0.28);
+
+    let lit = min(ambient + key_light + fill_light, vec3<f32>(1.14));
+    let shaded = clamp(c.rgb * lit + rim_light * (0.32 + 0.68 * c.rgb), vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(shaded * c.a, c.a);
+}
+
+@fragment
 fn fs_grid(in: EntityVsOut) -> @location(0) vec4<f32> {
     let delta = in.world_pos.xz - u.grid_params.xy;
     let half_ext = max(u.grid_params.z, 0.05);
@@ -181,6 +236,15 @@ fn fs_grid(in: EntityVsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(in.color.rgb, alpha);
 }
 "#;
+
+/// Target offscreen texture slot for real-time hardware GPU 3D upper-body Sims HUD portraits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SimsBustSlot {
+    /// Primary `256×256` active Sim pop-out hero bust (`"sims:portrait_active"`).
+    Active,
+    /// Secondary `128×128` household switcher tile bust (`"sims:portrait_sim_{idx}"`, `idx < 2`).
+    Member(usize),
+}
 
 /// CPU-extracted real Minecraft 26.3 entity vertex mesh and tight world-space bounding box
 /// obtained from `StudioGameBridge::entity_preview_mesh`.
@@ -280,8 +344,12 @@ pub struct EntityPreviewPass {
     primary_target: RenderTarget,
     secondary_target: RenderTarget,
     item_primary_target: RenderTarget,
+    sims_bust_active: RenderTarget,
+    sims_bust_members: [RenderTarget; 2],
     _preview_depth_tex: wgpu::Texture,
     preview_depth_view: wgpu::TextureView,
+    _bust_member_depth_tex: wgpu::Texture,
+    bust_member_depth_view: wgpu::TextureView,
     _thumb_depth_tex: wgpu::Texture,
     thumb_depth_view: wgpu::TextureView,
 
@@ -297,6 +365,7 @@ pub struct EntityPreviewPass {
 
     bg_pipeline: wgpu::RenderPipeline,
     entity_pipeline: wgpu::RenderPipeline,
+    bust_entity_pipeline: wgpu::RenderPipeline,
     grid_pipeline: wgpu::RenderPipeline,
 
     vertex_buf: wgpu::Buffer,
@@ -310,6 +379,8 @@ pub struct EntityPreviewPass {
     preview_tex_id: Option<egui::TextureId>,
     secondary_tex_id: Option<egui::TextureId>,
     item_primary_tex_id: Option<egui::TextureId>,
+    sims_bust_active_tex_id: Option<egui::TextureId>,
+    sims_bust_member_tex_ids: [Option<egui::TextureId>; 2],
     thumbnails: BTreeMap<String, RenderTarget>,
     item_thumbnails: BTreeMap<String, RenderTarget>,
 }
@@ -341,12 +412,40 @@ impl EntityPreviewPass {
             PREVIEW_SIZE,
             "studio_item_preview_primary",
         );
+        let sims_bust_active = create_color_target(
+            device,
+            egui_renderer,
+            SIMS_BUST_ACTIVE_SIZE,
+            "studio_sims_bust_active",
+        );
+        let sims_bust_member_0 = create_color_target(
+            device,
+            egui_renderer,
+            SIMS_BUST_MEMBER_SIZE,
+            "studio_sims_bust_member_0",
+        );
+        let sims_bust_member_1 = create_color_target(
+            device,
+            egui_renderer,
+            SIMS_BUST_MEMBER_SIZE,
+            "studio_sims_bust_member_1",
+        );
         let preview_tex_id = Some(primary_target.tex_id);
         let secondary_tex_id = Some(secondary_target.tex_id);
         let item_primary_tex_id = Some(item_primary_target.tex_id);
+        let sims_bust_active_tex_id = Some(sims_bust_active.tex_id);
+        let sims_bust_member_tex_ids = [
+            Some(sims_bust_member_0.tex_id),
+            Some(sims_bust_member_1.tex_id),
+        ];
 
         let (preview_depth_tex, preview_depth_view) =
             create_depth_target(device, PREVIEW_SIZE, "studio_entity_preview_depth");
+        let (bust_member_depth_tex, bust_member_depth_view) = create_depth_target(
+            device,
+            SIMS_BUST_MEMBER_SIZE,
+            "studio_sims_bust_member_depth",
+        );
         let (thumb_depth_tex, thumb_depth_view) =
             create_depth_target(device, THUMBNAIL_SIZE, "studio_entity_thumb_depth");
 
@@ -403,6 +502,7 @@ impl EntityPreviewPass {
 
         let bg_pipeline = create_backdrop_pipeline(device, &pipeline_layout, &shader);
         let entity_pipeline = create_entity_pipeline(device, &pipeline_layout, &shader);
+        let bust_entity_pipeline = create_bust_entity_pipeline(device, &pipeline_layout, &shader);
         let grid_pipeline = create_grid_pipeline(device, &pipeline_layout, &shader);
 
         let vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -425,8 +525,12 @@ impl EntityPreviewPass {
             primary_target,
             secondary_target,
             item_primary_target,
+            sims_bust_active,
+            sims_bust_members: [sims_bust_member_0, sims_bust_member_1],
             _preview_depth_tex: preview_depth_tex,
             preview_depth_view,
+            _bust_member_depth_tex: bust_member_depth_tex,
+            bust_member_depth_view,
             _thumb_depth_tex: thumb_depth_tex,
             thumb_depth_view,
             bind_group_layout,
@@ -440,6 +544,7 @@ impl EntityPreviewPass {
             override_tex: None,
             bg_pipeline,
             entity_pipeline,
+            bust_entity_pipeline,
             grid_pipeline,
             vertex_buf,
             vertex_buf_cap: INITIAL_VERTEX_BUF_BYTES,
@@ -451,6 +556,8 @@ impl EntityPreviewPass {
             preview_tex_id,
             secondary_tex_id,
             item_primary_tex_id,
+            sims_bust_active_tex_id,
+            sims_bust_member_tex_ids,
             thumbnails: BTreeMap::new(),
             item_thumbnails: BTreeMap::new(),
         }
@@ -659,6 +766,115 @@ impl EntityPreviewPass {
     /// Looks up a previously rendered 3D item thumbnail `egui::TextureId` by canonical item ID.
     pub fn item_thumbnail_texture_id(&self, item_id: &str) -> Option<egui::TextureId> {
         self.item_thumbnails.get(item_id).map(|t| t.tex_id)
+    }
+
+    /// Returns the registered `egui::TextureId` for the transparent `256×256` active Sim 3D bust.
+    pub fn sims_bust_active_texture_id(&self) -> Option<egui::TextureId> {
+        self.sims_bust_active_tex_id
+    }
+
+    /// Returns the registered `egui::TextureId` for household member `idx`'s `128×128` 3D bust.
+    pub fn sims_bust_member_texture_id(&self, idx: usize) -> Option<egui::TextureId> {
+        self.sims_bust_member_tex_ids.get(idx).copied().flatten()
+    }
+
+    /// Renders a live hardware-depth 3D upper-body Sim bust with a **100% transparent
+    /// premultiplied-alpha background** (zero backdrop vignette, zero floor grid!) directly into
+    /// the selected persistent offscreen target (`Active` `256×256` or `Member(idx)` `128×128`)
+    /// using Horizon's shared entity atlas texture.
+    pub fn render_sims_bust(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        slot: SimsBustSlot,
+        mesh: &EntityPreviewMesh,
+        emotion_rim_rgb: [f32; 3],
+    ) -> Option<egui::TextureId> {
+        if let SimsBustSlot::Member(idx) = slot
+            && idx >= self.sims_bust_members.len()
+        {
+            return None;
+        }
+
+        let quad_count = pack_entity_mesh_vertices(&mesh.verts, &mut self.scratch_vertex_bytes);
+        let uniforms = build_sims_bust_uniforms(slot, emotion_rim_rgb);
+        queue.write_buffer(&self.uniform_buffer, 0, &uniforms.to_le_bytes());
+
+        if quad_count > 0 {
+            let needed_vbytes = self.scratch_vertex_bytes.len() as u64;
+            if needed_vbytes > self.vertex_buf_cap {
+                let new_cap = needed_vbytes.next_power_of_two().max(INITIAL_VERTEX_BUF_BYTES);
+                self.vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("studio_entity_preview_vertices"),
+                    size: new_cap,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.vertex_buf_cap = new_cap;
+            }
+            queue.write_buffer(&self.vertex_buf, 0, &self.scratch_vertex_bytes);
+
+            if quad_count > self.index_quad_cap {
+                let new_quad_cap = quad_count.next_power_of_two().max(INITIAL_INDEX_QUAD_CAP);
+                self.index_buf = create_quad_index_buffer(device, queue, new_quad_cap);
+                self.index_quad_cap = new_quad_cap;
+            }
+        }
+
+        let (color_view, depth_view, tex_id) = match slot {
+            SimsBustSlot::Active => (
+                &self.sims_bust_active.view,
+                &self.preview_depth_view,
+                self.sims_bust_active_tex_id,
+            ),
+            SimsBustSlot::Member(idx) => (
+                &self.sims_bust_members[idx].view,
+                &self.bust_member_depth_view,
+                self.sims_bust_member_tex_ids[idx],
+            ),
+        };
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("studio_sims_bust_encoder"),
+        });
+
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("studio_sims_bust_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            if quad_count > 0 {
+                let index_count = (quad_count * 6) as u32;
+                pass.set_pipeline(&self.bust_entity_pipeline);
+                pass.set_bind_group(0, &self.atlas_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+                pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..index_count, 0, 0..1);
+            }
+        }
+
+        queue.submit(Some(encoder.finish()));
+        tex_id
     }
 
     /// Uploads override RGBA pixels into the reusable scratch texture, recreating it only when
@@ -999,6 +1215,53 @@ fn sanitized_bounds(mesh: &EntityPreviewMesh) -> (Vec3, Vec3) {
         (lo, hi)
     } else {
         (Vec3::new(-0.4, 0.0, -0.4), Vec3::new(0.4, 1.8, 0.4))
+    }
+}
+
+/// Computes the stable hero chest-up perspective camera (`fov = 31°`) and warm studio key +
+/// emotion-tinted rim lighting uniforms for [`EntityPreviewPass::render_sims_bust`].
+fn build_sims_bust_uniforms(slot: SimsBustSlot, emotion_rim_rgb: [f32; 3]) -> PreviewUniforms {
+    let (eye, target) = match slot {
+        SimsBustSlot::Active => (Vec3::new(0.42, 1.48, 2.25), Vec3::new(0.0, 1.34, 0.0)),
+        SimsBustSlot::Member(_) => (Vec3::new(0.32, 1.56, 1.82), Vec3::new(0.0, 1.46, 0.0)),
+    };
+
+    let view = Mat4::look_at_rh(eye, target, Vec3::Y);
+    let proj = Mat4::perspective_rh(SIMS_BUST_FOV_DEG.to_radians(), 1.0, 0.05, 24.0);
+    let mvp = proj * view;
+
+    let cam_to_eye = (eye - target).normalize_or(Vec3::Z);
+    let cam_right = Vec3::Y.cross(cam_to_eye).normalize_or(Vec3::X);
+    let cam_up = cam_to_eye.cross(cam_right).normalize_or(Vec3::Y);
+
+    // Warm front-right studio key light + soft back-left fill/rim light.
+    let key_dir = (cam_right * 0.52 + cam_up * 0.72 + cam_to_eye * 0.68).normalize_or(Vec3::Y);
+    let fill_dir = (-cam_right * 0.68 + cam_up * 0.36 - cam_to_eye * 0.35).normalize_or(Vec3::Y);
+    let rim = [
+        if emotion_rim_rgb[0].is_finite() {
+            emotion_rim_rgb[0].clamp(0.0, 1.0)
+        } else {
+            0.25
+        },
+        if emotion_rim_rgb[1].is_finite() {
+            emotion_rim_rgb[1].clamp(0.0, 1.0)
+        } else {
+            0.85
+        },
+        if emotion_rim_rgb[2].is_finite() {
+            emotion_rim_rgb[2].clamp(0.0, 1.0)
+        } else {
+            0.45
+        },
+    ];
+
+    PreviewUniforms {
+        mvp: mvp.to_cols_array(),
+        model_mat: Mat4::IDENTITY.to_cols_array(),
+        camera_pos: [eye.x, eye.y, eye.z, 0.0],
+        key_dir: [key_dir.x, key_dir.y, key_dir.z, 0.0],
+        fill_dir: [fill_dir.x, fill_dir.y, fill_dir.z, 0.0],
+        grid_params: [rim[0], rim[1], rim[2], 1.0],
     }
 }
 
@@ -1439,6 +1702,48 @@ fn create_entity_pipeline(
     })
 }
 
+fn create_bust_entity_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("studio_sims_bust_premult_pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_entity"),
+            compilation_options: Default::default(),
+            buffers: &[Some(preview_vertex_buffer_layout())],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_entity_premult"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: COLOR_FORMAT,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 fn create_grid_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
@@ -1479,4 +1784,37 @@ fn create_grid_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sims_bust_uniforms_and_premult_shader_are_well_formed() {
+        assert!(ENTITY_PREVIEW_WGSL.contains("fn fs_entity_premult("));
+        let active = build_sims_bust_uniforms(SimsBustSlot::Active, [0.18, 0.78, 0.36]);
+        let member = build_sims_bust_uniforms(SimsBustSlot::Member(0), [1.4, -0.2, f32::NAN]);
+
+        assert!(active.mvp.iter().all(|v| v.is_finite()));
+        assert!(member.mvp.iter().all(|v| v.is_finite()));
+        // Active hero bust frames waist-up from further back than Member head-and-shoulders
+        assert!(active.camera_pos[2] > member.camera_pos[2]);
+        assert!((active.grid_params[0] - 0.18).abs() < 1e-5);
+        assert!((member.grid_params[0] - 1.0).abs() < 1e-5);
+        assert!((member.grid_params[1] - 0.0).abs() < 1e-5);
+        assert!(member.grid_params[2].is_finite());
+
+        // Project waist (y=0.72) and crown (y=1.86) through Active MVP and verify both lie inside NDC
+        let mvp = Mat4::from_cols_array(&active.mvp);
+        for &y in &[0.72_f32, 1.34, 1.86] {
+            let clip = mvp * glam::Vec4::new(0.0, y, 0.0, 1.0);
+            assert!(clip.w > 0.0);
+            let ndc_y = clip.y / clip.w;
+            assert!(
+                (-1.02..=1.02).contains(&ndc_y),
+                "expected y={y} to stay framed cleanly inside Active bust NDC, got ndc_y={ndc_y}"
+            );
+        }
+    }
 }

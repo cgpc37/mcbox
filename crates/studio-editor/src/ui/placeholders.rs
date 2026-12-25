@@ -192,6 +192,8 @@ pub fn draw_scene_manager(state: &mut StudioState, ui: &mut egui::Ui) {
                     ShowcasePreset::RiverfrontFishing => StudioShowcaseKind::RiverfrontFishing,
                     ShowcasePreset::EmeraldValeRpg => StudioShowcaseKind::EmeraldValeRpg,
                     ShowcasePreset::MinecraftDungeons => StudioShowcaseKind::MinecraftDungeons,
+                    ShowcasePreset::MinecraftSurvivors => StudioShowcaseKind::MinecraftSurvivors,
+                    ShowcasePreset::BlockSims => StudioShowcaseKind::BlockSims,
                     ShowcasePreset::CaveFallShort => StudioShowcaseKind::CaveFallShort,
                     ShowcasePreset::ForestHorror => StudioShowcaseKind::ForestHorror,
                 };
@@ -1215,6 +1217,7 @@ pub fn draw_ai_chat(ui: &mut egui::Ui, state: &mut StudioState) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
                 for (label, kind) in [
+                    ("BlockSims — Suburban Life", StudioShowcaseKind::BlockSims),
                     ("Pine Hollow (Horror)", StudioShowcaseKind::ForestHorror),
                     ("The Sign in the Dark", StudioShowcaseKind::CaveFallShort),
                     ("Minecraft Dungeons", StudioShowcaseKind::MinecraftDungeons),

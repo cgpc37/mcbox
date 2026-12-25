@@ -1,0 +1,3891 @@
+{
+  "meta": {
+    "format_version": "4.10",
+    "model_format": "free",
+    "box_uv": false
+  },
+  "name": "shrine_obelisk",
+  "resolution": {
+    "width": 32,
+    "height": 32
+  },
+  "elements": [
+    {
+      "uuid": "c-0001-pedestal_step_bottom",
+      "name": "pedestal_step_bottom",
+      "from": [
+        -8.0,
+        0.0,
+        -8.0
+      ],
+      "to": [
+        8.0,
+        3.0,
+        8.0
+      ],
+      "origin": [
+        0.0,
+        1.5,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            24,
+            16,
+            32
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0002-pedestal_corner_fl",
+      "name": "pedestal_corner_fl",
+      "from": [
+        -8.2,
+        0.0,
+        5.0
+      ],
+      "to": [
+        -5.0,
+        4.9,
+        8.2
+      ],
+      "origin": [
+        -6.6,
+        2.45,
+        6.6
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            24,
+            16,
+            32
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0003-pedestal_corner_fr",
+      "name": "pedestal_corner_fr",
+      "from": [
+        5.0,
+        0.0,
+        5.0
+      ],
+      "to": [
+        8.2,
+        4.9,
+        8.2
+      ],
+      "origin": [
+        6.6,
+        2.45,
+        6.6
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            24,
+            16,
+            32
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0004-pedestal_corner_bl",
+      "name": "pedestal_corner_bl",
+      "from": [
+        -8.2,
+        0.0,
+        -8.2
+      ],
+      "to": [
+        -5.0,
+        4.9,
+        -5.0
+      ],
+      "origin": [
+        -6.6,
+        2.45,
+        -6.6
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            24,
+            16,
+            32
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0005-pedestal_corner_br",
+      "name": "pedestal_corner_br",
+      "from": [
+        5.0,
+        0.0,
+        -8.2
+      ],
+      "to": [
+        8.2,
+        4.9,
+        -5.0
+      ],
+      "origin": [
+        6.6,
+        2.45,
+        -6.6
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            24,
+            16,
+            32
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0006-pedestal_step_mid",
+      "name": "pedestal_step_mid",
+      "from": [
+        -6.4,
+        3.0,
+        -6.4
+      ],
+      "to": [
+        6.4,
+        6.2,
+        6.4
+      ],
+      "origin": [
+        0.0,
+        4.6,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            24,
+            16,
+            32
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0007-pedestal_slate_collar",
+      "name": "pedestal_slate_collar",
+      "from": [
+        -5.4,
+        6.2,
+        -5.4
+      ],
+      "to": [
+        5.4,
+        7.4,
+        5.4
+      ],
+      "origin": [
+        0.0,
+        6.8,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 5,
+      "faces": {
+        "north": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0008-pedestal_capstone",
+      "name": "pedestal_capstone",
+      "from": [
+        -6.0,
+        7.4,
+        -6.0
+      ],
+      "to": [
+        6.0,
+        8.6,
+        6.0
+      ],
+      "origin": [
+        0.0,
+        8.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            24,
+            16,
+            32
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0009-pedestal_moss_nw_cap",
+      "name": "pedestal_moss_nw_cap",
+      "from": [
+        -8.35,
+        4.88,
+        -8.35
+      ],
+      "to": [
+        -5.2,
+        5.55,
+        -5.2
+      ],
+      "origin": [
+        -6.775,
+        5.215,
+        -6.775
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0010-pedestal_moss_se_cap",
+      "name": "pedestal_moss_se_cap",
+      "from": [
+        5.2,
+        4.88,
+        5.2
+      ],
+      "to": [
+        8.35,
+        5.48,
+        8.35
+      ],
+      "origin": [
+        6.775,
+        5.18,
+        6.775
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0011-pedestal_moss_se_drape",
+      "name": "pedestal_moss_se_drape",
+      "from": [
+        6.1,
+        3.0,
+        8.18
+      ],
+      "to": [
+        8.35,
+        4.92,
+        8.52
+      ],
+      "origin": [
+        7.225,
+        3.96,
+        8.35
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0012-pedestal_moss_front_ledge",
+      "name": "pedestal_moss_front_ledge",
+      "from": [
+        -3.6,
+        6.18,
+        5.35
+      ],
+      "to": [
+        1.4,
+        6.72,
+        6.62
+      ],
+      "origin": [
+        -1.1,
+        6.45,
+        5.985
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0013-pedestal_moss_back_cap",
+      "name": "pedestal_moss_back_cap",
+      "from": [
+        -5.6,
+        8.58,
+        -6.18
+      ],
+      "to": [
+        -1.8,
+        9.08,
+        -4.1
+      ],
+      "origin": [
+        -3.7,
+        8.83,
+        -5.14
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0014-pillar_base_plinth",
+      "name": "pillar_base_plinth",
+      "from": [
+        -4.6,
+        8.6,
+        -4.6
+      ],
+      "to": [
+        4.6,
+        10.8,
+        4.6
+      ],
+      "origin": [
+        0.0,
+        9.7,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 0,
+      "faces": {
+        "north": {
+          "uv": [
+            16,
+            0,
+            32,
+            16
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            16,
+            0,
+            32,
+            16
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            16,
+            0,
+            32,
+            16
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            16,
+            0,
+            32,
+            16
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            16,
+            0,
+            32,
+            16
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            16,
+            0,
+            32,
+            16
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0015-pillar_gold_ring_low",
+      "name": "pillar_gold_ring_low",
+      "from": [
+        -4.85,
+        10.6,
+        -4.85
+      ],
+      "to": [
+        4.85,
+        11.4,
+        4.85
+      ],
+      "origin": [
+        0.0,
+        11.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            24,
+            24,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            24,
+            24,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            24,
+            24,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            24,
+            24,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            24,
+            24,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            24,
+            24,
+            32,
+            32
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0016-pillar_shaft_main",
+      "name": "pillar_shaft_main",
+      "from": [
+        -3.75,
+        11.4,
+        -3.75
+      ],
+      "to": [
+        3.75,
+        22.0,
+        3.75
+      ],
+      "origin": [
+        0.0,
+        16.7,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 0,
+      "faces": {
+        "north": {
+          "uv": [
+            16,
+            0,
+            32,
+            16
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            16,
+            0,
+            32,
+            16
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            16,
+            0,
+            32,
+            16
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            16,
+            0,
+            32,
+            16
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            16,
+            0,
+            32,
+            16
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            16,
+            0,
+            32,
+            16
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0017-pillar_flute_fl",
+      "name": "pillar_flute_fl",
+      "from": [
+        -4.15,
+        11.2,
+        2.85
+      ],
+      "to": [
+        -2.85,
+        22.2,
+        4.15
+      ],
+      "origin": [
+        -3.5,
+        16.7,
+        3.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 5,
+      "faces": {
+        "north": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0018-pillar_flute_fr",
+      "name": "pillar_flute_fr",
+      "from": [
+        2.85,
+        11.2,
+        2.85
+      ],
+      "to": [
+        4.15,
+        22.2,
+        4.15
+      ],
+      "origin": [
+        3.5,
+        16.7,
+        3.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 5,
+      "faces": {
+        "north": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0019-pillar_flute_bl",
+      "name": "pillar_flute_bl",
+      "from": [
+        -4.15,
+        11.2,
+        -4.15
+      ],
+      "to": [
+        -2.85,
+        22.2,
+        -2.85
+      ],
+      "origin": [
+        -3.5,
+        16.7,
+        -3.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 5,
+      "faces": {
+        "north": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0020-pillar_flute_br",
+      "name": "pillar_flute_br",
+      "from": [
+        2.85,
+        11.2,
+        -4.15
+      ],
+      "to": [
+        4.15,
+        22.2,
+        -2.85
+      ],
+      "origin": [
+        3.5,
+        16.7,
+        -3.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 5,
+      "faces": {
+        "north": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0021-emissive_pillar_rune_s",
+      "name": "emissive_pillar_rune_s",
+      "from": [
+        -0.75,
+        13.4,
+        3.62
+      ],
+      "to": [
+        0.75,
+        20.0,
+        3.98
+      ],
+      "origin": [
+        0.0,
+        16.7,
+        3.8
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0022-emissive_pillar_rune_n",
+      "name": "emissive_pillar_rune_n",
+      "from": [
+        -0.75,
+        13.4,
+        -3.98
+      ],
+      "to": [
+        0.75,
+        20.0,
+        -3.62
+      ],
+      "origin": [
+        0.0,
+        16.7,
+        -3.8
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0023-emissive_pillar_rune_e",
+      "name": "emissive_pillar_rune_e",
+      "from": [
+        3.62,
+        13.4,
+        -0.75
+      ],
+      "to": [
+        3.98,
+        20.0,
+        0.75
+      ],
+      "origin": [
+        3.8,
+        16.7,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0024-emissive_pillar_rune_w",
+      "name": "emissive_pillar_rune_w",
+      "from": [
+        -3.98,
+        13.4,
+        -0.75
+      ],
+      "to": [
+        -3.62,
+        20.0,
+        0.75
+      ],
+      "origin": [
+        -3.8,
+        16.7,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0025-pillar_moss_w_top",
+      "name": "pillar_moss_w_top",
+      "from": [
+        -4.32,
+        20.2,
+        -2.2
+      ],
+      "to": [
+        -3.7,
+        22.05,
+        0.2
+      ],
+      "origin": [
+        -4.01,
+        21.125,
+        -1.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0026-pillar_moss_w_drip",
+      "name": "pillar_moss_w_drip",
+      "from": [
+        -4.22,
+        17.5,
+        -2.0
+      ],
+      "to": [
+        -3.72,
+        20.25,
+        -0.9
+      ],
+      "origin": [
+        -3.97,
+        18.875,
+        -1.45
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0027-pillar_moss_e_base",
+      "name": "pillar_moss_e_base",
+      "from": [
+        3.7,
+        11.35,
+        -2.1
+      ],
+      "to": [
+        4.25,
+        13.8,
+        -0.6
+      ],
+      "origin": [
+        3.975,
+        12.575,
+        -1.35
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0028-pillar_moss_n_top",
+      "name": "pillar_moss_n_top",
+      "from": [
+        1.0,
+        20.4,
+        -4.3
+      ],
+      "to": [
+        2.6,
+        22.05,
+        -3.7
+      ],
+      "origin": [
+        1.8,
+        21.225,
+        -4.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            16,
+            8,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0029-pillar_capital_slate",
+      "name": "pillar_capital_slate",
+      "from": [
+        -4.8,
+        22.0,
+        -4.8
+      ],
+      "to": [
+        4.8,
+        23.4,
+        4.8
+      ],
+      "origin": [
+        0.0,
+        22.7,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 5,
+      "faces": {
+        "north": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            24,
+            16,
+            32
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            8,
+            16,
+            16,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0030-pillar_gold_ring_top",
+      "name": "pillar_gold_ring_top",
+      "from": [
+        -5.05,
+        23.4,
+        -5.05
+      ],
+      "to": [
+        5.05,
+        24.25,
+        5.05
+      ],
+      "origin": [
+        0.0,
+        23.825,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 1,
+      "faces": {
+        "north": {
+          "uv": [
+            24,
+            24,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            24,
+            24,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            24,
+            24,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            24,
+            24,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            24,
+            24,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            24,
+            24,
+            32,
+            32
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0031-emissive_basin_focus",
+      "name": "emissive_basin_focus",
+      "from": [
+        -2.1,
+        24.1,
+        -2.1
+      ],
+      "to": [
+        2.1,
+        24.55,
+        2.1
+      ],
+      "origin": [
+        0.0,
+        24.325,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0032-pillar_cradle_prong_fl",
+      "name": "pillar_cradle_prong_fl",
+      "from": [
+        -4.65,
+        23.3,
+        2.95
+      ],
+      "to": [
+        -2.95,
+        27.5,
+        4.65
+      ],
+      "origin": [
+        -3.8,
+        23.5,
+        3.8
+      ],
+      "rotation": [
+        14.0,
+        0.0,
+        14.0
+      ],
+      "color": 0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0033-pillar_cradle_prong_fr",
+      "name": "pillar_cradle_prong_fr",
+      "from": [
+        2.95,
+        23.3,
+        2.95
+      ],
+      "to": [
+        4.65,
+        27.5,
+        4.65
+      ],
+      "origin": [
+        3.8,
+        23.5,
+        3.8
+      ],
+      "rotation": [
+        14.0,
+        0.0,
+        -14.0
+      ],
+      "color": 0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0034-pillar_cradle_prong_bl",
+      "name": "pillar_cradle_prong_bl",
+      "from": [
+        -4.65,
+        23.3,
+        -4.65
+      ],
+      "to": [
+        -2.95,
+        27.5,
+        -2.95
+      ],
+      "origin": [
+        -3.8,
+        23.5,
+        -3.8
+      ],
+      "rotation": [
+        -14.0,
+        0.0,
+        14.0
+      ],
+      "color": 0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0035-pillar_cradle_prong_br",
+      "name": "pillar_cradle_prong_br",
+      "from": [
+        2.95,
+        23.3,
+        -4.65
+      ],
+      "to": [
+        4.65,
+        27.5,
+        -2.95
+      ],
+      "origin": [
+        3.8,
+        23.5,
+        -3.8
+      ],
+      "rotation": [
+        -14.0,
+        0.0,
+        -14.0
+      ],
+      "color": 0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0036-emissive_crystal_core",
+      "name": "emissive_crystal_core",
+      "from": [
+        -2.55,
+        31.2,
+        -2.55
+      ],
+      "to": [
+        2.55,
+        37.8,
+        2.55
+      ],
+      "origin": [
+        0.0,
+        34.5,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        45.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            16,
+            16,
+            20,
+            32
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            16,
+            16,
+            20,
+            32
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            16,
+            16,
+            20,
+            32
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0037-emissive_crystal_waist",
+      "name": "emissive_crystal_waist",
+      "from": [
+        -3.05,
+        32.7,
+        -3.05
+      ],
+      "to": [
+        3.05,
+        36.3,
+        3.05
+      ],
+      "origin": [
+        0.0,
+        34.5,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            16,
+            16,
+            20,
+            32
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            16,
+            16,
+            20,
+            32
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            16,
+            16,
+            20,
+            32
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            16,
+            16,
+            20,
+            32
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0038-emissive_crystal_upper",
+      "name": "emissive_crystal_upper",
+      "from": [
+        -1.85,
+        37.6,
+        -1.85
+      ],
+      "to": [
+        1.85,
+        39.8,
+        1.85
+      ],
+      "origin": [
+        0.0,
+        38.7,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        45.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            16,
+            16,
+            20,
+            32
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            16,
+            16,
+            20,
+            32
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            16,
+            16,
+            20,
+            32
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0039-emissive_crystal_apex",
+      "name": "emissive_crystal_apex",
+      "from": [
+        -0.95,
+        39.6,
+        -0.95
+      ],
+      "to": [
+        0.95,
+        41.5,
+        0.95
+      ],
+      "origin": [
+        0.0,
+        40.5,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 7,
+      "faces": {
+        "north": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0040-emissive_crystal_lower",
+      "name": "emissive_crystal_lower",
+      "from": [
+        -1.85,
+        29.2,
+        -1.85
+      ],
+      "to": [
+        1.85,
+        31.4,
+        1.85
+      ],
+      "origin": [
+        0.0,
+        30.3,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        45.0,
+        0.0
+      ],
+      "color": 6,
+      "faces": {
+        "north": {
+          "uv": [
+            16,
+            16,
+            20,
+            32
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            16,
+            16,
+            20,
+            32
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            16,
+            16,
+            20,
+            32
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            16,
+            16,
+            20,
+            32
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0041-emissive_crystal_bottom_tip",
+      "name": "emissive_crystal_bottom_tip",
+      "from": [
+        -0.95,
+        27.6,
+        -0.95
+      ],
+      "to": [
+        0.95,
+        29.4,
+        0.95
+      ],
+      "origin": [
+        0.0,
+        28.5,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": 7,
+      "faces": {
+        "north": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0042-crystal_shard_fl",
+      "name": "crystal_shard_fl",
+      "from": [
+        -5.4,
+        34.2,
+        3.6
+      ],
+      "to": [
+        -4.2,
+        36.8,
+        4.8
+      ],
+      "origin": [
+        -4.8,
+        35.5,
+        4.2
+      ],
+      "rotation": [
+        18.0,
+        35.0,
+        -16.0
+      ],
+      "color": 7,
+      "faces": {
+        "north": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0043-crystal_shard_br",
+      "name": "crystal_shard_br",
+      "from": [
+        4.2,
+        32.4,
+        -4.8
+      ],
+      "to": [
+        5.4,
+        35.0,
+        -3.6
+      ],
+      "origin": [
+        4.8,
+        33.7,
+        -4.2
+      ],
+      "rotation": [
+        -18.0,
+        35.0,
+        16.0
+      ],
+      "color": 7,
+      "faces": {
+        "north": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0044-crystal_shard_fr",
+      "name": "crystal_shard_fr",
+      "from": [
+        3.9,
+        35.8,
+        3.9
+      ],
+      "to": [
+        4.9,
+        37.6,
+        4.9
+      ],
+      "origin": [
+        4.4,
+        36.7,
+        4.4
+      ],
+      "rotation": [
+        14.0,
+        -30.0,
+        18.0
+      ],
+      "color": 7,
+      "faces": {
+        "north": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            24,
+            16,
+            32,
+            24
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "uuid": "c-0045-crystal_shard_bl",
+      "name": "crystal_shard_bl",
+      "from": [
+        -4.9,
+        31.4,
+        -4.9
+      ],
+      "to": [
+        -3.9,
+        33.2,
+        -3.9
+      ],
+      "origin": [
+        -4.4,
+        32.3,
+        -4.4
+      ],
+      "rotation": [
+        -14.0,
+        -30.0,
+        -18.0
+      ],
+      "color": 7,
+      "faces": {
+        "north": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            20,
+            16,
+            24,
+            32
+          ],
+          "texture": 0
+        }
+      }
+    }
+  ],
+  "outliner": [
+    {
+      "uuid": "g-0001-root",
+      "name": "root",
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "children": [
+        {
+          "uuid": "g-0002-pedestal",
+          "name": "pedestal",
+          "origin": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "children": [
+            "c-0001-pedestal_step_bottom",
+            "c-0002-pedestal_corner_fl",
+            "c-0003-pedestal_corner_fr",
+            "c-0004-pedestal_corner_bl",
+            "c-0005-pedestal_corner_br",
+            "c-0006-pedestal_step_mid",
+            "c-0007-pedestal_slate_collar",
+            "c-0008-pedestal_capstone",
+            "c-0009-pedestal_moss_nw_cap",
+            "c-0010-pedestal_moss_se_cap",
+            "c-0011-pedestal_moss_se_drape",
+            "c-0012-pedestal_moss_front_ledge",
+            "c-0013-pedestal_moss_back_cap"
+          ]
+        },
+        {
+          "uuid": "g-0003-pillar",
+          "name": "pillar",
+          "origin": [
+            0.0,
+            8.6,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "children": [
+            "c-0014-pillar_base_plinth",
+            "c-0015-pillar_gold_ring_low",
+            "c-0016-pillar_shaft_main",
+            "c-0017-pillar_flute_fl",
+            "c-0018-pillar_flute_fr",
+            "c-0019-pillar_flute_bl",
+            "c-0020-pillar_flute_br",
+            "c-0021-emissive_pillar_rune_s",
+            "c-0022-emissive_pillar_rune_n",
+            "c-0023-emissive_pillar_rune_e",
+            "c-0024-emissive_pillar_rune_w",
+            "c-0025-pillar_moss_w_top",
+            "c-0026-pillar_moss_w_drip",
+            "c-0027-pillar_moss_e_base",
+            "c-0028-pillar_moss_n_top",
+            "c-0029-pillar_capital_slate",
+            "c-0030-pillar_gold_ring_top",
+            "c-0031-emissive_basin_focus",
+            "c-0032-pillar_cradle_prong_fl",
+            "c-0033-pillar_cradle_prong_fr",
+            "c-0034-pillar_cradle_prong_bl",
+            "c-0035-pillar_cradle_prong_br"
+          ]
+        },
+        {
+          "uuid": "g-0004-crystal",
+          "name": "crystal",
+          "origin": [
+            0.0,
+            34.5,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "children": [
+            "c-0036-emissive_crystal_core",
+            "c-0037-emissive_crystal_waist",
+            "c-0038-emissive_crystal_upper",
+            "c-0039-emissive_crystal_apex",
+            "c-0040-emissive_crystal_lower",
+            "c-0041-emissive_crystal_bottom_tip",
+            "c-0042-crystal_shard_fl",
+            "c-0043-crystal_shard_br",
+            "c-0044-crystal_shard_fr",
+            "c-0045-crystal_shard_bl"
+          ]
+        }
+      ]
+    }
+  ],
+  "textures": [
+    {
+      "id": "0",
+      "name": "shrine_obelisk.png",
+      "mode": "bitmap",
+      "visible": true,
+      "source": "data:image/png;base64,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"
+    }
+  ],
+  "animations": [
+    {
+      "uuid": "a-0001-crystal_hover",
+      "name": "hover_spin",
+      "loop": "loop",
+      "length": 4.0,
+      "animators": {
+        "g-0004-crystal": {
+          "name": "crystal",
+          "type": "bone",
+          "keyframes": [
+            {
+              "channel": "position",
+              "time": 0.0,
+              "interpolation": "catmullrom",
+              "data_points": [
+                {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                }
+              ]
+            },
+            {
+              "channel": "position",
+              "time": 1.0,
+              "interpolation": "catmullrom",
+              "data_points": [
+                {
+                  "x": 0.0,
+                  "y": 1.6,
+                  "z": 0.0
+                }
+              ]
+            },
+            {
+              "channel": "position",
+              "time": 2.0,
+              "interpolation": "catmullrom",
+              "data_points": [
+                {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                }
+              ]
+            },
+            {
+              "channel": "position",
+              "time": 3.0,
+              "interpolation": "catmullrom",
+              "data_points": [
+                {
+                  "x": 0.0,
+                  "y": -1.4,
+                  "z": 0.0
+                }
+              ]
+            },
+            {
+              "channel": "position",
+              "time": 4.0,
+              "interpolation": "catmullrom",
+              "data_points": [
+                {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                }
+              ]
+            },
+            {
+              "channel": "rotation",
+              "time": 0.0,
+              "interpolation": "linear",
+              "data_points": [
+                {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                }
+              ]
+            },
+            {
+              "channel": "rotation",
+              "time": 2.0,
+              "interpolation": "linear",
+              "data_points": [
+                {
+                  "x": 0.0,
+                  "y": 180.0,
+                  "z": 0.0
+                }
+              ]
+            },
+            {
+              "channel": "rotation",
+              "time": 4.0,
+              "interpolation": "linear",
+              "data_points": [
+                {
+                  "x": 0.0,
+                  "y": 360.0,
+                  "z": 0.0
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -19,13 +19,17 @@ pub enum ShowcasePreset {
     RiverfrontFishing,
     EmeraldValeRpg,
     MinecraftDungeons,
+    MinecraftSurvivors,
+    BlockSims,
     CaveFallShort,
     ForestHorror,
 }
 
 impl ShowcasePreset {
     /// All showcase presets in UI card display order.
-    pub const ALL: [ShowcasePreset; 10] = [
+    pub const ALL: [ShowcasePreset; 12] = [
+        ShowcasePreset::BlockSims,
+        ShowcasePreset::MinecraftSurvivors,
         ShowcasePreset::ForestHorror,
         ShowcasePreset::AnimationSandbox,
         ShowcasePreset::NarrativeAdventure,
@@ -49,6 +53,8 @@ impl ShowcasePreset {
             ShowcasePreset::RiverfrontFishing => "riverfront_fishing",
             ShowcasePreset::EmeraldValeRpg => "emerald_vale_rpg",
             ShowcasePreset::MinecraftDungeons => "minecraft_dungeons",
+            ShowcasePreset::MinecraftSurvivors => "mcbox_survivors",
+            ShowcasePreset::BlockSims => "blocksims_suburban",
             ShowcasePreset::CaveFallShort => "cave_fall_short",
             ShowcasePreset::ForestHorror => "pine_hollow_horror",
         }
@@ -65,6 +71,8 @@ impl ShowcasePreset {
             ShowcasePreset::RiverfrontFishing => "Riverfront Fishing",
             ShowcasePreset::EmeraldValeRpg => "Emerald Vale RPG",
             ShowcasePreset::MinecraftDungeons => "Minecraft Dungeons — Creeper Woods",
+            ShowcasePreset::MinecraftSurvivors => "MCBOX Survivors (Overworld Horde)",
+            ShowcasePreset::BlockSims => "BlockSims — Suburban Life",
             ShowcasePreset::CaveFallShort => "The Sign in the Dark (Animation)",
             ShowcasePreset::ForestHorror => "Pine Hollow (1st-Person Horror)",
         }
@@ -97,6 +105,12 @@ impl ShowcasePreset {
             ShowcasePreset::MinecraftDungeons => {
                 "Isometric ARPG • 3-Hit Combo, Dodge Roll, Artifacts, Loot & Redstone Golem Boss"
             }
+            ShowcasePreset::MinecraftSurvivors => {
+                "Cave-Free Overworld • 10 Auto-Weapons, Wind Charge Mace Air-Slams, 3-Card Level-Up, Chests & Warden Champions"
+            }
+            ShowcasePreset::BlockSims => {
+                "2-Story Suburban Home • Free Isometric Camera • Cutaway Walls, Radial Pie Menu, 6 Needs & Plumbob"
+            }
             ShowcasePreset::CaveFallShort => {
                 "4-shot cinematic Steve animation: sad-face sign zoom, breaking trap floor & slow-motion dark cave spotlight fall."
             }
@@ -117,6 +131,8 @@ impl ShowcasePreset {
             ShowcasePreset::RiverfrontFishing => "Cozy",
             ShowcasePreset::EmeraldValeRpg => "RPG",
             ShowcasePreset::MinecraftDungeons => "ARPG",
+            ShowcasePreset::MinecraftSurvivors => "Survivors",
+            ShowcasePreset::BlockSims => "Life Sim",
             ShowcasePreset::CaveFallShort => "Cinema",
             ShowcasePreset::ForestHorror => "Horror",
         }
@@ -133,6 +149,8 @@ impl ShowcasePreset {
             ShowcasePreset::RiverfrontFishing => "showcase_riverfront_fishing",
             ShowcasePreset::EmeraldValeRpg => "emerald_vale_rpg",
             ShowcasePreset::MinecraftDungeons => "minecraft_dungeons",
+            ShowcasePreset::MinecraftSurvivors => "mcbox_survivors",
+            ShowcasePreset::BlockSims => "blocksims_suburban",
             ShowcasePreset::CaveFallShort => "cave_fall_short",
             ShowcasePreset::ForestHorror => "pine_hollow_horror",
         }

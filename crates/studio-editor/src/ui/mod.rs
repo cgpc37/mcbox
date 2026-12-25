@@ -93,8 +93,11 @@ use studio_gameplay::{
     HudOverrideMode,
     InteractKey, InteractionKind, NPC_WORLD_EXTENSION_KEY, NpcWorldState, PhysicsConfig,
     PhysicsSimWorld, PlayGamemode, PlayerControllerMode, RULES_EXTENSION_KEY, RpgProject,
-    RpgSession, SIDESCROLLER_EXTENSION_KEY, SideScrollerConfig, SideScrollerEngine,
-    SpeechBubbleState, SurferEngine, TitleCardState, TriggerAction, UI_CONFIG_EXTENSION_KEY,
+    RpgSession, SIDESCROLLER_EXTENSION_KEY, SIMS_EXTENSION_KEY, SURVIVORS_EXTENSION_KEY,
+    SideScrollerConfig, SideScrollerEngine, SimsConfig, SimsEngine, SimsSoundEvent,
+    SimsTextureAtlas, SpeechBubbleState, SurferEngine, SurvivorSoundEvent, SurvivorsConfig,
+    SurvivorsEngine, SurvivorsTextureAtlas, TitleCardState, TriggerAction,
+    UI_CONFIG_EXTENSION_KEY,
     UI_DESIGNER_EXTENSION_KEY, UiMinimapCorner, UiStudioDocument, WorldInteraction,
 };
 use studio_logic::{
@@ -456,12 +459,16 @@ pub enum StudioShowcaseKind {
     RiverfrontFishing,
     EmeraldValeRpg,
     MinecraftDungeons,
+    MinecraftSurvivors,
+    BlockSims,
     CaveFallShort,
     ForestHorror,
 }
 
 impl StudioShowcaseKind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
+        Self::BlockSims,
+        Self::MinecraftSurvivors,
         Self::ForestHorror,
         Self::AnimationSandbox,
         Self::NarrativeAdventure,
@@ -484,6 +491,8 @@ impl StudioShowcaseKind {
             Self::RiverfrontFishing => "Riverfront Fishing (Stardew Style + Forest River)",
             Self::EmeraldValeRpg => "RPG: Emerald Vale (100% Data-Driven Quests, FSM, Shop, Cutscene & Portals)",
             Self::MinecraftDungeons => "Minecraft Dungeons — Creeper Woods (Isometric ARPG + Loot + Boss)",
+            Self::MinecraftSurvivors => "MCBOX Survivors (Overworld Horde)",
+            Self::BlockSims => "BlockSims — Suburban Life",
             Self::CaveFallShort => "The Sign in the Dark (3D Cinematic Animation)",
             Self::ForestHorror => "Pine Hollow (1st-Person Horror Adventure + 2-Story House & Attic)",
         }
@@ -499,6 +508,8 @@ impl StudioShowcaseKind {
             Self::RiverfrontFishing => "Riverfront Fishing",
             Self::EmeraldValeRpg => "RPG: Emerald Vale",
             Self::MinecraftDungeons => "Minecraft Dungeons",
+            Self::MinecraftSurvivors => "MCBOX Survivors",
+            Self::BlockSims => "BlockSims — Suburban Life",
             Self::CaveFallShort => "The Sign in the Dark",
             Self::ForestHorror => "Pine Hollow (Horror)",
         }
@@ -514,6 +525,8 @@ impl StudioShowcaseKind {
             Self::RiverfrontFishing => "fishing",
             Self::EmeraldValeRpg => "rpg",
             Self::MinecraftDungeons => "dungeons",
+            Self::MinecraftSurvivors => "survivors",
+            Self::BlockSims => "sims",
             Self::CaveFallShort => "cave_fall",
             Self::ForestHorror => "pine_hollow",
         }
@@ -529,6 +542,8 @@ impl StudioShowcaseKind {
             Self::RiverfrontFishing => "riverfront_fishing",
             Self::EmeraldValeRpg => "emerald_vale_rpg",
             Self::MinecraftDungeons => "minecraft_dungeons",
+            Self::MinecraftSurvivors => "mcbox_survivors",
+            Self::BlockSims => "blocksims_suburban",
             Self::CaveFallShort => "cave_fall_short",
             Self::ForestHorror => "pine_hollow_horror",
         }
@@ -1624,6 +1639,18 @@ pub struct StudioState {
     /// Active **Minecraft Dungeons — Creeper Woods** isometric ARPG showcase flag + engine.
     pub dungeons_active: bool,
     pub dungeons_engine: DungeonsEngine,
+    /// Active **MCBOX Survivors — Overworld Horde** wave survival showcase flag, engine, runtime texture atlas & queued UI events.
+    pub survivors_active: bool,
+    pub survivors_engine: SurvivorsEngine,
+    pub survivors_textures: SurvivorsTextureAtlas,
+    pub pending_survivors_sounds: Vec<SurvivorSoundEvent>,
+    pub pending_survivors_block_edits: Vec<(IVec3, String)>,
+    /// Active **BlockSims — Suburban Life** isometric life-sim showcase flag, engine, runtime texture atlas & queued UI events.
+    pub sims_active: bool,
+    pub sims_engine: SimsEngine,
+    pub sims_textures: SimsTextureAtlas,
+    pub pending_sims_sounds: Vec<SimsSoundEvent>,
+    pub pending_sims_block_edits: Vec<(IVec3, String)>,
     /// Unity Spark-inspired AI Chat & ACP external agent bridge state.
     pub acp_chat: crate::acp_chat::AcpChatState,
     /// Active **The Sign in the Dark** (`cave_fall`) 4-shot cinematic animation state.
@@ -2007,6 +2034,16 @@ impl Default for StudioState {
             sidescroller_engine: SideScrollerEngine::new(IVec3::new(0, 64, 0)),
             dungeons_active: false,
             dungeons_engine: DungeonsEngine::new(IVec3::new(0, 64, 0)),
+            survivors_active: false,
+            survivors_engine: SurvivorsEngine::new(IVec3::new(0, 64, 0)),
+            survivors_textures: SurvivorsTextureAtlas::default(),
+            pending_survivors_sounds: Vec::new(),
+            pending_survivors_block_edits: Vec::new(),
+            sims_active: false,
+            sims_engine: SimsEngine::new(IVec3::new(0, 64, 0)),
+            sims_textures: SimsTextureAtlas::default(),
+            pending_sims_sounds: Vec::new(),
+            pending_sims_block_edits: Vec::new(),
             acp_chat: crate::acp_chat::AcpChatState::default(),
             cave_fall_active: false,
             cave_fall_origin: glam::IVec3::new(0, 64, 0),
@@ -5413,6 +5450,16 @@ impl StudioState {
                 .config
                 .save_to_extensions(&mut self.sequence.extensions);
         }
+        if self.survivors_active || self.sequence.extensions.contains_key(SURVIVORS_EXTENSION_KEY) {
+            self.survivors_engine
+                .config
+                .save_to_extensions(&mut self.sequence.extensions);
+        }
+        if self.sims_active || self.sequence.extensions.contains_key(SIMS_EXTENSION_KEY) {
+            self.sims_engine
+                .config
+                .save_to_extensions(&mut self.sequence.extensions);
+        }
         self.rpg_project
             .write_extensions(&mut self.sequence.extensions);
         self.scene_registry
@@ -5615,6 +5662,17 @@ impl StudioState {
             self.dungeons_engine.config = cfg;
         } else {
             self.dungeons_engine.config = DungeonsConfig::default();
+        }
+        if self.sequence.extensions.contains_key(SURVIVORS_EXTENSION_KEY) {
+            self.survivors_engine.config =
+                SurvivorsConfig::load_from_extensions(&self.sequence.extensions);
+        } else {
+            self.survivors_engine.config = SurvivorsConfig::default();
+        }
+        if self.sequence.extensions.contains_key(SIMS_EXTENSION_KEY) {
+            self.sims_engine.config = SimsConfig::load_from_extensions(&self.sequence.extensions);
+        } else {
+            self.sims_engine.config = SimsConfig::default();
         }
         if !self
             .sequence

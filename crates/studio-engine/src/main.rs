@@ -402,6 +402,12 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
                     "dungeons" | "minecraft_dungeons" | "arpg" | "diablo" | "creeper_woods" => {
                         StudioShowcaseKind::MinecraftDungeons
                     }
+                    "survivors" | "mcbox_survivors" | "overworld_horde" | "megabonk" => {
+                        StudioShowcaseKind::MinecraftSurvivors
+                    }
+                    "sims" | "blocksims" | "suburban" | "the_sims" | "blocksims_suburban" => {
+                        StudioShowcaseKind::BlockSims
+                    }
                     "cave_fall" | "sign_in_the_dark" | "cave" | "short" => {
                         StudioShowcaseKind::CaveFallShort
                     }
@@ -410,7 +416,7 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
                     }
                     other => {
                         return Err(format!(
-                            "Unknown --showcase `{other}` (expected sandbox|narrative|sidescroller|surfer|doom|fishing|rpg|dungeons|cave_fall|pine_hollow)"
+                            "Unknown --showcase `{other}` (expected sandbox|narrative|sidescroller|surfer|doom|fishing|rpg|dungeons|survivors|sims|cave_fall|pine_hollow)"
                         ));
                     }
                 });
@@ -624,6 +630,39 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
             "--dungeons-chest-demo" => {
                 cfg.dungeons_chest_demo = true;
             }
+            "--survivors-autoplay" => {
+                let val = next_val(&mut i, "--survivors-autoplay")?;
+                cfg.survivors_autoplay_frames = val
+                    .parse::<u32>()
+                    .map_err(|_| format!("Invalid --survivors-autoplay value `{val}`"))?;
+            }
+            "--survivors-levelup" => {
+                cfg.survivors_open_levelup_on_settle = true;
+            }
+            "--survivors-chest" => {
+                cfg.survivors_open_chest_on_settle = true;
+            }
+            "--survivors-warden" => {
+                cfg.survivors_spawn_warden_on_settle = true;
+            }
+            "--sims-floor1" => {
+                cfg.sims_floor1_demo = true;
+            }
+            "--sims-floor2" => {
+                cfg.sims_floor2_demo = true;
+            }
+            "--sims-exterior" => {
+                cfg.sims_exterior_demo = true;
+            }
+            "--sims-reading" => {
+                cfg.sims_reading_demo = true;
+            }
+            "--sims-social" => {
+                cfg.sims_social_demo = true;
+            }
+            "--sims-bed-exit" => {
+                cfg.sims_bed_exit_demo = true;
+            }
             "--horror-stage" => {
                 cfg.horror_stage = Some(next_val(&mut i, "--horror-stage")?);
             }
@@ -793,7 +832,7 @@ fn print_help() {
            --play                     Boot directly into live Minecraft Play Mode (F5)\n\
            --standalone               Launch fullscreen Standalone Game Window (zero Studio Editor UI)\n\
            --play-project <WORLD_DIR> Run a standalone exported World Project in Play Mode\n\
-           --showcase <NAME>          sandbox | narrative | sidescroller | surfer | doom | fishing | rpg | dungeons | cave_fall\n\
+           --showcase <NAME>          sandbox | narrative | sidescroller | surfer | doom | fishing | rpg | dungeons | survivors | sims | cave_fall | pine_hollow\n\
            --seek-time <SECONDS>      Seek timeline to exact timestamp & bind Director camera on settle\n\
            --acp-port <PORT>          Localhost port for the live ACP/MCP Control Server (default: 47321)\n\
            --mcp-bridge               Run headless stdio MCP bridge forwarding to live Studio window\n\
@@ -801,6 +840,16 @@ fn print_help() {
            --dungeons-autoplay <N>    Run deterministic Minecraft Dungeons combat autoplay for N frames\n\
            --dungeons-inventory       Open the Minecraft Dungeons Gear Inventory (with 3D Hero preview) on settle\n\
            --dungeons-hero-select     Open the Minecraft Dungeons Hero Select screen (with 3D Hero preview) on settle\n\
+           --survivors-autoplay <N>   Run deterministic MCBOX Survivors horde autoplay for N frames\n\
+           --survivors-levelup        Trigger MCBOX Survivors 3-card Level-Up modal on settle\n\
+           --survivors-chest          Open a nearby MCBOX Survivors treasure chest modal on settle\n\
+           --survivors-warden         Spawn a Warden Champion boss fight in MCBOX Survivors on settle\n\
+           --sims-floor1              Start BlockSims on Floor 1 Cutaway with Kitchen Fridge Pie Menu open\n\
+           --sims-floor2              Start BlockSims on Floor 2 Cutaway with Steve walking upstairs\n\
+           --sims-exterior            Start BlockSims showing Full House with Roof & suburban front yard\n\
+           --sims-reading             Start BlockSims Floor 1 Cutaway close-mid hero shot with Steve reading a 3D book\n\
+           --sims-social              Start BlockSims Floor 1 Cutaway close-mid Living Room shot with Steve & Alex chatting\n\
+           --sims-bed-exit            Start BlockSims Floor 2 Cutaway close-mid Master Bedroom shot with Steve morning stretch\n\
            --cinematics-fx            Enable Cinema 4D dynamic lights & 35mm PostFX preset\n\
            --open-command-palette     Open the Ctrl+K Command Palette once the world settles\n\
            --open-world-hub           Open the 3-tab Project & Showcase Hub once the world settles\n\

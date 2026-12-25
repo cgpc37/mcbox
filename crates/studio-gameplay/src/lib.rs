@@ -45,7 +45,10 @@ pub mod physics_sim;
 pub mod rpg;
 pub mod rules;
 pub mod sidescroller;
+pub mod sims;
 pub mod surfer;
+pub mod survivors;
+pub mod ui_anim;
 pub mod ui_designer;
 
 pub use behavior::{
@@ -135,11 +138,39 @@ pub use sidescroller::{
     SideScrollerUiAction, build_sidescroller_world_blocks, draw_sidescroller_config_panel,
     draw_sidescroller_end_overlay, draw_sidescroller_hud_overlay, draw_sidescroller_menu_overlay,
 };
+pub use sims::{
+    HouseBlockRole, SIMS_EXTENSION_KEY, SIMS_FLOOR1_Y_OFFSET, SIMS_FLOOR2_Y_OFFSET,
+    SIMS_LOT_HALF_EXTENT, SimCharacter, SimEmotion, SimMoodlet, SimNeedKind, SimNeeds, SimPoseKind,
+    SimQueuedAction, SimsActionKind, SimsConfig, SimsEngine, SimsFloorView, SimsInput, SimsObject,
+    SimsPieMenu, SimsPieOption, SimsPropKind, SimsSoundEvent, SimsStepEvents, SimsTextureAtlas,
+    SimsTimeSpeed, SimsUiAction, SimsWallMode, SimsWorldParticle, WallSide,
+    build_sims_initial_world_blocks, build_sims_suburban_blueprint, compute_cutaway_delta,
+    cutaway_quadrant_for_yaw, default_sims_objects, draw_sims_hud_overlay,
+    draw_sims_pie_menu_overlay, draw_sims_title_overlay, draw_sims_world_labels,
+};
 pub use surfer::{
     DYNAMIC_START_Z, SurferBustedAction, SurferCoin, SurferConfig, SurferEngine, SurferEvents,
     SurferInput, SurferMenuAction, SurferObstacle, SurferObstacleKind, SurferPhase,
     SurferTrackDelta, draw_surfer_busted_overlay, draw_surfer_hud_overlay,
     draw_surfer_menu_overlay,
+};
+pub use survivors::{
+    ArmorSlot, ArmorTier, CardRarity, CardStatDelta, OverworldTileKind, OwnedWeapon,
+    PassiveUpgradeKind, SURVIVORS_ARENA_HALF_EXTENT, SURVIVORS_EXTENSION_KEY, SURVIVORS_HERO_SKINS,
+    SurvivorChainVfx, SurvivorEnemy, SurvivorEnemyKind, SurvivorFloatingNumber, SurvivorFoxState,
+    SurvivorHitImpact, SurvivorOrb, SurvivorOrbKind, SurvivorProjectile, SurvivorProjectileKind,
+    SurvivorShockwaveVfx, SurvivorSlashVfx, SurvivorSoundEvent, SurvivorSparkVfx,
+    SurvivorWeaponKind, SurvivorWorldChest, SurvivorsConfig, SurvivorsDifficulty, SurvivorsEngine,
+    SurvivorsInput, SurvivorsPhase, SurvivorsStepEvents, SurvivorsTextureAtlas, SurvivorsUiAction,
+    UpgradeCard, UpgradePayload, build_survivors_overworld_blocks, build_upgrade_card_for_test,
+    draw_survivors_chest_reward_overlay, draw_survivors_floating_numbers,
+    draw_survivors_gameover_overlay, draw_survivors_hud_overlay, draw_survivors_levelup_overlay,
+    draw_survivors_pause_overlay, draw_survivors_title_overlay, draw_survivors_world_labels,
+    overworld_minimap_grid, overworld_surface_height, overworld_tile_kind,
+};
+pub use ui_anim::{
+    UiAnimPhase, UiEasing, UiMotionPreset, UiReactionConfig, UiReactiveAnimator, UiTransform2D,
+    UiWidgetAnimState, paint_select_burst, paint_sheen_sweep,
 };
 pub use ui_designer::{
     REFERENCE_CANVAS_H, REFERENCE_CANVAS_W, UI_DESIGNER_EXTENSION_KEY, UiAnchor, UiMinimapCorner,

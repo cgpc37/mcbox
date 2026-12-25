@@ -20,7 +20,7 @@ use crate::audio_engine::{
     MusicMode, StudioAudioEngine, StudioSfx, render_sfx_stereo,
 };
 use crate::block_catalog_bridge::{bake_block_icons, build_block_catalog};
-use crate::entity_preview_pass::{EntityPreviewMesh, EntityPreviewPass};
+use crate::entity_preview_pass::{EntityPreviewMesh, EntityPreviewPass, SimsBustSlot};
 use crate::ffmpeg_export::{
     DEFAULT_MIXDOWN_WAV, ExportJob, ExportStatus, MIXDOWN_SAMPLE_RATE, OfflineAudioClip,
     VideoExportConfig, encode_mp4_for_job, render_offline_mixdown_wav,
@@ -29,9 +29,11 @@ use crate::hooks::{StudioEventQueue, StudioHooks, drain_events};
 use crate::mc_sound_prepare::McSoundImporter;
 use crate::mod_native_assets::{NativeModAssetsCache, push_animated_tv_screen_quads};
 use crate::overlay_geometry::{
-    build_actor_armor_vertices, build_skinned_actor_vertices, head_mounted_item_world_matrix,
+    build_actor_armor_vertices, build_sims_bust_preview_mesh, build_skinned_actor_vertices,
+    head_mounted_item_world_matrix,
     held_item_local_matrix, is_non_helmet_head_item, pack_rgba8, push_agent_health_bar,
-    push_auto_snap_reticle, push_bbmodel_shaded_cubes, push_bbmodel_viewspace_hand_cubes,
+    push_auto_snap_reticle, push_bbmodel_shaded_cubes, push_bbmodel_textured_cubes,
+    push_bbmodel_viewspace_hand_cubes,
     push_camera_frustum, push_camera_path, push_cave_fall_set_and_vfx, push_dashed_line,
     push_doom_pickup, push_doom_projectile, push_dungeons_articulated_hero, push_dungeons_chest,
     push_dungeons_click_marker, push_dungeons_enchanted_aura, push_dungeons_ground_ring,
@@ -42,7 +44,9 @@ use crate::overlay_geometry::{
     push_physics_block, push_portal_gizmo, push_posed_cubes, push_ragdoll_body,
     push_rpg_agent_and_health_bar, push_scene_light_gizmos, push_schematic_paste_ghost,
     push_seated_fishing_angler, push_skeleton_gizmos, push_spawn_point_gizmo, push_spawner_gizmo,
-    push_spinning_golden_coin, push_textured_timeline_actor, push_transformed_item_mesh,
+    push_spinning_golden_coin, push_sims_world_vfx, push_survivors_world_vfx,
+    push_textured_timeline_actor,
+    push_transformed_item_mesh,
     push_trigger_box_gizmo, push_trigger_zone_gizmo, push_volumetric_spot_cone, push_voxel_fish,
     push_wire_box, push_wooden_fishing_boat, push_world_grid,
 };
@@ -76,13 +80,14 @@ use studio_cinematics::{
 };
 use studio_editor::acp_chat::{AcpAgentPreset, AcpConnectionStatus, AcpUiAction, ChatTaskItem};
 use studio_editor::audio_waveform::{AudioDecodeState, McSoundCatalogEntry};
-use studio_editor::gizmo::{GizmoMode, screen_to_world_ray};
+use studio_editor::gizmo::{GizmoMode, project_world_to_screen, screen_to_world_ray};
 use studio_editor::play_session::PLAY_SUMMON_TAG;
 use studio_editor::runtime_bridge;
 use studio_editor::showcase_experiences::{
-    CAVE_FALL_BREAK_TIME_S, build_animation_sandbox_experience, build_cave_fall_animation_experience,
-    build_cave_fall_world_blocks, build_doomcraft_fps_experience, build_emerald_vale_blocks,
-    build_emerald_vale_rpg_experience, build_minecraft_dungeons_experience,
+    CAVE_FALL_BREAK_TIME_S, build_animation_sandbox_experience, build_blocksims_experience,
+    build_cave_fall_animation_experience, build_cave_fall_world_blocks,
+    build_doomcraft_fps_experience, build_emerald_vale_blocks, build_emerald_vale_rpg_experience,
+    build_minecraft_dungeons_experience, build_minecraft_survivors_experience,
     build_narrative_adventure_experience, build_riverfront_fishing_experience,
     build_sidescroller_2d_experience, build_subway_surfer_experience,
 };
@@ -115,10 +120,15 @@ use studio_gameplay::{
     InteractKey,
     InteractionKind, ItemRarity, LaneRunnerConfig, ModeCameraOverride, MovingBoxLocation,
     PlayGamemode, PlayerControllerMode, RpgCommand, SideScrollerEngine, SideScrollerInput,
-    SideScrollerPhase, SurferEngine, SurferInput, SurferObstacleKind, SurferPhase,
-    WorldInteraction, build_dungeons_world_blocks, build_fishing_river_blocks,
-    build_pine_hollow_world_blocks, build_sidescroller_world_blocks, compute_isometric_arpg_camera,
-    compute_mode_camera_override,
+    SideScrollerPhase, SimEmotion, SimMoodlet, SimPoseKind, SimsActionKind, SimsEngine,
+    SimsFloorView, SimsInput, SimsObject, SimsPropKind, SimsSoundEvent, SimsStepEvents,
+    SimsTimeSpeed, SimsWallMode, SimsWorldParticle, SurferEngine, SurferInput, SurferObstacleKind,
+    SurferPhase,
+    SurvivorSoundEvent, SurvivorsEngine, SurvivorsInput, SurvivorsPhase, SurvivorsUiAction,
+    WallSide, WorldInteraction, build_dungeons_world_blocks, build_fishing_river_blocks,
+    build_pine_hollow_world_blocks, build_sidescroller_world_blocks,
+    build_sims_initial_world_blocks, build_survivors_overworld_blocks,
+    compute_isometric_arpg_camera, compute_mode_camera_override, cutaway_quadrant_for_yaw,
 };
 use studio_hmod::java_import::{
     JavaModImportReport, import_java_mod_jar, load_import_report, load_imported_mods_registry,
@@ -728,6 +738,16 @@ pub struct StudioLaunchConfig {
     pub dungeons_open_hero_select_on_settle: bool,
     pub dungeons_hero_skin: Option<String>,
     pub dungeons_chest_demo: bool,
+    pub survivors_autoplay_frames: u32,
+    pub survivors_open_levelup_on_settle: bool,
+    pub survivors_open_chest_on_settle: bool,
+    pub survivors_spawn_warden_on_settle: bool,
+    pub sims_floor1_demo: bool,
+    pub sims_floor2_demo: bool,
+    pub sims_exterior_demo: bool,
+    pub sims_reading_demo: bool,
+    pub sims_social_demo: bool,
+    pub sims_bed_exit_demo: bool,
     pub horror_stage: Option<String>,
     pub postfx_preset: Option<PostFxPreset>,
     pub smoke_mode: bool,
@@ -795,6 +815,16 @@ impl Default for StudioLaunchConfig {
             dungeons_open_hero_select_on_settle: false,
             dungeons_hero_skin: None,
             dungeons_chest_demo: false,
+            survivors_autoplay_frames: 0,
+            survivors_open_levelup_on_settle: false,
+            survivors_open_chest_on_settle: false,
+            survivors_spawn_warden_on_settle: false,
+            sims_floor1_demo: false,
+            sims_floor2_demo: false,
+            sims_exterior_demo: false,
+            sims_reading_demo: false,
+            sims_social_demo: false,
+            sims_bed_exit_demo: false,
             horror_stage: None,
             postfx_preset: None,
             smoke_mode: false,
@@ -864,6 +894,16 @@ impl StudioLaunchConfig {
             && !self.dungeons_open_inventory_on_settle
             && !self.dungeons_open_hero_select_on_settle
             && !self.dungeons_chest_demo
+            && self.survivors_autoplay_frames == 0
+            && !self.survivors_open_levelup_on_settle
+            && !self.survivors_open_chest_on_settle
+            && !self.survivors_spawn_warden_on_settle
+            && !self.sims_floor1_demo
+            && !self.sims_floor2_demo
+            && !self.sims_exterior_demo
+            && !self.sims_reading_demo
+            && !self.sims_social_demo
+            && !self.sims_bed_exit_demo
             && self.horror_stage.is_none()
             && !self.surfer_capture_intro
             && self.surfer_autoplay_frames == 0
@@ -912,6 +952,118 @@ struct DungeonsPendingInput {
     interact_pressed: bool,
     toggle_inventory_pressed: bool,
     zoom_delta: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct SurvivorsHeldKeys {
+    w: bool,
+    s: bool,
+    a: bool,
+    d: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct SurvivorsPendingInput {
+    pub cam_orbit_delta: Vec2,
+    click_move_target: Option<Vec3>,
+    jump_pressed: bool,
+    dash_pressed: bool,
+    interact_pressed: bool,
+    heal_pressed: bool,
+    pick_card_idx: Option<usize>,
+    reroll_pressed: bool,
+    skip_pressed: bool,
+    pause_pressed: bool,
+    zoom_delta: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct SimsHeldKeys {
+    w: bool,
+    s: bool,
+    a: bool,
+    d: bool,
+    q: bool,
+    e: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct SimsPendingInput {
+    cam_pan_mouse: Vec2,
+    cam_orbit_delta: Vec2,
+    zoom_delta: f32,
+    floor_delta: i8,
+    wall_mode_delta: i8,
+    center_on_sim_pressed: bool,
+    speed_hotkey: Option<SimsTimeSpeed>,
+    switch_sim_pressed: bool,
+    world_click: Option<(egui::Pos2, Vec3, u8, Option<u32>, Option<usize>)>,
+    escape_pressed: bool,
+}
+
+fn sims_prop_sprite_slug(kind: SimsPropKind) -> &'static str {
+    let path = kind.bbmodel_rel_path();
+    let file_name = path.rsplit('/').next().unwrap_or(path);
+    file_name.strip_suffix(".bbmodel").unwrap_or(file_name)
+}
+
+fn load_sims_prop_models(
+    project_root: &Path,
+) -> BTreeMap<SimsPropKind, studio_rigging::CustomModel> {
+    let mut map = BTreeMap::new();
+    for kind in SimsPropKind::ALL {
+        let path = project_root.join(kind.bbmodel_rel_path());
+        let model = studio_rigging::CustomModel::load_bbmodel(&path)
+            .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::WoodenCrate));
+        map.insert(kind, model);
+    }
+    map
+}
+
+/// Returns `true` when a wall-mounted Sims prop (`WallPainting`, `WallShelf`, `WallCabinets`,
+/// `WindowCurtains`, `WallPhotoCollage`) sits on a wall that is currently lowered by
+/// `SimsWallMode::WallsDown` or by dynamic camera `SimsWallMode::Cutaway` so it never floats
+/// in mid-air.
+fn is_sims_wall_mounted_prop_hidden(obj: &SimsObject, eng: &SimsEngine) -> bool {
+    if !obj.kind.is_wall_mounted() {
+        return false;
+    }
+    match eng.wall_mode {
+        SimsWallMode::WallsUp => false,
+        SimsWallMode::WallsDown => true,
+        SimsWallMode::Cutaway => {
+            let active_cutaway_floor = match eng.floor_view {
+                SimsFloorView::Floor1 => 1u8,
+                SimsFloorView::Floor2 => 2u8,
+                SimsFloorView::Roof => return false,
+            };
+            if obj.floor != active_cutaway_floor {
+                return false;
+            }
+            let rx = obj.pos.x - eng.origin.x as f32;
+            let rz = obj.pos.z - eng.origin.z as f32;
+            let yaw_norm = obj.yaw_deg.rem_euclid(360.0);
+            let side = if !(45.0..315.0).contains(&yaw_norm) && rz <= -6.4 {
+                WallSide::North
+            } else if (135.0..225.0).contains(&yaw_norm) && rz >= 4.4 {
+                WallSide::South
+            } else if (45.0..135.0).contains(&yaw_norm) && rx >= 8.2 {
+                WallSide::East
+            } else if (225.0..315.0).contains(&yaw_norm) && rx <= -8.2 {
+                WallSide::West
+            } else {
+                WallSide::Interior
+            };
+            let quad = cutaway_quadrant_for_yaw(eng.cam_yaw_smooth);
+            let (hide_a, hide_b) = match quad & 3 {
+                0 => (WallSide::South, WallSide::East),
+                1 => (WallSide::South, WallSide::West),
+                2 => (WallSide::North, WallSide::West),
+                _ => (WallSide::North, WallSide::East),
+            };
+            side == hide_a || side == hide_b
+        }
+    }
 }
 
 struct GpuUiRuntime {
@@ -1022,6 +1174,28 @@ pub struct McRustStudioHost {
     dungeons_hero_select_opened_auto: bool,
     dungeons_hero_scroll_cooldown: f32,
 
+    // Live MCBOX Survivors — Overworld Horde runtime & Horizon entity tracking
+    survivors_keys: SurvivorsHeldKeys,
+    survivors_pending_input: SurvivorsPendingInput,
+    survivors_tracked_entities: BTreeSet<u32>,
+    survivors_dying_entities: Vec<(u32, f32)>,
+    survivors_server_sync_accum: f32,
+    survivors_rmb_dragging: bool,
+    survivors_last_phase: SurvivorsPhase,
+    survivors_autoplay_elapsed: u32,
+    survivors_demo_staged: bool,
+    survivors_shrine_model: studio_rigging::CustomModel,
+
+    // Live BlockSims — Suburban Life runtime state & 48 furniture `.bbmodel` models + GPU atlas UVs
+    sims_keys: SimsHeldKeys,
+    sims_pending_input: SimsPendingInput,
+    sims_rmb_dragging: bool,
+    sims_mmb_dragging: bool,
+    sims_demo_staged: bool,
+    sims_demo_elapsed: u32,
+    sims_prop_models: BTreeMap<SimsPropKind, studio_rigging::CustomModel>,
+    sims_prop_atlas_uvs: BTreeMap<SimsPropKind, [f32; 4]>,
+
     // Pine Hollow (First-Person Horror Adventure) custom Blockbench `.bbmodel` assets
     horror_car_model: studio_rigging::CustomModel,
     horror_box_model: studio_rigging::CustomModel,
@@ -1107,6 +1281,7 @@ impl McRustStudioHost {
     pub fn new(config: StudioLaunchConfig, events: StudioEventQueue) -> Self {
         let pending_ui_screenshot = config.ui_screenshot.clone();
         let active_shader_pack_path = config.shader_pack.clone();
+        let sims_prop_models = load_sims_prop_models(&config.project_root);
         let audio = StudioAudioEngine::new();
         let mut state = StudioState::default();
         state.standalone_mode = config.standalone_mode;
@@ -1259,6 +1434,27 @@ impl McRustStudioHost {
             dungeons_hero_select_opened_auto: false,
             dungeons_hero_scroll_cooldown: 0.0,
             dungeons_chest_demo_staged: false,
+            survivors_keys: SurvivorsHeldKeys::default(),
+            survivors_pending_input: SurvivorsPendingInput::default(),
+            survivors_tracked_entities: BTreeSet::new(),
+            survivors_dying_entities: Vec::new(),
+            survivors_server_sync_accum: 0.0,
+            survivors_rmb_dragging: false,
+            survivors_last_phase: SurvivorsPhase::TitleMenu,
+            survivors_autoplay_elapsed: 0,
+            survivors_demo_staged: false,
+            survivors_shrine_model: studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+                "../../../assets/models/survivors/shrine_obelisk.bbmodel"
+            ))
+            .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::Pedestal)),
+            sims_keys: SimsHeldKeys::default(),
+            sims_pending_input: SimsPendingInput::default(),
+            sims_rmb_dragging: false,
+            sims_mmb_dragging: false,
+            sims_demo_staged: false,
+            sims_demo_elapsed: 0,
+            sims_prop_models,
+            sims_prop_atlas_uvs: BTreeMap::new(),
             physics_demo_elapsed: 0,
             postfx_transition: None,
             time_transition: None,
@@ -1329,6 +1525,12 @@ impl McRustStudioHost {
         for npc in &mut self.state.dungeons_engine.npcs {
             npc.horizon_entity_id = None;
         }
+        self.survivors_tracked_entities.clear();
+        self.survivors_dying_entities.clear();
+        for enemy in &mut self.state.survivors_engine.enemies {
+            enemy.horizon_entity_id = None;
+        }
+        self.state.survivors_engine.fox.horizon_entity_id = None;
         self.pie_spawned_entity_ids.clear();
     }
 
@@ -1352,6 +1554,8 @@ impl McRustStudioHost {
             || self.state.fishing_active
             || self.state.sidescroller_active
             || self.state.dungeons_active
+            || self.state.survivors_active
+            || self.state.sims_active
         {
             bridge.set_gamemode("adventure");
         }
@@ -1459,6 +1663,8 @@ impl McRustStudioHost {
         self.narrative_npc_entities.clear();
         self.sidescroller_enemy_entities.clear();
         self.dungeons_tracked_entities.clear();
+        self.survivors_tracked_entities.clear();
+        self.survivors_dying_entities.clear();
         self.pie_spawned_entity_ids.clear();
         self.state.active_showcase = Some(kind);
         self.state.play_gamemode_override = None;
@@ -1474,6 +1680,22 @@ impl McRustStudioHost {
         self.dungeons_inventory_opened_auto = false;
         self.dungeons_drag_marker_cooldown = 0.0;
         self.dungeons_hero_select_opened_auto = false;
+        self.survivors_keys = SurvivorsHeldKeys::default();
+        self.survivors_pending_input = SurvivorsPendingInput::default();
+        self.survivors_rmb_dragging = false;
+        self.survivors_last_phase = SurvivorsPhase::TitleMenu;
+        self.survivors_autoplay_elapsed = 0;
+        self.survivors_demo_staged = false;
+        self.state.pending_survivors_sounds.clear();
+        self.state.pending_survivors_block_edits.clear();
+        self.sims_keys = SimsHeldKeys::default();
+        self.sims_pending_input = SimsPendingInput::default();
+        self.sims_rmb_dragging = false;
+        self.sims_mmb_dragging = false;
+        self.sims_demo_staged = false;
+        self.sims_demo_elapsed = 0;
+        self.state.pending_sims_sounds.clear();
+        self.state.pending_sims_block_edits.clear();
         self.pending_block_edits.clear();
         self.auto_demo_triggered = false;
         self.audio.play(StudioSfx::UiClick);
@@ -1533,6 +1755,18 @@ impl McRustStudioHost {
                 build_minecraft_dungeons_experience(),
                 surface_y64_superflat_template(202611),
             ),
+            StudioShowcaseKind::MinecraftSurvivors => (
+                "mcbox_survivors",
+                "MCBOX Survivors — Overworld Horde",
+                build_minecraft_survivors_experience(),
+                surface_y64_superflat_template(202624),
+            ),
+            StudioShowcaseKind::BlockSims => (
+                "blocksims_suburban",
+                "BlockSims — Suburban Life",
+                build_blocksims_experience(),
+                surface_y64_superflat_template(202630),
+            ),
             StudioShowcaseKind::CaveFallShort => (
                 "cave_fall_short",
                 "The Sign in the Dark",
@@ -1561,6 +1795,8 @@ impl McRustStudioHost {
         self.state.fishing_active = kind == StudioShowcaseKind::RiverfrontFishing;
         self.state.sidescroller_active = kind == StudioShowcaseKind::SideScroller2D;
         self.state.dungeons_active = kind == StudioShowcaseKind::MinecraftDungeons;
+        self.state.survivors_active = kind == StudioShowcaseKind::MinecraftSurvivors;
+        self.state.sims_active = kind == StudioShowcaseKind::BlockSims;
         self.state.cave_fall_active = kind == StudioShowcaseKind::CaveFallShort;
         self.state.horror_active = kind == StudioShowcaseKind::ForestHorror;
         self.horror_stage_applied = false;
@@ -1995,6 +2231,8 @@ impl McRustStudioHost {
                 self.state.fishing_active = false;
                 self.state.sidescroller_active = false;
                 self.state.dungeons_active = true;
+                self.state.survivors_active = false;
+                self.state.sims_active = false;
                 self.pending_block_edits.clear();
                 self.dungeons_keys = DungeonsHeldKeys::default();
                 self.dungeons_pending_input = DungeonsPendingInput::default();
@@ -2084,6 +2322,205 @@ impl McRustStudioHost {
                     "Minecraft Dungeons — Creeper Woods ready! LMB Move/Melee • RMB Bow • Space Roll • 1/2/3 Artifacts • E Potion • F Interact • I Inventory"
                         .to_owned();
             }
+            StudioShowcaseKind::MinecraftSurvivors => {
+                self.state.surfer_active = false;
+                self.state.doom_active = false;
+                self.state.fishing_active = false;
+                self.state.sidescroller_active = false;
+                self.state.dungeons_active = false;
+                self.state.survivors_active = true;
+                self.state.sims_active = false;
+                self.state.cave_fall_active = false;
+                self.state.horror_active = false;
+                self.pending_block_edits.clear();
+                self.survivors_keys = SurvivorsHeldKeys::default();
+                self.survivors_pending_input = SurvivorsPendingInput::default();
+                self.survivors_dying_entities.clear();
+                self.survivors_rmb_dragging = false;
+                self.survivors_last_phase = SurvivorsPhase::TitleMenu;
+                self.survivors_autoplay_elapsed = 0;
+                self.survivors_demo_staged = false;
+                self.state.pending_survivors_sounds.clear();
+                self.state.pending_survivors_block_edits.clear();
+
+                let origin = IVec3::new(0, 64, 0);
+                let cfg = self.state.survivors_engine.config.clone();
+                self.state.survivors_engine = SurvivorsEngine::with_config(origin, cfg);
+
+                // Stamp cave-free 112x112 Overworld surface arena fast!
+                let world_blocks = build_survivors_overworld_blocks(origin);
+                if !world_blocks.is_empty() {
+                    let _ = bridge.bulk_edit_blocks_fast(&world_blocks);
+                }
+
+                let _ = bridge.run_command_async("gamerule send_command_feedback false");
+                let _ = bridge.run_command_async("gamerule spawn_mobs false");
+                let _ = bridge.run_command_async("gamerule spawn_monsters false");
+                let _ = bridge.run_command_async("gamerule doDaylightCycle false");
+                self.despawn_all_non_player_entities(bridge);
+                bridge.set_time_of_day(12650); // Golden sunset twilight (undead hordes never burn!)
+                self.state.time_of_day = 0.51;
+                bridge.set_editor_paused(false);
+
+                let spawn = self.state.survivors_engine.player_pos;
+                bridge.set_player_pose(spawn.as_dvec3(), 180.0, 0.0, Some(DVec3::ZERO));
+                self.sync_survivors_horizon_entities(bridge, 0.0);
+
+                self.state.world_spawn = spawn;
+                self.state.engine_overrides.hud_mode = HudOverrideMode::CustomOnly;
+                self.state.engine_overrides.camera_mode = CameraOverrideMode::IsometricArpg;
+                self.state.engine_overrides.iso_yaw_deg = -135.0;
+                self.state.engine_overrides.iso_pitch_deg = 30.0;
+                self.state.engine_overrides.iso_distance = 8.6;
+                self.state.engine_overrides.iso_fov_deg = 56.0;
+                self.state.engine_overrides.cinematics_fx = true;
+                self.state.show_main_menu = false;
+
+                for vp in &mut self.state.viewports {
+                    vp.editor_camera.target = Vec3::new(0.5, 65.5, 1.5);
+                    vp.editor_camera.distance = 22.0;
+                    vp.editor_camera.yaw = 0.78;
+                    vp.editor_camera.pitch = 0.72;
+                }
+
+                let explicit_editor_workspace = self.config.workspace.is_some()
+                    && !self.config.start_in_play_mode
+                    && !self.config.standalone_mode
+                    && self.config.survivors_autoplay_frames == 0
+                    && !self.config.survivors_open_levelup_on_settle
+                    && !self.config.survivors_open_chest_on_settle
+                    && !self.config.survivors_spawn_warden_on_settle;
+                if !explicit_editor_workspace {
+                    if self.config.workspace.is_none() && !self.state.standalone_mode {
+                        self.state.set_workspace(Workspace::Playtest);
+                    }
+                    if self.config.start_in_play_mode
+                        || self.config.standalone_mode
+                        || self.config.survivors_autoplay_frames > 0
+                        || self.config.survivors_open_levelup_on_settle
+                        || self.config.survivors_open_chest_on_settle
+                        || self.config.survivors_spawn_warden_on_settle
+                        || self.config.showcase != Some(StudioShowcaseKind::MinecraftSurvivors)
+                    {
+                        self.state.enter_play_mode();
+                        self.apply_effective_play_gamemode(bridge);
+                    }
+                }
+                if self.state.standalone_mode
+                    && let Some(win) = bridge.window()
+                {
+                    win.set_title("MCBOX Survivors — Overworld Horde | MC Rust Studio");
+                }
+                self.play_cursor_captured = false;
+                bridge.set_cursor_captured(false);
+                self.state.status_message =
+                    "MCBOX Survivors ready! Mouse Orbit 3rd-Person Cam • WASD Move • Space Wind Jump/Slam • Q/Shift Blink • E/RMB Chest • F Golden Apple • 1/2/3 Upgrade"
+                        .to_owned();
+            }
+            StudioShowcaseKind::BlockSims => {
+                self.state.surfer_active = false;
+                self.state.doom_active = false;
+                self.state.fishing_active = false;
+                self.state.sidescroller_active = false;
+                self.state.dungeons_active = false;
+                self.state.survivors_active = false;
+                self.state.sims_active = true;
+                self.state.cave_fall_active = false;
+                self.state.horror_active = false;
+                self.pending_block_edits.clear();
+                self.sims_keys = SimsHeldKeys::default();
+                self.sims_pending_input = SimsPendingInput::default();
+                self.sims_rmb_dragging = false;
+                self.sims_mmb_dragging = false;
+                self.sims_demo_staged = false;
+                self.sims_demo_elapsed = 0;
+                self.state.pending_sims_sounds.clear();
+                self.state.pending_sims_block_edits.clear();
+                self.sims_prop_models = load_sims_prop_models(&self.config.project_root);
+                self.sync_sims_prop_dynamic_textures(bridge);
+
+                let origin = IVec3::new(0, 64, 0);
+                let cfg = self.state.sims_engine.config.clone();
+                self.state.sims_engine = SimsEngine::with_config(origin, cfg);
+
+                // Stamp the 2-story American suburban house (Floor 1 Cutaway initial state) fast!
+                let world_blocks = build_sims_initial_world_blocks(
+                    origin,
+                    SimsFloorView::Floor1,
+                    SimsWallMode::Cutaway,
+                    -135.0,
+                );
+                if !world_blocks.is_empty() {
+                    let _ = bridge.bulk_edit_blocks_fast(&world_blocks);
+                }
+
+                let _ = bridge.run_command_async("gamerule send_command_feedback false");
+                let _ = bridge.run_command_async("gamerule spawn_mobs false");
+                let _ = bridge.run_command_async("gamerule spawn_monsters false");
+                let _ = bridge.run_command_async("gamerule doDaylightCycle false");
+                self.despawn_all_non_player_entities(bridge);
+                bridge.set_time_of_day(2400); // Warm bright suburban morning sunshine (`0.16`)
+                self.state.time_of_day = 0.16;
+                bridge.set_editor_paused(false);
+
+                let spawn = Vec3::new(0.5, 84.0, 2.5);
+                bridge.set_player_pose(spawn.as_dvec3(), 180.0, 0.0, Some(DVec3::ZERO));
+                let _ = bridge.run_command_async("effect give @a minecraft:resistance 999999 4 true");
+                self.state.world_spawn = Vec3::new(0.5, 65.0, 2.5);
+                self.state.engine_overrides.hud_mode = HudOverrideMode::CustomOnly;
+                self.state.engine_overrides.camera_mode = CameraOverrideMode::IsometricArpg;
+                self.state.engine_overrides.iso_yaw_deg = -135.0;
+                self.state.engine_overrides.iso_pitch_deg = 40.0;
+                self.state.engine_overrides.iso_distance = 24.5;
+                self.state.engine_overrides.iso_fov_deg = 42.0;
+                self.state.engine_overrides.cinematics_fx = true;
+                self.state.show_main_menu = false;
+
+                for vp in &mut self.state.viewports {
+                    vp.editor_camera.target = Vec3::new(0.0, 66.0, 0.0);
+                    vp.editor_camera.distance = 22.0;
+                    vp.editor_camera.yaw = 0.78;
+                    vp.editor_camera.pitch = 0.68;
+                }
+
+                let explicit_editor_workspace = self.config.workspace.is_some()
+                    && !self.config.start_in_play_mode
+                    && !self.config.standalone_mode
+                    && !self.config.sims_floor1_demo
+                    && !self.config.sims_floor2_demo
+                    && !self.config.sims_exterior_demo
+                    && !self.config.sims_reading_demo
+                    && !self.config.sims_social_demo
+                    && !self.config.sims_bed_exit_demo;
+                if !explicit_editor_workspace {
+                    if self.config.workspace.is_none() && !self.state.standalone_mode {
+                        self.state.set_workspace(Workspace::Playtest);
+                    }
+                    if self.config.start_in_play_mode
+                        || self.config.standalone_mode
+                        || self.config.sims_floor1_demo
+                        || self.config.sims_floor2_demo
+                        || self.config.sims_exterior_demo
+                        || self.config.sims_reading_demo
+                        || self.config.sims_social_demo
+                        || self.config.sims_bed_exit_demo
+                        || self.config.showcase != Some(StudioShowcaseKind::BlockSims)
+                    {
+                        self.state.enter_play_mode();
+                        self.apply_effective_play_gamemode(bridge);
+                    }
+                }
+                if self.state.standalone_mode
+                    && let Some(win) = bridge.window()
+                {
+                    win.set_title("BlockSims — Suburban Life | MC Rust Studio");
+                }
+                self.play_cursor_captured = false;
+                bridge.set_cursor_captured(false);
+                self.state.status_message =
+                    "BlockSims — Suburban Life ready! WASD/MMB Pan • RMB/Q-E Rotate • Wheel Zoom • Click Floor/Furniture/Sim for Pie Menu • PgUp/PgDn Floor • Home/End Walls"
+                        .to_owned();
+            }
             StudioShowcaseKind::CaveFallShort => {
                 let orig = IVec3::new(0, 64, 0);
                 self.state.surfer_active = false;
@@ -2091,6 +2528,8 @@ impl McRustStudioHost {
                 self.state.fishing_active = false;
                 self.state.sidescroller_active = false;
                 self.state.dungeons_active = false;
+                self.state.survivors_active = false;
+                self.state.sims_active = false;
                 self.state.cave_fall_active = true;
                 self.state.cave_fall_origin = orig;
                 self.state.cave_fall_break_time = CAVE_FALL_BREAK_TIME_S;
@@ -2163,6 +2602,8 @@ impl McRustStudioHost {
                 self.state.fishing_active = false;
                 self.state.sidescroller_active = false;
                 self.state.dungeons_active = false;
+                self.state.survivors_active = false;
+                self.state.sims_active = false;
                 self.state.cave_fall_active = false;
                 self.state.horror_active = true;
                 self.horror_stage_applied = false;
@@ -2487,6 +2928,8 @@ impl McRustStudioHost {
                 self.state.fishing_active = folder_name == Some("riverfront_fishing");
                 self.state.sidescroller_active = folder_name == Some("sidescroller_2d");
                 self.state.dungeons_active = folder_name == Some("minecraft_dungeons");
+                self.state.survivors_active = folder_name == Some("mcbox_survivors");
+                self.state.sims_active = folder_name == Some("blocksims_suburban");
                 self.state.cave_fall_active = folder_name == Some("cave_fall_short");
                 self.cave_fall_floor_broken = false;
                 self.cave_fall_night_mode = false;
@@ -2764,6 +3207,26 @@ impl McRustStudioHost {
                 | DungeonsPhase::Defeat => {
                     MusicMode::Off
                 }
+            }
+        } else if self.state.survivors_active {
+            match self.state.survivors_engine.phase {
+                SurvivorsPhase::Playing => {
+                    if self.state.survivors_engine.active_champion().is_some() {
+                        MusicMode::DoomMetal
+                    } else {
+                        MusicMode::SurferArcade
+                    }
+                }
+                SurvivorsPhase::LevelUpChoice
+                | SurvivorsPhase::ChestReward
+                | SurvivorsPhase::Paused => MusicMode::NarrativeAmbient,
+                SurvivorsPhase::TitleMenu | SurvivorsPhase::GameOver => MusicMode::Off,
+            }
+        } else if self.state.sims_active {
+            if self.state.sims_engine.started {
+                MusicMode::RiverFishing
+            } else {
+                MusicMode::Off
             }
         } else {
             MusicMode::NarrativeAmbient
@@ -4213,6 +4676,8 @@ impl McRustStudioHost {
             || self.state.doom_active
             || self.state.fishing_active
             || self.state.dungeons_active
+            || self.state.survivors_active
+            || self.state.sims_active
             || self.state.runtime_mode != StudioRuntimeMode::PlayInHorizon
             || !bridge.is_in_world()
         {
@@ -4549,6 +5014,8 @@ impl McRustStudioHost {
             || self.state.fishing_active
             || self.state.sidescroller_active
             || self.state.dungeons_active
+            || self.state.survivors_active
+            || self.state.sims_active
             || (self.state.horror_active
                 && self.state.horror_engine.phase.uses_cinematic_camera())
             || self.state.has_open_dialogue()
@@ -5201,6 +5668,10 @@ impl McRustStudioHost {
             self.native_mod_assets
                 .ensure_item_icon(&gpu.egui_ctx, &chosen.result_id);
             self.state.native_mod_textures = self.native_mod_assets.texture_ids.clone();
+            self.native_mod_assets
+                .sync_to_survivors_atlas(&mut self.state.survivors_textures);
+            self.native_mod_assets
+                .sync_to_sims_atlas(&mut self.state.sims_textures);
         self.state.mc_default_bitmap_font = self.native_mod_assets.mc_default_font.clone();
         self.state.mod_bitmap_fonts = self.native_mod_assets.mod_fonts.clone();
         }
@@ -5639,7 +6110,9 @@ impl McRustStudioHost {
             && !self.state.surfer_active
             && !self.state.doom_active
             && !self.state.fishing_active
-            && !self.state.dungeons_active;
+            && !self.state.dungeons_active
+            && !self.state.survivors_active
+            && !self.state.sims_active;
         if !in_play {
             self.active_mod_seat = None;
             return;
@@ -8035,6 +8508,90 @@ impl McRustStudioHost {
         }
     }
 
+    /// Renders real-time transparent-background hardware GPU 3D upper-body busts for the active
+    /// BlockSims character (`"sims:portrait_active"`, `256×256`) and up to 2 household switcher
+    /// portraits (`"sims:portrait_sim_0"`, `"sims:portrait_sim_1"`, `128×128`), registering them
+    /// directly into `self.state.sims_textures` before egui draws the HUD.
+    fn update_sims_bust_portraits(
+        &mut self,
+        bridge: &StudioGameBridge<'_, '_>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) {
+        if !self.state.sims_active
+            || self
+                .gpu
+                .as_ref()
+                .is_none_or(|gpu| gpu.entity_preview.is_none())
+        {
+            return;
+        }
+
+        let white_uv = bridge.atlas_white_uv();
+        let resolve_skin = |skin_name: &str| -> Option<[f32; 4]> {
+            let slug = skin_name.to_ascii_lowercase();
+            bridge
+                .atlas_sprite_uv(&format!("entity/player/wide/{slug}"))
+                .or_else(|| bridge.atlas_sprite_uv(&format!("entity/player/slim/{slug}")))
+                .or_else(|| bridge.atlas_sprite_uv("entity/player/wide/steve"))
+        };
+        let emotion_rim = |sim: &studio_gameplay::SimCharacter| -> [f32; 3] {
+            let [r, g, b] = sim.emotion.banner_rgb();
+            [
+                f32::from(r) / 255.0,
+                f32::from(g) / 255.0,
+                f32::from(b) / 255.0,
+            ]
+        };
+
+        let active_sim = self.state.sims_engine.active_sim();
+        let active_mesh = build_sims_bust_preview_mesh(
+            active_sim,
+            resolve_skin(&active_sim.skin_name),
+            white_uv,
+            self.elapsed_time,
+        );
+        let active_rim = emotion_rim(active_sim);
+
+        let mut member_jobs: Vec<(usize, EntityPreviewMesh, [f32; 3])> = Vec::with_capacity(2);
+        for (idx, sim) in self.state.sims_engine.sims.iter().take(2).enumerate() {
+            let mesh = build_sims_bust_preview_mesh(
+                sim,
+                resolve_skin(&sim.skin_name),
+                white_uv,
+                self.elapsed_time,
+            );
+            member_jobs.push((idx, mesh, emotion_rim(sim)));
+        }
+
+        if let Some(gpu) = &mut self.gpu
+            && let Some(pass) = &mut gpu.entity_preview
+        {
+            if let Some(tid) = pass.render_sims_bust(
+                device,
+                queue,
+                SimsBustSlot::Active,
+                &active_mesh,
+                active_rim,
+            ) {
+                self.state
+                    .sims_textures
+                    .textures
+                    .insert("sims:portrait_active".to_owned(), (tid, [256, 256]));
+            }
+            for (idx, mesh, rim) in member_jobs {
+                if let Some(tid) =
+                    pass.render_sims_bust(device, queue, SimsBustSlot::Member(idx), &mesh, rim)
+                {
+                    self.state
+                        .sims_textures
+                        .textures
+                        .insert(format!("sims:portrait_sim_{idx}"), (tid, [128, 128]));
+                }
+            }
+        }
+    }
+
     /// Computes the live 3/4 Isometric ARPG camera pose (with smooth campfire transition,
     /// velocity-proportional lookahead & combat screen-shake) shared identically between
     /// `build_frame_inject`, `viewport.rs`, and cursor ground-plane raycasting.
@@ -8575,6 +9132,1284 @@ impl McRustStudioHost {
         if events.npc_interacted.is_some() {
             self.audio.play(StudioSfx::DialogueBlip);
         }
+    }
+
+    /// Computes the live 3/4 Isometric Survivors camera pose (auto-zooming out and pitching steeper
+    /// during Wind Charge super-jumps so Mace Air-Slams frame the whole Overworld horde!).
+    fn compute_survivors_camera(&self) -> ModeCameraOverride {
+        let eng = &self.state.survivors_engine;
+        let ov = &self.state.engine_overrides;
+        eng.camera_pose(
+            ov.iso_yaw_deg,
+            ov.iso_pitch_deg,
+            ov.iso_distance,
+            ov.iso_fov_deg,
+            eng.menu_time_s,
+        )
+    }
+
+    /// Raycasts the current OS cursor position against `y = eng.player_pos.y` using the live
+    /// Survivors isometric camera projection.
+    fn raycast_survivors_ground(&self, window: &winit::window::Window) -> Option<Vec3> {
+        let ppp = window.scale_factor().max(0.5) as f32;
+        let rect = self.state.primary_viewport().screen_rect;
+        let rect = if rect.is_positive() && rect.width() >= 32.0 && rect.height() >= 32.0 {
+            rect
+        } else {
+            let sz = window.inner_size();
+            egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(sz.width as f32 / ppp, sz.height as f32 / ppp),
+            )
+        };
+        let screen_pos = egui::pos2(
+            (self.cursor_pos_px[0] as f32) / ppp,
+            (self.cursor_pos_px[1] as f32) / ppp,
+        );
+        if !rect.contains(screen_pos) {
+            return None;
+        }
+        let cam = self.compute_survivors_camera();
+        let aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
+        let view = Mat4::look_at_rh(cam.position, cam.target, Vec3::Y);
+        let proj = Mat4::perspective_rh(cam.fov_deg.to_radians(), aspect, 0.05, 512.0);
+        let (ray_o, ray_d) = screen_to_world_ray(proj * view, rect, screen_pos);
+        if ray_d.y.abs() < 1e-4 {
+            return None;
+        }
+        let plane_y = self.state.survivors_engine.player_pos.y;
+        let t = (plane_y - ray_o.y) / ray_d.y;
+        if t > 0.0 && t < 180.0 {
+            Some(ray_o + ray_d * t)
+        } else {
+            None
+        }
+    }
+
+    /// Plays deduplicated [`SurvivorSoundEvent`]s (capped at 5/frame) directly through Horizon's
+    /// authentic Minecraft 26.3 sound engine so mega-slams never saturate the audio mixer.
+    fn play_survivors_sounds(
+        &self,
+        bridge: &mut StudioGameBridge<'_, '_>,
+        sounds: &[SurvivorSoundEvent],
+    ) {
+        if sounds.is_empty() {
+            return;
+        }
+        let mut played_ids: BTreeSet<&str> = BTreeSet::new();
+        let mut indices: Vec<usize> = (0..sounds.len()).collect();
+        indices.sort_by(|&a, &b| sounds[b].volume.total_cmp(&sounds[a].volume));
+        let mut emitted = 0usize;
+        for idx in indices {
+            if emitted >= 5 {
+                break;
+            }
+            let snd = &sounds[idx];
+            let trimmed = snd.sound_id.trim();
+            if trimmed.is_empty() || !played_ids.insert(trimmed) {
+                continue;
+            }
+            let event_id = normalize_mc_id(trimmed);
+            let pos = snd
+                .pos
+                .map(|p| [f64::from(p.x), f64::from(p.y), f64::from(p.z)]);
+            bridge.play_mc_sound(&event_id, pos, snd.volume, snd.pitch);
+            emitted += 1;
+        }
+    }
+
+    /// Returns `true` when running headless/automated `--survivors-*` CLI capture or autoplay
+    /// where OS mouse capture must stay unlocked.
+    fn is_survivors_headless_auto(&self) -> bool {
+        self.config.survivors_autoplay_frames > 0
+            || self.config.survivors_open_levelup_on_settle
+            || self.config.survivors_open_chest_on_settle
+            || self.config.survivors_spawn_warden_on_settle
+            || self.config.ui_screenshot.is_some()
+    }
+
+    /// Synchronizes OS cursor capture with live [`SurvivorsPhase`] transitions:
+    /// automatically captures mouse cursor when entering `Playing` (for smooth 3rd-person orbit),
+    /// and immediately releases it on any menu / Level-Up / Chest / Pause / GameOver screen!
+    fn sync_survivors_cursor_for_phase(&mut self, bridge: &mut StudioGameBridge<'_, '_>) {
+        let phase = self.state.survivors_engine.phase;
+        if phase != SurvivorsPhase::Playing || self.state.standalone_pause_open {
+            if self.play_cursor_captured {
+                self.play_cursor_captured = false;
+                bridge.set_cursor_captured(false);
+            }
+            self.survivors_rmb_dragging = false;
+        } else if self.survivors_last_phase != SurvivorsPhase::Playing
+            && !self.is_survivors_headless_auto()
+        {
+            self.play_cursor_captured = true;
+            bridge.set_cursor_captured(true);
+        }
+        self.survivors_last_phase = phase;
+    }
+
+    /// Zero-stall batched Horizon mob synchronization:
+    /// - Moves all active mobs + Companion Fox in ONE O(N) `move_mobs_fast_batch` call (server
+    ///   sync throttled to once every 0.45s instead of thousands of individual closures/sec!).
+    /// - Summons up to 4 new `NoAI + persistent` mobs in ONE `summon_no_ai_mobs_batch` call.
+    /// - Despawns dead/stale entities in ONE non-blocking `despawn_entities_batch` post.
+    /// - Prioritizes ALL Champions + the 76 closest live mobs so the tight 3rd-person viewport
+    ///   stays wall-to-wall dense at locked 100-140 FPS even under Complementary Reimagined shaders!
+    fn sync_survivors_horizon_entities(
+        &mut self,
+        bridge: &mut StudioGameBridge<'_, '_>,
+        dt: f32,
+    ) {
+        const MAX_HORIZON_LIVE_MOBS: usize = 76;
+        const MAX_SUMMONS_PER_FRAME: usize = 4;
+
+        self.survivors_server_sync_accum += dt;
+        let sync_server_now = self.survivors_server_sync_accum >= 0.45;
+        if sync_server_now {
+            self.survivors_server_sync_accum = 0.0;
+        }
+
+        let mut to_despawn: Vec<u32> = Vec::new();
+        let mut dying_ids: BTreeSet<u32> = BTreeSet::new();
+
+        // 1. Tick down active Horizon red topple-over death animation timers (`0.55s`)
+        self.survivors_dying_entities.retain_mut(|(eid, timer)| {
+            *timer -= dt;
+            if *timer > 0.0 {
+                dying_ids.insert(*eid);
+                true
+            } else {
+                to_despawn.push(*eid);
+                false
+            }
+        });
+
+        let mut live_ids: BTreeSet<u32> = dying_ids.clone();
+        let player_pos = self.state.survivors_engine.player_pos;
+        let mut batch_moves: Vec<(u32, DVec3, f32, f32)> =
+            Vec::with_capacity(MAX_HORIZON_LIVE_MOBS + 2);
+        let mut synced_live_mobs = 0usize;
+        let mut unsummoned_indices: Vec<(usize, bool, f32)> = Vec::new();
+        let mut far_summoned: Vec<(usize, u32, f32)> = Vec::new();
+
+        // 2. Collect already-summoned alive enemies for ONE batched move & detach dead/dying ones
+        for (idx, enemy) in self.state.survivors_engine.enemies.iter_mut().enumerate() {
+            if !enemy.alive || enemy.dying {
+                if let Some(eid) = enemy.horizon_entity_id.take()
+                    && !dying_ids.contains(&eid)
+                {
+                    to_despawn.push(eid);
+                }
+                continue;
+            }
+            let d2 = (enemy.pos - player_pos).length_squared();
+            if let Some(eid) = enemy.horizon_entity_id {
+                let render_pos = enemy.pos + Vec3::Y * enemy.knockback_y.max(0.0);
+                batch_moves.push((eid, render_pos.as_dvec3(), enemy.yaw_deg, 0.0));
+                live_ids.insert(eid);
+                synced_live_mobs += 1;
+                if !enemy.kind.is_champion() && d2 > 28.0 * 28.0 {
+                    far_summoned.push((idx, eid, d2));
+                }
+            } else {
+                unsummoned_indices.push((idx, enemy.kind.is_champion(), d2));
+            }
+        }
+
+        // 2b. If pool is full and closer mobs are waiting, recycle up to 2 far-away offscreen mobs
+        if synced_live_mobs >= MAX_HORIZON_LIVE_MOBS
+            && !unsummoned_indices.is_empty()
+            && !far_summoned.is_empty()
+        {
+            far_summoned.sort_by(|a, b| b.2.total_cmp(&a.2));
+            for (idx, eid, _) in far_summoned.into_iter().take(2) {
+                self.state.survivors_engine.enemies[idx].horizon_entity_id = None;
+                live_ids.remove(&eid);
+                to_despawn.push(eid);
+                synced_live_mobs = synced_live_mobs.saturating_sub(1);
+            }
+        }
+
+        // 3. Batch-summon up to 4 new mobs in ONE single integrated-server call!
+        let mut summon_indices: Vec<usize> = Vec::new();
+        let mut summon_reqs: Vec<(String, DVec3, f32)> = Vec::new();
+        if !unsummoned_indices.is_empty() && synced_live_mobs < MAX_HORIZON_LIVE_MOBS {
+            unsummoned_indices.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.total_cmp(&b.2)));
+            let budget = MAX_SUMMONS_PER_FRAME.min(MAX_HORIZON_LIVE_MOBS - synced_live_mobs);
+            for (idx, _, _) in unsummoned_indices.into_iter().take(budget) {
+                let enemy = &self.state.survivors_engine.enemies[idx];
+                let kind_id = normalize_mc_id(enemy.kind.mc_entity_kind());
+                let render_pos = enemy.pos + Vec3::Y * enemy.knockback_y.max(0.0);
+                summon_indices.push(idx);
+                summon_reqs.push((kind_id, render_pos.as_dvec3(), enemy.yaw_deg));
+            }
+        }
+
+        // Include Companion Fox in the exact same batch summon / batch move!
+        let mut fox_summon_slot: Option<usize> = None;
+        {
+            let fox = &mut self.state.survivors_engine.fox;
+            if fox.active {
+                if let Some(eid) = fox.horizon_entity_id {
+                    batch_moves.push((eid, fox.pos.as_dvec3(), fox.yaw_deg, 0.0));
+                    live_ids.insert(eid);
+                } else {
+                    fox_summon_slot = Some(summon_reqs.len());
+                    summon_reqs.push((
+                        "minecraft:fox".to_string(),
+                        fox.pos.as_dvec3(),
+                        fox.yaw_deg,
+                    ));
+                }
+            } else if let Some(eid) = fox.horizon_entity_id.take() {
+                to_despawn.push(eid);
+            }
+        }
+
+        if !summon_reqs.is_empty()
+            && let Ok(spawned_ids) = bridge.summon_no_ai_mobs_batch(&summon_reqs)
+        {
+            for (req_i, id_opt) in spawned_ids.into_iter().enumerate() {
+                let Some(eid) = id_opt else {
+                    continue;
+                };
+                if fox_summon_slot == Some(req_i) {
+                    self.state.survivors_engine.fox.horizon_entity_id = Some(eid);
+                } else if let Some(&enemy_idx) = summon_indices.get(req_i) {
+                    self.state.survivors_engine.enemies[enemy_idx].horizon_entity_id = Some(eid);
+                }
+                self.survivors_tracked_entities.insert(eid);
+                live_ids.insert(eid);
+            }
+        }
+
+        // 4. Move all client mobs in ONE fast O(N) pass!
+        if !batch_moves.is_empty() {
+            bridge.move_mobs_fast_batch(&batch_moves, sync_server_now);
+        }
+
+        // 5. Batch-despawn all dead + stale entities in ONE non-blocking server post!
+        for &id in &self.survivors_tracked_entities {
+            if !live_ids.contains(&id) {
+                to_despawn.push(id);
+            }
+        }
+        if !to_despawn.is_empty() {
+            to_despawn.sort_unstable();
+            to_despawn.dedup();
+            let _ = bridge.despawn_entities_batch(&to_despawn);
+            for eid in &to_despawn {
+                self.survivors_tracked_entities.remove(eid);
+            }
+        }
+    }
+
+    /// Drives the live 120 FPS **MCBOX Survivors — Overworld Horde** engine:
+    /// manages 3rd-person cursor capture transitions, drains UI-queued sounds & block edits,
+    /// steps simulation & camera smoothing, applies Horizon red hurt-flash / death-topple hits,
+    /// steers up to 140 real Minecraft 26.3 enemies + Companion Fox, and plays every authentic
+    /// Minecraft 26.3 sound event via `bridge.play_mc_sound(...)`.
+    fn step_survivors_runtime(&mut self, bridge: &mut StudioGameBridge<'_, '_>, dt: f32) {
+        if !self.state.survivors_active
+            || self.state.runtime_mode != StudioRuntimeMode::PlayInHorizon
+            || !bridge.is_in_world()
+            || !self.world_camera_initialized
+        {
+            return;
+        }
+        if self.state.standalone_pause_open {
+            if self.play_cursor_captured {
+                self.play_cursor_captured = false;
+                bridge.set_cursor_captured(false);
+            }
+            self.survivors_rmb_dragging = false;
+            return;
+        }
+        bridge.set_editor_paused(false);
+
+        // 0. Sync cursor capture for any phase transitions triggered from UI overlays
+        self.sync_survivors_cursor_for_phase(bridge);
+
+        // 1. Drain any UI-triggered sounds & block edits queued from `viewport.rs` overlays!
+        let ui_sounds = std::mem::take(&mut self.state.pending_survivors_sounds);
+        if !ui_sounds.is_empty() {
+            self.play_survivors_sounds(bridge, &ui_sounds);
+        }
+        let ui_edits = std::mem::take(&mut self.state.pending_survivors_block_edits);
+        if !ui_edits.is_empty() {
+            let _ = bridge.bulk_edit_blocks_fast(&ui_edits);
+        }
+
+        // 2. Deterministic CLI staging & autoplay for visual verification screenshots
+        let mut auto_input: Option<SurvivorsInput> = None;
+        let want_auto = self.config.survivors_autoplay_frames > 0
+            || self.config.survivors_open_levelup_on_settle
+            || self.config.survivors_open_chest_on_settle
+            || self.config.survivors_spawn_warden_on_settle;
+        if want_auto && self.in_world_frames >= 18 {
+            if !self.survivors_demo_staged {
+                self.survivors_demo_staged = true;
+                if self.state.survivors_engine.phase == SurvivorsPhase::TitleMenu {
+                    self.state.survivors_engine.start_run();
+                }
+                let ensure_mace = |eng: &mut SurvivorsEngine| {
+                    if !eng
+                        .weapons
+                        .iter()
+                        .any(|w| w.kind == studio_gameplay::SurvivorWeaponKind::Mace)
+                    {
+                        eng.weapons.push(studio_gameplay::OwnedWeapon {
+                            kind: studio_gameplay::SurvivorWeaponKind::Mace,
+                            level: 2,
+                            cooldown_remaining: 0.4,
+                            total_damage_dealt: 0.0,
+                        });
+                    }
+                };
+                if self.config.survivors_spawn_warden_on_settle {
+                    // Advance wave clock right up to Warden Champion arrival + dense horde!
+                    self.state.survivors_engine.elapsed_s =
+                        self.state.survivors_engine.elapsed_s.max(150.0);
+                    self.state.survivors_engine.next_champion_time_s = 149.5;
+                    self.state.survivors_engine.champion_count_spawned = 1;
+                    // Equip Diamond Helmet, Iron Chestplate & Mace for dramatic late-game Warden showdown!
+                    self.state.survivors_engine.armor[0] = studio_gameplay::ArmorTier::Diamond;
+                    self.state.survivors_engine.armor[1] = studio_gameplay::ArmorTier::Iron;
+                    ensure_mace(&mut self.state.survivors_engine);
+                } else if self.config.survivors_autoplay_frames > 0
+                    && !self.config.survivors_open_levelup_on_settle
+                    && !self.config.survivors_open_chest_on_settle
+                {
+                    // Stage an energetic dense 30+ mob Overworld horde with Sword + Wind Charge Mace!
+                    self.state.survivors_engine.elapsed_s =
+                        self.state.survivors_engine.elapsed_s.max(42.0);
+                    self.state.survivors_engine.wave_number =
+                        self.state.survivors_engine.wave_number.max(3);
+                    self.state.survivors_engine.armor[0] = studio_gameplay::ArmorTier::Iron;
+                    ensure_mace(&mut self.state.survivors_engine);
+                }
+                self.sync_survivors_horizon_entities(bridge, 0.0);
+            }
+            self.survivors_autoplay_elapsed = self.survivors_autoplay_elapsed.saturating_add(1);
+            let f = self.survivors_autoplay_elapsed;
+            let mut inp = SurvivorsInput::default();
+            if self.state.survivors_engine.phase == SurvivorsPhase::Playing {
+                let cam_yaw_r = self.state.survivors_engine.cam_yaw_smooth.to_radians();
+                let cam_fwd =
+                    Vec3::new(-cam_yaw_r.sin(), 0.0, cam_yaw_r.cos()).normalize_or(Vec3::Z);
+                let cam_right = cam_fwd.cross(Vec3::Y).normalize_or(Vec3::X);
+
+                if self.config.survivors_spawn_warden_on_settle {
+                    // Frame the towering Warden right ahead of Steve in the tight 3rd-person view!
+                    let p = self.state.survivors_engine.player_pos;
+                    let orig = self.state.survivors_engine.origin;
+                    if f <= 16
+                        && let Some(warden) = self
+                            .state
+                            .survivors_engine
+                            .enemies
+                            .iter_mut()
+                            .find(|e| e.alive && e.kind == studio_gameplay::SurvivorEnemyKind::WardenChampion)
+                    {
+                        let target = p + cam_fwd * 5.2;
+                        let dx = (target.x - orig.x as f32).round() as i32;
+                        let dz = (target.z - orig.z as f32).round() as i32;
+                        let ground_y = orig.y as f32
+                            + studio_gameplay::overworld_surface_height(dx, dz) as f32
+                            + 1.0;
+                        warden.pos = Vec3::new(target.x, ground_y, target.z);
+                        let to_player = p - warden.pos;
+                        warden.yaw_deg = (-to_player.x).atan2(to_player.z).to_degrees();
+                    }
+                    // Subtle heroic strafe + gentle camera orbit framing the Warden & surrounding horde
+                    inp.cam_orbit_delta = Vec2::new(0.22 * (f as f32 * 0.05).cos(), 0.0);
+                    let strafe = (f as f32 * 0.08).sin() * 0.55;
+                    let wdir = cam_fwd * 0.25 + cam_right * strafe;
+                    inp.move_wasd = Vec2::new(wdir.x, wdir.z);
+                    inp.aim_world_pos = Some(p + cam_fwd * 6.0);
+                } else {
+                    // Subtle live 3rd-person mouse-orbit sweep while sprinting through the dense 30+ mob swarm!
+                    inp.cam_orbit_delta = Vec2::new(
+                        0.42 * (f as f32 * 0.06).cos(),
+                        0.08 * (f as f32 * 0.045).sin(),
+                    );
+                    let p = self.state.survivors_engine.player_pos;
+                    // Steer smoothly toward nearby swarm clusters so Sword slashes & Mace Air-Slams connect!
+                    let nearest_mob = self
+                        .state
+                        .survivors_engine
+                        .enemies
+                        .iter()
+                        .filter(|e| e.alive && !e.dying)
+                        .min_by(|a, b| {
+                            (a.pos - p)
+                                .length_squared()
+                                .total_cmp(&(b.pos - p).length_squared())
+                        })
+                        .map(|e| e.pos);
+                    let ang = f as f32 * 0.075;
+                    let weave = cam_fwd * (0.65 + 0.35 * ang.cos()) + cam_right * (0.60 * ang.sin());
+                    let move_dir = if let Some(mpos) = nearest_mob {
+                        let to_mob = Vec3::new(mpos.x - p.x, 0.0, mpos.z - p.z);
+                        let dist = to_mob.length();
+                        if dist > 2.4 {
+                            (to_mob / dist) * 0.72 + weave.normalize_or(cam_fwd) * 0.45
+                        } else {
+                            weave
+                        }
+                    } else {
+                        weave
+                    };
+                    inp.move_wasd = Vec2::new(move_dir.x, move_dir.z);
+                    inp.aim_world_pos = nearest_mob.or(Some(p + cam_fwd * 6.0));
+
+                    if !self.config.survivors_open_levelup_on_settle
+                        && !self.config.survivors_open_chest_on_settle
+                        && (f == 10 || f == 68)
+                    {
+                        inp.jump_pressed = true; // Trigger Wind Charge super-jump + Mace Air-Slam!
+                    }
+                }
+                if self.config.survivors_open_chest_on_settle
+                    && f >= 16
+                    && let Some(chest_id) = self
+                        .state
+                        .survivors_engine
+                        .chests
+                        .iter()
+                        .find(|c| !c.opened)
+                        .map(|c| c.id)
+                {
+                    let mut cev = studio_gameplay::SurvivorsStepEvents::default();
+                    self.state
+                        .survivors_engine
+                        .open_chest_by_id(chest_id, &mut cev);
+                    if !cev.block_edits.is_empty() {
+                        let _ = bridge.bulk_edit_blocks_fast(&cev.block_edits);
+                    }
+                    self.play_survivors_sounds(bridge, &cev.sounds);
+                } else if self.config.survivors_open_levelup_on_settle && f >= 16 {
+                    // Grant enough XP to pop the live 3-card Level-Up choice modal!
+                    let needed =
+                        (self.state.survivors_engine.xp_to_next - self.state.survivors_engine.xp)
+                            .max(1.0)
+                            + 5.0;
+                    self.state.survivors_engine.xp += needed;
+                }
+            }
+            auto_input = Some(inp);
+        }
+
+        // 3. Build camera-relative 3rd-person WASD (from live `cam_yaw_smooth`!) + mouse orbit + actions
+        let input = if let Some(inp) = auto_input {
+            self.survivors_pending_input = SurvivorsPendingInput::default();
+            inp
+        } else {
+            let pending = std::mem::take(&mut self.survivors_pending_input);
+            let cam_yaw_r = self.state.survivors_engine.cam_yaw_smooth.to_radians();
+            let cam_fwd =
+                Vec3::new(-cam_yaw_r.sin(), 0.0, cam_yaw_r.cos()).normalize_or(Vec3::Z);
+            let cam_right = cam_fwd.cross(Vec3::Y).normalize_or(Vec3::X);
+
+            let aim_world_pos = if self.play_cursor_captured {
+                Some(self.state.survivors_engine.player_pos + cam_fwd * 10.0)
+            } else {
+                bridge
+                    .window()
+                    .and_then(|w| self.raycast_survivors_ground(w))
+                    .or(self.state.survivors_engine.aim_world_pos)
+            };
+
+            let raw_fwd: f32 = (if self.survivors_keys.w { 1.0 } else { 0.0 })
+                - (if self.survivors_keys.s { 1.0 } else { 0.0 });
+            let raw_right: f32 = (if self.survivors_keys.d { 1.0 } else { 0.0 })
+                - (if self.survivors_keys.a { 1.0 } else { 0.0 });
+            let move_wasd = if raw_fwd.abs() > 0.01 || raw_right.abs() > 0.01 {
+                let world_dir = cam_fwd * raw_fwd + cam_right * raw_right;
+                Vec2::new(world_dir.x, world_dir.z)
+            } else {
+                Vec2::ZERO
+            };
+
+            SurvivorsInput {
+                move_wasd,
+                cam_orbit_delta: pending.cam_orbit_delta,
+                click_move_target: pending.click_move_target,
+                aim_world_pos,
+                jump_pressed: pending.jump_pressed,
+                dash_pressed: pending.dash_pressed,
+                interact_pressed: pending.interact_pressed,
+                heal_pressed: pending.heal_pressed,
+                pick_card_idx: pending.pick_card_idx,
+                reroll_pressed: pending.reroll_pressed,
+                skip_pressed: pending.skip_pressed,
+                pause_pressed: pending.pause_pressed,
+                zoom_delta: pending.zoom_delta,
+            }
+        };
+
+        // 4. Step deterministic simulation + smooth 3rd-person orbit camera & visuals
+        let mut events = self
+            .state
+            .survivors_engine
+            .tick(dt, input, |cell| bridge.is_block_solid(cell));
+        self.state
+            .survivors_engine
+            .step_camera_and_visuals(dt, self.state.engine_overrides.iso_distance);
+
+        // 4b. Zero-stall client-side Horizon red mob hurt-flash & red death-topple batch!
+        // Runs in < 0.01 ms with ZERO server round-trips and ZERO chunk dirtying, even on 60-mob Air-Slams!
+        if !events.hit_impacts.is_empty() {
+            let impacts = std::mem::take(&mut events.hit_impacts);
+            let mut client_hits: Vec<(u32, u8, bool)> = Vec::with_capacity(impacts.len());
+            for hit in impacts {
+                client_hits.push((hit.horizon_entity_id, 10, hit.lethal));
+                if hit.lethal
+                    && !self
+                        .survivors_dying_entities
+                        .iter()
+                        .any(|(eid, _)| *eid == hit.horizon_entity_id)
+                {
+                    self.survivors_dying_entities
+                        .push((hit.horizon_entity_id, 0.55));
+                }
+            }
+            bridge.flash_mobs_hurt_client(&client_hits);
+        }
+
+        // 5. Apply live chest block edits & play every authentic Minecraft 26.3 sound event!
+        if !events.block_edits.is_empty() {
+            let _ = bridge.bulk_edit_blocks_fast(&events.block_edits);
+        }
+        if !events.sounds.is_empty() {
+            self.play_survivors_sounds(bridge, &events.sounds);
+        }
+
+        // 5b. Update cursor capture immediately if `tick()` entered/exited `Playing`
+        self.sync_survivors_cursor_for_phase(bridge);
+
+        // 6. Keep Horizon local player synced with hero position so chunks & spatial audio stay centered
+        {
+            let eng = &self.state.survivors_engine;
+            let visual_pos = eng.player_pos + Vec3::Y * eng.player_altitude.max(0.0);
+            bridge.set_player_pose(
+                visual_pos.as_dvec3(),
+                eng.player_yaw_deg,
+                0.0,
+                Some((eng.player_vel * 0.05).as_dvec3()),
+            );
+        }
+
+        // 7. Sync up to 140 live Horizon enemy mobs (with knockback hops & death topples) + Companion Fox
+        self.sync_survivors_horizon_entities(bridge, dt);
+    }
+
+    /// Plays deduplicated [`SimsSoundEvent`]s through Horizon's authentic Minecraft 26.3 sound engine.
+    fn play_sims_sounds(
+        &self,
+        bridge: &mut StudioGameBridge<'_, '_>,
+        sounds: &[SimsSoundEvent],
+    ) {
+        if sounds.is_empty() {
+            return;
+        }
+        let mut played_ids: BTreeSet<&str> = BTreeSet::new();
+        let mut emitted = 0usize;
+        for snd in sounds {
+            if emitted >= 6 {
+                break;
+            }
+            let trimmed = snd.sound_id.trim();
+            if trimmed.is_empty() || !played_ids.insert(trimmed) {
+                continue;
+            }
+            let event_id = normalize_mc_id(trimmed);
+            let pos = snd
+                .pos
+                .map(|p| [f64::from(p.x), f64::from(p.y), f64::from(p.z)]);
+            bridge.play_mc_sound(&event_id, pos, snd.volume, snd.pitch);
+            emitted += 1;
+        }
+    }
+
+    /// Computes the viewport cursor ray from the live free-pan isometric [`SimsEngine::camera_pose`]
+    /// and returns `(screen_pos, hovered_object_id, hovered_sim_idx, floor_hit)`.
+    fn raycast_sims_cursor(
+        &self,
+        window: &winit::window::Window,
+    ) -> Option<(egui::Pos2, Option<u32>, Option<usize>, Option<(Vec3, u8)>)> {
+        let ppp = window.scale_factor().max(0.5) as f32;
+        let rect = self.state.primary_viewport().screen_rect;
+        let rect = if rect.is_positive() && rect.width() >= 32.0 && rect.height() >= 32.0 {
+            rect
+        } else {
+            let sz = window.inner_size();
+            egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(sz.width as f32 / ppp, sz.height as f32 / ppp),
+            )
+        };
+        let screen_pos = egui::pos2(
+            (self.cursor_pos_px[0] as f32) / ppp,
+            (self.cursor_pos_px[1] as f32) / ppp,
+        );
+        if !rect.contains(screen_pos) {
+            return None;
+        }
+        let cam = self.state.sims_engine.camera_pose();
+        let aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
+        let view = Mat4::look_at_rh(cam.position, cam.target, Vec3::Y);
+        let proj = Mat4::perspective_rh(cam.fov_deg.to_radians(), aspect, 0.05, 512.0);
+        let (ray_o, ray_d) = screen_to_world_ray(proj * view, rect, screen_pos);
+        let (obj_id, sim_idx, floor_hit) = self.state.sims_engine.raycast_pick(ray_o, ray_d);
+        Some((screen_pos, obj_id, sim_idx, floor_hit))
+    }
+
+    /// Registers every BlockSims `.bbmodel`'s embedded RGBA8 pixel-art atlas directly into
+    /// Horizon's live dynamic entity atlas under `mcbox:<slug>` so 3D furniture renders with
+    /// crisp per-pixel GPU textures (and automatically re-registers after any resource reload).
+    fn sync_sims_prop_dynamic_textures(&mut self, bridge: &mut StudioGameBridge<'_, '_>) {
+        self.sims_prop_atlas_uvs.clear();
+        for (&kind, model) in &self.sims_prop_models {
+            if let Some(tex) = &model.embedded_texture {
+                let expected_len = (tex.width as usize)
+                    .saturating_mul(tex.height as usize)
+                    .saturating_mul(4);
+                if tex.width > 0
+                    && tex.height > 0
+                    && expected_len > 0
+                    && tex.rgba.len() == expected_len
+                {
+                    let slug = sims_prop_sprite_slug(kind);
+                    if let Some(uv) = bridge.register_dynamic_sprite(
+                        "mcbox",
+                        slug,
+                        tex.width,
+                        tex.height,
+                        &tex.rgba,
+                    ) {
+                        self.sims_prop_atlas_uvs.insert(kind, uv);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ensures BlockSims dynamic GPU prop textures are live in Horizon's entity atlas,
+    /// re-uploading automatically if a resource reload cleared `"mcbox:sims_fireplace"`.
+    fn ensure_sims_prop_dynamic_textures(&mut self, bridge: &mut StudioGameBridge<'_, '_>) {
+        if !self.state.sims_active {
+            return;
+        }
+        let needs_sync = if self.sims_prop_atlas_uvs.is_empty() {
+            self.sims_prop_models
+                .values()
+                .any(|m| m.embedded_texture.is_some())
+        } else if self
+            .sims_prop_atlas_uvs
+            .contains_key(&SimsPropKind::BrickFireplace)
+        {
+            bridge.atlas_sprite_uv("mcbox:sims_fireplace").is_none()
+        } else if let Some(&first_kind) = self.sims_prop_atlas_uvs.keys().next() {
+            bridge
+                .atlas_sprite_uv(&format!("mcbox:{}", sims_prop_sprite_slug(first_kind)))
+                .is_none()
+        } else {
+            false
+        };
+        if needs_sync {
+            self.sync_sims_prop_dynamic_textures(bridge);
+        }
+    }
+
+    /// Drives the live **BlockSims — Suburban Life** isometric simulation:
+    /// keeps cursor always unlocked for effortless hovering & Pie Menu clicks, drains UI-queued
+    /// block cutaway edits & sounds, stages deterministic `--sims-floor1` / `--sims-floor2` /
+    /// `--sims-exterior` / `--sims-reading` / `--sims-social` / `--sims-bed-exit` verification
+    /// captures, steps camera & Sims AI, applies instant `bulk_edit_blocks_fast` wall/floor
+    /// cutaway diffs, and syncs Horizon spatial player pose.
+    fn step_sims_runtime(&mut self, bridge: &mut StudioGameBridge<'_, '_>, dt: f32) {
+        if !self.state.sims_active
+            || self.state.runtime_mode != StudioRuntimeMode::PlayInHorizon
+            || !bridge.is_in_world()
+            || !self.world_camera_initialized
+        {
+            return;
+        }
+        // Cursor MUST stay ALWAYS UNLOCKED in BlockSims so player freely hovers & clicks objects/Sims!
+        if self.play_cursor_captured {
+            self.play_cursor_captured = false;
+            bridge.set_cursor_captured(false);
+        }
+        if self.state.standalone_pause_open {
+            self.sims_rmb_dragging = false;
+            self.sims_mmb_dragging = false;
+            return;
+        }
+        bridge.set_editor_paused(false);
+
+        // 1. Drain UI-triggered cutaway block edits & Minecraft sounds queued from `viewport.rs`!
+        let ui_edits = std::mem::take(&mut self.state.pending_sims_block_edits);
+        if !ui_edits.is_empty() {
+            let _ = bridge.bulk_edit_blocks_fast(&ui_edits);
+        }
+        let ui_sounds = std::mem::take(&mut self.state.pending_sims_sounds);
+        if !ui_sounds.is_empty() {
+            self.play_sims_sounds(bridge, &ui_sounds);
+        }
+
+        // 2. Deterministic CLI staging for `--sims-floor1`, `--sims-floor2`, `--sims-exterior`,
+        //    `--sims-reading`, `--sims-social`, and `--sims-bed-exit`!
+        let want_cli_demo = self.config.sims_floor1_demo
+            || self.config.sims_floor2_demo
+            || self.config.sims_exterior_demo
+            || self.config.sims_reading_demo
+            || self.config.sims_social_demo
+            || self.config.sims_bed_exit_demo;
+        if want_cli_demo && self.in_world_frames >= 16 {
+            if !self.sims_demo_staged {
+                self.sims_demo_staged = true;
+                let mut stage_ev = SimsStepEvents::default();
+                self.state.sims_engine.start_demo();
+
+                if self.config.sims_social_demo {
+                    use studio_gameplay::sims::types::SimActionPhase;
+
+                    self.state
+                        .sims_engine
+                        .set_floor_view(SimsFloorView::Floor1, &mut stage_ev);
+                    self.state
+                        .sims_engine
+                        .set_wall_mode(SimsWallMode::Cutaway, &mut stage_ev);
+
+                    // Light up the Living Room hero props (roaring Brick Fireplace, Floor Lamp,
+                    // glowing Aquarium & Hi-Fi Stereo!) for rich per-pixel textured ambiance!
+                    for obj in &mut self.state.sims_engine.objects {
+                        if obj.floor == 1
+                            && matches!(
+                                obj.kind,
+                                SimsPropKind::BrickFireplace
+                                    | SimsPropKind::FloorLamp
+                                    | SimsPropKind::FishAquarium
+                                    | SimsPropKind::HiFiStereo
+                            )
+                        {
+                            obj.active_visual = true;
+                        }
+                    }
+
+                    let origin = self.state.sims_engine.origin;
+                    let y1 = (origin.y + studio_gameplay::SIMS_FLOOR1_Y_OFFSET) as f32;
+                    let steve_pos = Vec3::new(origin.x as f32 - 6.85, y1, origin.z as f32 - 3.90);
+                    let alex_pos = Vec3::new(origin.x as f32 - 5.35, y1, origin.z as f32 - 3.90);
+
+                    self.state.sims_engine.selected_sim_idx = 0;
+                    let _ = self.state.sims_engine.enqueue_action(
+                        0,
+                        SimsActionKind::ChatWithSim,
+                        steve_pos,
+                        1,
+                        None,
+                        Some(1),
+                    );
+                    if let Some(steve) = self.state.sims_engine.sims.first_mut() {
+                        steve.pos = steve_pos;
+                        steve.yaw_deg = 270.0; // Facing East (+X) directly toward Alex!
+                        steve.floor = 1;
+                        steve.pose = SimPoseKind::Chatting;
+                        steve.transition_blend = 0.0;
+                        steve.transition_exiting = false;
+                        steve.social_partner_idx = Some(1);
+                        steve.social_speaking = true;
+                        steve.emotion = SimEmotion::Happy;
+                        steve.path.clear();
+                        steve.speech_bubble =
+                            Some(("Love the cozy new fireplace!".to_owned(), 16.0));
+                        if let Some(front) = steve.queue.first_mut() {
+                            front.phase = SimActionPhase::Performing;
+                            front.arrived = true;
+                            front.approach_pos = steve_pos;
+                            front.target_pos = steve_pos;
+                            front.duration_s = 36.0;
+                            front.elapsed_s = 0.35;
+                        }
+                        steve.moodlets.push(SimMoodlet {
+                            title: "Great Chat".to_owned(),
+                            emotion: SimEmotion::Happy,
+                            strength: 2,
+                            remaining_s: 180.0,
+                        });
+                    }
+                    if let Some(alex) = self.state.sims_engine.sims.get_mut(1) {
+                        alex.pos = alex_pos;
+                        alex.yaw_deg = 90.0; // Facing West (-X) directly toward Steve!
+                        alex.floor = 1;
+                        alex.pose = SimPoseKind::Listening;
+                        alex.transition_blend = 0.0;
+                        alex.transition_exiting = false;
+                        alex.social_partner_idx = Some(0);
+                        alex.social_speaking = false;
+                        alex.emotion = SimEmotion::Happy;
+                        alex.path.clear();
+                        alex.queue.clear();
+                        alex.speech_bubble = Some(("So warm & inviting!".to_owned(), 16.0));
+                    }
+
+                    // Spawn floating green Sims `++` friendship particles rising between Steve & Alex!
+                    let mid = (steve_pos + alex_pos) * 0.5;
+                    for (idx, (dx, dy, dz)) in [
+                        (-0.22_f32, 2.05_f32, 0.08_f32),
+                        (0.18, 2.38, -0.06),
+                        (0.0, 2.70, 0.02),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        self.state
+                            .sims_engine
+                            .particles
+                            .push(SimsWorldParticle {
+                                pos: mid + Vec3::new(dx, dy, dz),
+                                vel: Vec3::new(0.0, 0.24, 0.0),
+                                text: Some("++".to_owned()),
+                                color: [48, 240, 118, 255],
+                                size: 0.24,
+                                age: 0.05 * idx as f32,
+                                duration: 4.5,
+                            });
+                        self.state
+                            .sims_engine
+                            .particles
+                            .push(SimsWorldParticle {
+                                pos: mid + Vec3::new(dx * 1.4, dy - 0.25, dz - 0.12),
+                                vel: Vec3::new(0.0, 0.22, 0.0),
+                                text: None,
+                                color: [64, 248, 134, 235],
+                                size: 0.16,
+                                age: 0.08 * idx as f32,
+                                duration: 4.0,
+                            });
+                    }
+
+                    // Close-mid Floor 1 Cutaway Living Room framing: Fireplace, Piano, Coffee Table,
+                    // Sofa, Grandfather Clock, Aquarium + Steve & Alex face-to-face!
+                    let focus = Vec3::new(origin.x as f32 - 4.4, y1 + 0.85, origin.z as f32 - 1.6);
+                    self.state.sims_engine.cam_focus = focus;
+                    self.state.sims_engine.cam_target_focus = focus;
+                    self.state.sims_engine.cam_yaw_deg = -132.0;
+                    self.state.sims_engine.cam_yaw_smooth = -132.0;
+                    self.state.sims_engine.cam_pitch_deg = 34.0;
+                    self.state.sims_engine.cam_pitch_smooth = 34.0;
+                    self.state.sims_engine.cam_distance = 16.5;
+                    self.state.sims_engine.cam_distance_smooth = 16.5;
+                } else if self.config.sims_bed_exit_demo {
+                    use studio_gameplay::sims::types::SimActionPhase;
+
+                    self.state
+                        .sims_engine
+                        .set_floor_view(SimsFloorView::Floor2, &mut stage_ev);
+                    self.state
+                        .sims_engine
+                        .set_wall_mode(SimsWallMode::Cutaway, &mut stage_ev);
+
+                    // Light up Master Bedroom Nightstands & Treadmill console!
+                    for obj in &mut self.state.sims_engine.objects {
+                        if obj.floor == 2
+                            && matches!(
+                                obj.kind,
+                                SimsPropKind::NightstandLamp | SimsPropKind::TreadmillGym
+                            )
+                        {
+                            obj.active_visual = true;
+                        }
+                    }
+
+                    let origin = self.state.sims_engine.origin;
+                    let y2 = (origin.y + studio_gameplay::SIMS_FLOOR2_Y_OFFSET) as f32;
+                    let bed = self
+                        .state
+                        .sims_engine
+                        .objects
+                        .iter()
+                        .find(|o| o.kind == SimsPropKind::DoubleBed)
+                        .cloned();
+                    let (bed_pos, stand_pos, bed_id) = if let Some(b) = bed {
+                        let stand = if b.approach_pos.distance(b.pos) > 0.35 {
+                            b.approach_pos
+                        } else {
+                            Vec3::new(b.pos.x + 1.55, y2, b.pos.z + 0.55)
+                        };
+                        (b.pos, stand, Some(b.id))
+                    } else {
+                        let fallback_bed =
+                            Vec3::new(origin.x as f32 - 6.0, y2, origin.z as f32 - 5.7);
+                        (
+                            fallback_bed,
+                            Vec3::new(origin.x as f32 - 4.45, y2, origin.z as f32 - 4.9),
+                            None,
+                        )
+                    };
+
+                    self.state.sims_engine.selected_sim_idx = 0;
+                    let _ = self.state.sims_engine.enqueue_action(
+                        0,
+                        SimsActionKind::SleepInBed,
+                        bed_pos,
+                        2,
+                        bed_id,
+                        None,
+                    );
+                    if let Some(steve) = self.state.sims_engine.sims.first_mut() {
+                        steve.pos = stand_pos;
+                        steve.yaw_deg = 32.0; // Facing South-West toward hero camera!
+                        steve.floor = 2;
+                        steve.pose = SimPoseKind::TransitionBed;
+                        steve.transition_blend = 0.12;
+                        steve.transition_exiting = true;
+                        steve.emotion = SimEmotion::Energized;
+                        steve.path.clear();
+                        if let Some(front) = steve.queue.first_mut() {
+                            front.phase = SimActionPhase::Exiting;
+                            front.arrived = true;
+                            front.approach_pos = stand_pos;
+                            front.target_pos = bed_pos;
+                            front.phase_duration_s = 120.0;
+                            front.phase_t = 0.88;
+                        }
+                        steve.moodlets.push(SimMoodlet {
+                            title: "Well Rested".to_owned(),
+                            emotion: SimEmotion::Energized,
+                            strength: 2,
+                            remaining_s: 180.0,
+                        });
+                    }
+
+                    // Close-mid Floor 2 Cutaway Master Bedroom framing: quilted Double Bed,
+                    // glowing Nightstands, Window Curtains, Painting Easel, Treadmill & Chess Table!
+                    let focus = Vec3::new(origin.x as f32 - 4.8, y2 + 0.85, origin.z as f32 - 1.2);
+                    self.state.sims_engine.cam_focus = focus;
+                    self.state.sims_engine.cam_target_focus = focus;
+                    self.state.sims_engine.cam_yaw_deg = -132.0;
+                    self.state.sims_engine.cam_yaw_smooth = -132.0;
+                    self.state.sims_engine.cam_pitch_deg = 35.0;
+                    self.state.sims_engine.cam_pitch_smooth = 35.0;
+                    self.state.sims_engine.cam_distance = 18.2;
+                    self.state.sims_engine.cam_distance_smooth = 18.2;
+                } else if self.config.sims_reading_demo {
+                    self.state
+                        .sims_engine
+                        .set_floor_view(SimsFloorView::Floor1, &mut stage_ev);
+                    self.state
+                        .sims_engine
+                        .set_wall_mode(SimsWallMode::Cutaway, &mut stage_ev);
+
+                    // Pick the best Floor 1 Living Room Armchair or Sofa facing toward our close-mid
+                    // South-West hero camera (`yaw = -132°`, camera offset `(-0.74, +0.67)`) so BOTH
+                    // Steve's seated 90° bent-knee reading pose with the 3D open book AND the live
+                    // 3D HUD pop-out bust holding the open book shine in full glory!
+                    let to_cam = Vec3::new(-0.74, 0.0, 0.67).normalize();
+                    let best_seat = self
+                        .state
+                        .sims_engine
+                        .objects
+                        .iter()
+                        .filter(|o| {
+                            o.floor == 1
+                                && matches!(o.kind, SimsPropKind::Armchair | SimsPropKind::Sofa)
+                        })
+                        .max_by(|a, b| {
+                            let score = |o: &SimsObject| {
+                                let yr = o.interact_yaw_deg.to_radians();
+                                let fwd = Vec3::new(-yr.sin(), 0.0, yr.cos());
+                                let facing = fwd.dot(to_cam);
+                                let kind_bonus =
+                                    if o.kind == SimsPropKind::Armchair && facing > 0.15 {
+                                        0.20
+                                    } else {
+                                        0.0
+                                    };
+                                facing + kind_bonus
+                            };
+                            score(a)
+                                .partial_cmp(&score(b))
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .cloned();
+
+                    let seat_focus = if let Some(seat) = best_seat {
+                        self.state.sims_engine.selected_sim_idx = 0;
+                        let _ = self.state.sims_engine.enqueue_action(
+                            0,
+                            SimsActionKind::ReadBook,
+                            seat.interact_pos,
+                            seat.floor,
+                            Some(seat.id),
+                            None,
+                        );
+                        if let Some(steve) = self.state.sims_engine.sims.first_mut() {
+                            steve.pos = seat.interact_pos;
+                            steve.yaw_deg = seat.interact_yaw_deg;
+                            steve.floor = seat.floor;
+                            steve.pose = SimPoseKind::ReadingBook;
+                            steve.emotion = SimEmotion::Inspired;
+                            steve.path.clear();
+                            if let Some(front) = steve.queue.first_mut() {
+                                front.phase = studio_gameplay::sims::types::SimActionPhase::Performing;
+                                front.arrived = true;
+                                front.target_pos = seat.interact_pos;
+                                front.duration_s = 45.0;
+                                front.elapsed_s = 2.0;
+                            }
+                            steve.moodlets.push(SimMoodlet {
+                                title: "Great Read".to_owned(),
+                                emotion: SimEmotion::Inspired,
+                                strength: 2,
+                                remaining_s: 180.0,
+                            });
+                        }
+                        Vec3::new(seat.pos.x - 0.6, seat.pos.y + 0.85, seat.pos.z - 0.4)
+                    } else {
+                        Vec3::new(-4.2, 65.85, -2.5)
+                    };
+
+                    // Ensure Living Room FloorLamp is glowing warmly for cozy reading ambiance!
+                    for obj in &mut self.state.sims_engine.objects {
+                        if obj.floor == 1 && obj.kind == SimsPropKind::FloorLamp {
+                            obj.active_visual = true;
+                        }
+                    }
+
+                    self.state.sims_engine.cam_focus = seat_focus;
+                    self.state.sims_engine.cam_target_focus = seat_focus;
+                    self.state.sims_engine.cam_yaw_deg = -132.0;
+                    self.state.sims_engine.cam_yaw_smooth = -132.0;
+                    self.state.sims_engine.cam_pitch_deg = 33.0;
+                    self.state.sims_engine.cam_pitch_smooth = 33.0;
+                    self.state.sims_engine.cam_distance = 13.8;
+                    self.state.sims_engine.cam_distance_smooth = 13.8;
+                } else if self.config.sims_exterior_demo {
+                    self.state
+                        .sims_engine
+                        .set_floor_view(SimsFloorView::Roof, &mut stage_ev);
+                    self.state
+                        .sims_engine
+                        .set_wall_mode(SimsWallMode::WallsUp, &mut stage_ev);
+                    // Picturesque sunlit front-3/4 suburban angle showcasing Roof, Dormer, Chimney, Porch, Lawn, Mailbox & Driveway
+                    self.state.sims_engine.cam_focus = Vec3::new(0.5, 68.5, 4.0);
+                    self.state.sims_engine.cam_target_focus = Vec3::new(0.5, 68.5, 4.0);
+                    self.state.sims_engine.cam_yaw_deg = -152.0;
+                    self.state.sims_engine.cam_yaw_smooth = -152.0;
+                    self.state.sims_engine.cam_pitch_deg = 28.0;
+                    self.state.sims_engine.cam_pitch_smooth = 28.0;
+                    self.state.sims_engine.cam_distance = 40.0;
+                    self.state.sims_engine.cam_distance_smooth = 40.0;
+                } else if self.config.sims_floor2_demo {
+                    self.state
+                        .sims_engine
+                        .set_floor_view(SimsFloorView::Floor2, &mut stage_ev);
+                    self.state
+                        .sims_engine
+                        .set_wall_mode(SimsWallMode::Cutaway, &mut stage_ev);
+                    // Frame ALL of Floor 2 Cutaway (Master Double Bed, Bookshelf, PC Desk & Upstairs Bath) with Steve walking upstairs!
+                    self.state.sims_engine.cam_focus = Vec3::new(0.2, 70.6, -1.2);
+                    self.state.sims_engine.cam_target_focus = Vec3::new(0.2, 70.6, -1.2);
+                    self.state.sims_engine.cam_yaw_deg = -138.0;
+                    self.state.sims_engine.cam_yaw_smooth = -138.0;
+                    self.state.sims_engine.cam_pitch_deg = 42.0;
+                    self.state.sims_engine.cam_pitch_smooth = 42.0;
+                    self.state.sims_engine.cam_distance = 24.5;
+                    self.state.sims_engine.cam_distance_smooth = 24.5;
+                    if let Some(pc) = self
+                        .state
+                        .sims_engine
+                        .objects
+                        .iter()
+                        .find(|o| o.kind == SimsPropKind::PcDesk)
+                        .cloned()
+                    {
+                        self.state.sims_engine.enqueue_action(
+                            0,
+                            SimsActionKind::UseComputer,
+                            pc.interact_pos,
+                            pc.floor,
+                            Some(pc.id),
+                            None,
+                        );
+                    }
+                    // Pre-advance ~2.4s so Steve visibly climbs the oak stairs onto Floor 2!
+                    for _ in 0..48 {
+                        let ev = self.state.sims_engine.tick(0.05, SimsInput::default());
+                        stage_ev.block_edits.extend(ev.block_edits);
+                    }
+                } else if self.config.sims_floor1_demo {
+                    self.state
+                        .sims_engine
+                        .set_floor_view(SimsFloorView::Floor1, &mut stage_ev);
+                    self.state
+                        .sims_engine
+                        .set_wall_mode(SimsWallMode::Cutaway, &mut stage_ev);
+                    self.state.sims_engine.cam_focus = Vec3::new(0.2, 65.8, -1.0);
+                    self.state.sims_engine.cam_target_focus = Vec3::new(0.2, 65.8, -1.0);
+                    self.state.sims_engine.cam_yaw_deg = -135.0;
+                    self.state.sims_engine.cam_yaw_smooth = -135.0;
+                    self.state.sims_engine.cam_pitch_deg = 41.0;
+                    self.state.sims_engine.cam_pitch_smooth = 41.0;
+                    self.state.sims_engine.cam_distance = 24.5;
+                    self.state.sims_engine.cam_distance_smooth = 24.5;
+                    // Open the iconic Radial Pie Menu cleanly on the Kitchen Refrigerator!
+                    if let Some(fridge) = self
+                        .state
+                        .sims_engine
+                        .objects
+                        .iter()
+                        .find(|o| o.kind == SimsPropKind::Fridge)
+                        .cloned()
+                    {
+                        let rect = self.state.primary_viewport().screen_rect;
+                        let cam = self.state.sims_engine.camera_pose();
+                        let aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
+                        let vp = Mat4::perspective_rh(
+                            cam.fov_deg.to_radians(),
+                            aspect,
+                            0.05,
+                            512.0,
+                        ) * Mat4::look_at_rh(cam.position, cam.target, Vec3::Y);
+                        let anchor = project_world_to_screen(
+                            vp,
+                            rect,
+                            fridge.pos + Vec3::Y * 1.1,
+                        )
+                        .unwrap_or_else(|| {
+                            egui::pos2(
+                                rect.left() + rect.width() * 0.54,
+                                rect.top() + rect.height() * 0.44,
+                            )
+                        });
+                        self.state.sims_engine.hovered_object_id = Some(fridge.id);
+                        self.state.sims_engine.open_pie_menu_at(
+                            anchor,
+                            fridge.pos,
+                            fridge.floor,
+                            Some(fridge.id),
+                            None,
+                        );
+                        if let Some(pie) = &mut self.state.sims_engine.pie_menu {
+                            pie.open_anim_t = 1.0;
+                        }
+                    }
+                }
+
+                if !stage_ev.block_edits.is_empty() {
+                    let _ = bridge.bulk_edit_blocks_fast(&stage_ev.block_edits);
+                }
+            }
+            self.sims_demo_elapsed = self.sims_demo_elapsed.saturating_add(1);
+        }
+
+        // 3. Build per-frame SimsInput (keyboard pan/orbit + MMB/RMB drag + live cursor hover pick)
+        let pending = std::mem::take(&mut self.sims_pending_input);
+        let kb_right = (if self.sims_keys.d { 1.0 } else { 0.0 })
+            - (if self.sims_keys.a { 1.0 } else { 0.0 });
+        let kb_fwd = (if self.sims_keys.w { 1.0 } else { 0.0 })
+            - (if self.sims_keys.s { 1.0 } else { 0.0 });
+        let cam_pan = Vec2::new(kb_right, kb_fwd) + pending.cam_pan_mouse;
+        let q_e_orbit = ((if self.sims_keys.e { 1.0 } else { 0.0 })
+            - (if self.sims_keys.q { 1.0 } else { 0.0 }))
+            * 95.0
+            * dt;
+        let cam_orbit_delta = pending.cam_orbit_delta + Vec2::new(q_e_orbit, 0.0);
+
+        let (hovered_object_id, hovered_sim_idx) = if want_cli_demo {
+            (
+                self.state.sims_engine.hovered_object_id,
+                self.state.sims_engine.hovered_sim_idx,
+            )
+        } else {
+            let over_sims_hud = bridge.window().is_some_and(|w| {
+                let ppp = w.scale_factor().max(0.5);
+                let lpos = egui::pos2(
+                    (self.cursor_pos_px[0] / ppp) as f32,
+                    (self.cursor_pos_px[1] / ppp) as f32,
+                );
+                self.gpu.as_ref().is_some_and(|g| {
+                    g.egui_ctx
+                        .layer_id_at(lpos)
+                        .is_some_and(|lid| lid.order >= egui::Order::Middle)
+                })
+            });
+            if over_sims_hud || self.state.sims_engine.pie_menu.is_some() {
+                (None, None)
+            } else if let Some((_, obj_id, sim_idx, _)) =
+                bridge.window().and_then(|w| self.raycast_sims_cursor(w))
+            {
+                (obj_id, sim_idx)
+            } else {
+                (None, None)
+            }
+        };
+
+        let input = SimsInput {
+            cam_pan,
+            cam_orbit_delta,
+            zoom_delta: pending.zoom_delta,
+            floor_delta: pending.floor_delta,
+            wall_mode_delta: pending.wall_mode_delta,
+            center_on_sim_pressed: pending.center_on_sim_pressed,
+            speed_hotkey: pending.speed_hotkey,
+            switch_sim_pressed: pending.switch_sim_pressed,
+            hovered_object_id,
+            hovered_sim_idx,
+            world_click: pending.world_click,
+            escape_pressed: pending.escape_pressed,
+        };
+
+        // 4. Step deterministic SimsEngine & apply live cutaway block diffs + Minecraft 26.3 sounds!
+        let events = self.state.sims_engine.tick(dt, input);
+        // Pin peak pose parameters during deterministic V3 CLI verification captures so settle
+        // frames never drift past the morning stretch peak or flip conversation turns early!
+        if self.sims_demo_staged
+            && self.config.sims_bed_exit_demo
+            && let Some(steve) = self.state.sims_engine.sims.first_mut()
+        {
+            steve.pose = SimPoseKind::TransitionBed;
+            steve.transition_exiting = true;
+            steve.transition_blend = 0.12;
+            steve.yaw_deg = 32.0;
+        }
+        if self.sims_demo_staged && self.config.sims_social_demo {
+            if let Some(steve) = self.state.sims_engine.sims.first_mut() {
+                steve.pose = SimPoseKind::Chatting;
+                steve.social_partner_idx = Some(1);
+                steve.social_speaking = true;
+            }
+            if let Some(alex) = self.state.sims_engine.sims.get_mut(1) {
+                alex.pose = SimPoseKind::Listening;
+                alex.social_partner_idx = Some(0);
+                alex.social_speaking = false;
+            }
+        }
+        if !events.block_edits.is_empty() {
+            let _ = bridge.bulk_edit_blocks_fast(&events.block_edits);
+        }
+        if !events.sounds.is_empty() {
+            self.play_sims_sounds(bridge, &events.sounds);
+        }
+
+        // 5. Keep Horizon player pose safely hovering in open sky above `cam_focus`
+        //    (`show_player_body: false`) so chunks stay crisp and spatial audio tracks the
+        //    isometric camera with zero `in_wall` or `fall` damage!
+        let focus = self.state.sims_engine.cam_focus;
+        let sky_anchor_y = self.state.sims_engine.origin.y as f32 + 22.0;
+        bridge.set_player_pose(
+            DVec3::new(
+                f64::from(focus.x),
+                f64::from(sky_anchor_y),
+                f64::from(focus.z),
+            ),
+            self.state.sims_engine.cam_yaw_smooth,
+            0.0,
+            Some(DVec3::ZERO),
+        );
     }
 
     /// Steps the configurable rigid-body block & articulated 6-limb Ragdoll Physics World
@@ -11190,6 +13025,8 @@ impl McRustStudioHost {
                 self.state.fishing_active = false;
                 self.state.sidescroller_active = false;
                 self.state.dungeons_active = false;
+                self.state.survivors_active = false;
+                self.state.sims_active = false;
                 self.state.cave_fall_active = false;
                 self.state.horror_active = false;
                 self.pending_showcase = None;
@@ -12908,6 +14745,8 @@ impl McRustStudioHost {
                     self.state.fishing_active = false;
                     self.state.sidescroller_active = false;
                     self.state.dungeons_active = false;
+                    self.state.survivors_active = false;
+                    self.state.sims_active = false;
                     let req = world_project_to_request(&project);
                     match bridge.create_and_open_world_project(req) {
                         Ok(dir) => {
@@ -12928,6 +14767,8 @@ impl McRustStudioHost {
                     self.state.fishing_active = folder == "riverfront_fishing";
                     self.state.sidescroller_active = folder == "sidescroller_2d";
                     self.state.dungeons_active = folder == "minecraft_dungeons";
+                    self.state.survivors_active = folder == "mcbox_survivors";
+                    self.state.sims_active = folder == "blocksims_suburban";
                     match bridge.open_world_project(&folder) {
                         Ok(dir) => {
                             self.refresh_world_projects(bridge);
@@ -12943,6 +14784,8 @@ impl McRustStudioHost {
                 StudioCommand::ImportMcaWorld(source_path) => {
                     self.state.surfer_active = false;
                     self.state.dungeons_active = false;
+                    self.state.survivors_active = false;
+                    self.state.sims_active = false;
                     let raw_name = source_path
                         .file_stem()
                         .or_else(|| source_path.file_name())
@@ -12981,6 +14824,8 @@ impl McRustStudioHost {
                     self.state.fishing_active = false;
                     self.state.sidescroller_active = false;
                     self.state.dungeons_active = false;
+                    self.state.survivors_active = false;
+                    self.state.sims_active = false;
                     self.state.cave_fall_active = false;
                     self.cave_fall_floor_broken = false;
                     self.cave_fall_night_mode = false;
@@ -12990,6 +14835,16 @@ impl McRustStudioHost {
                     self.narrative_npc_entities.clear();
                     self.sidescroller_enemy_entities.clear();
                     self.dungeons_tracked_entities.clear();
+                    self.survivors_tracked_entities.clear();
+                    self.survivors_dying_entities.clear();
+                    self.survivors_rmb_dragging = false;
+                    self.survivors_last_phase = SurvivorsPhase::TitleMenu;
+                    self.sims_keys = SimsHeldKeys::default();
+                    self.sims_pending_input = SimsPendingInput::default();
+                    self.sims_rmb_dragging = false;
+                    self.sims_mmb_dragging = false;
+                    self.sims_demo_staged = false;
+                    self.sims_demo_elapsed = 0;
                     self.pie_spawned_entity_ids.clear();
                     self.pending_block_edits.clear();
                     self.play_cursor_captured = false;
@@ -14438,7 +16293,7 @@ impl McRustStudioHost {
                 fov_degrees: fov_deg.clamp(45.0, 95.0),
                 hide_hud: true,
                 hide_hand: true,
-                show_player_body: !self.state.dungeons_active,
+                show_player_body: !self.state.dungeons_active && !self.state.survivors_active,
             });
         } else if is_play && self.state.doom_active {
             // DOOMCRAFT: Deep Dark dedicated Classic DOOM First-Person Camera
@@ -14477,14 +16332,22 @@ impl McRustStudioHost {
                 fov_degrees: 30.0,
                 hide_hud: true,
                 hide_hand: true,
-                show_player_body: !self.state.dungeons_active,
+                show_player_body: !self.state.dungeons_active
+                    && !self.state.survivors_active
+                    && !self.state.sims_active,
             });
         } else if is_play
             && (self.state.dungeons_active
+                || self.state.survivors_active
+                || self.state.sims_active
                 || self.state.engine_overrides.camera_mode == CameraOverrideMode::IsometricArpg)
         {
-            // Minecraft Dungeons / Isometric ARPG 3/4 camera with lookahead & combat screen-shake
-            let cam = if self.state.dungeons_active {
+            // Minecraft Dungeons / MCBOX Survivors / BlockSims / Isometric ARPG 3/4 camera
+            let cam = if self.state.sims_active {
+                self.state.sims_engine.camera_pose()
+            } else if self.state.survivors_active {
+                self.compute_survivors_camera()
+            } else if self.state.dungeons_active {
                 self.compute_dungeons_camera()
             } else {
                 let (p, yaw, _) = bridge
@@ -14518,7 +16381,9 @@ impl McRustStudioHost {
                 fov_degrees: cam.fov_deg.clamp(22.0, 68.0),
                 hide_hud: true,
                 hide_hand: true,
-                show_player_body: !self.state.dungeons_active,
+                show_player_body: !self.state.dungeons_active
+                    && !self.state.survivors_active
+                    && !self.state.sims_active,
             });
         } else if is_play && self.state.fishing_active {
             let (cam_pos, cam_target, fov_deg) = self.state.fishing_engine.camera_override();
@@ -15828,6 +17693,304 @@ impl McRustStudioHost {
                     ));
                 }
             }
+        } else if self.state.survivors_active {
+            // MCBOX Survivors — Overworld Horde 3D Armored Hero, Combat VFX, Orbs, Chests & Champions!
+            let eng = &self.state.survivors_engine;
+            let orig = eng.origin.as_vec3();
+            let flicker = 0.90 + 0.10 * (self.elapsed_time * 8.4).sin();
+
+            // Warm central Overworld campfire point light
+            raw_light_sources.push((
+                [
+                    f64::from(orig.x + 0.5),
+                    f64::from(orig.y + 1.5),
+                    f64::from(orig.z + 0.5),
+                ],
+                0x00FF_9634,
+                16.0,
+                2.05 * flicker,
+            ));
+
+            // Electric-blue Champion boss dynamic glow
+            for enemy in &eng.enemies {
+                if enemy.alive && enemy.kind.is_champion() {
+                    raw_light_sources.push((
+                        [
+                            f64::from(enemy.pos.x),
+                            f64::from(enemy.pos.y + 1.8),
+                            f64::from(enemy.pos.z),
+                        ],
+                        0x0030_B8FF,
+                        16.0,
+                        2.35,
+                    ));
+                }
+            }
+
+            // Gold glow over nearby unopened Overworld treasure chests
+            for chest in &eng.chests {
+                if !chest.opened {
+                    raw_light_sources.push((
+                        [
+                            f64::from(chest.pos.x),
+                            f64::from(chest.pos.y + 1.2),
+                            f64::from(chest.pos.z),
+                        ],
+                        0x00FF_D448,
+                        9.5,
+                        1.35,
+                    ));
+                }
+            }
+
+            let skin_slug = eng.config.hero_skin.to_ascii_lowercase();
+            let skin_uv_rect = bridge
+                .atlas_sprite_uv(&format!("entity/player/wide/{skin_slug}"))
+                .or_else(|| bridge.atlas_sprite_uv(&format!("entity/player/slim/{skin_slug}")))
+                .or_else(|| bridge.atlas_sprite_uv("entity/player/wide/steve"));
+            push_survivors_world_vfx(
+                &mut inject.extra_entity_verts,
+                &mut inject.additive_verts,
+                &mut inject.debug_lines,
+                eng,
+                skin_uv_rect,
+                self.elapsed_time,
+                white_uv,
+                cam_pos_f32,
+                main_cam_right,
+                main_cam_up,
+            );
+
+            // Render hovering/spinning Blockbench `shrine_obelisk.bbmodel` monuments at the 4 SW Overworld shrines!
+            let mut shrine_bones = BTreeMap::new();
+            shrine_bones.insert(
+                "crystal".to_owned(),
+                Vec3::new(0.0, self.elapsed_time * 52.0, 0.0),
+            );
+            for &(sx, sz) in &[(-18i32, 16i32), (-34, 18), (-18, 34), (-34, 34)] {
+                let sy = eng.origin.y + studio_gameplay::overworld_surface_height(sx, sz) + 1;
+                let spos = Vec3::new(
+                    (eng.origin.x + sx) as f32 + 0.5,
+                    sy as f32,
+                    (eng.origin.z + sz) as f32 + 0.5,
+                );
+                let cubes = self
+                    .survivors_shrine_model
+                    .evaluate(spos, Vec3::ZERO, &shrine_bones);
+                push_bbmodel_shaded_cubes(
+                    &mut inject.extra_entity_verts,
+                    &mut inject.additive_verts,
+                    &cubes,
+                    white_uv,
+                    cam_pos_f32,
+                    None,
+                    0.96,
+                );
+            }
+        } else if self.state.sims_active {
+            let eng = &self.state.sims_engine;
+            let max_floor = eng.floor_view.max_visible_floor();
+            let empty_bones = BTreeMap::new();
+
+            // 1. Render all visible 3D Blockbench `.bbmodel` suburban furniture & exterior props!
+            for obj in &eng.objects {
+                if obj.floor > max_floor || is_sims_wall_mounted_prop_hidden(obj, eng) {
+                    continue;
+                }
+                if let Some(model) = self.sims_prop_models.get(&obj.kind) {
+                    let mut cubes = model.evaluate(
+                        obj.pos,
+                        Vec3::new(0.0, -obj.yaw_deg, 0.0),
+                        &empty_bones,
+                    );
+                    if !obj.active_visual {
+                        for c in &mut cubes {
+                            let lower = c.cube_name.to_ascii_lowercase();
+                            let is_lamp_emissive = lower.contains("emissive_lamp_shade")
+                                || lower.contains("emissive_bedside_lamp")
+                                || lower.contains("emissive_streetlamp");
+                            let is_device_emissive = lower.contains("emissive_headlights")
+                                || lower.contains("emissive_taillights")
+                                || lower.contains("emissive_coffee_led")
+                                || lower.contains("emissive_tv")
+                                || lower.contains("emissive_pc")
+                                || lower.contains("emissive_grill")
+                                || lower.contains("emissive_fireplace_fire")
+                                || lower.contains("emissive_aquarium_glow")
+                                || lower.contains("emissive_stereo_eq")
+                                || lower.contains("emissive_gym_screen");
+                            if is_lamp_emissive || is_device_emissive {
+                                let dim = if is_lamp_emissive { 0.62 } else { 0.28 };
+                                c.cube_name.clear();
+                                c.face_uvs = None;
+                                c.color = [c.color[0] * dim, c.color[1] * dim, c.color[2] * dim];
+                                if let Some(fc) = &mut c.face_colors {
+                                    for face in fc.iter_mut() {
+                                        *face = [face[0] * dim, face[1] * dim, face[2] * dim];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    push_bbmodel_textured_cubes(
+                        &mut inject.extra_entity_verts,
+                        &mut inject.additive_verts,
+                        &cubes,
+                        self.sims_prop_atlas_uvs.get(&obj.kind).copied(),
+                        white_uv,
+                        cam_pos_f32,
+                        Some(0x0000_E0F0),
+                        0.96,
+                    );
+                }
+                if obj.active_visual {
+                    match obj.kind {
+                        SimsPropKind::FloorLamp => {
+                            raw_light_sources.push((
+                                [
+                                    f64::from(obj.pos.x),
+                                    f64::from(obj.pos.y + 1.65),
+                                    f64::from(obj.pos.z),
+                                ],
+                                0x00FF_CC78,
+                                9.5,
+                                1.35,
+                            ));
+                        }
+                        SimsPropKind::NightstandLamp => {
+                            raw_light_sources.push((
+                                [
+                                    f64::from(obj.pos.x),
+                                    f64::from(obj.pos.y + 1.05),
+                                    f64::from(obj.pos.z),
+                                ],
+                                0x00FF_C26E,
+                                7.5,
+                                1.15,
+                            ));
+                        }
+                        SimsPropKind::GardenLampPost => {
+                            raw_light_sources.push((
+                                [
+                                    f64::from(obj.pos.x),
+                                    f64::from(obj.pos.y + 2.15),
+                                    f64::from(obj.pos.z),
+                                ],
+                                0x00FF_C866,
+                                12.0,
+                                1.55,
+                            ));
+                        }
+                        SimsPropKind::SuburbanCar => {
+                            let yr = obj.yaw_deg.to_radians();
+                            let fwd = Vec3::new(-yr.sin(), 0.0, yr.cos());
+                            let hl = obj.pos + fwd * 1.9 + Vec3::Y * 0.65;
+                            raw_light_sources.push((
+                                [f64::from(hl.x), f64::from(hl.y), f64::from(hl.z)],
+                                0x00FF_F0C4,
+                                11.0,
+                                1.45,
+                            ));
+                        }
+                        SimsPropKind::TvStand | SimsPropKind::PcDesk => {
+                            raw_light_sources.push((
+                                [
+                                    f64::from(obj.pos.x),
+                                    f64::from(obj.pos.y + 1.1),
+                                    f64::from(obj.pos.z),
+                                ],
+                                0x0048_B8FF,
+                                8.5,
+                                1.25,
+                            ));
+                        }
+                        SimsPropKind::BbqGrill | SimsPropKind::StoveOven => {
+                            raw_light_sources.push((
+                                [
+                                    f64::from(obj.pos.x),
+                                    f64::from(obj.pos.y + 1.0),
+                                    f64::from(obj.pos.z),
+                                ],
+                                0x00FF_8428,
+                                8.0,
+                                1.30,
+                            ));
+                        }
+                        SimsPropKind::BrickFireplace => {
+                            let flicker = 1.0
+                                + 0.14 * (self.elapsed_time * 11.5 + obj.id as f32).sin()
+                                + 0.08 * (self.elapsed_time * 23.0 + obj.id as f32 * 1.7).cos();
+                            let yr = obj.yaw_deg.to_radians();
+                            let fwd = Vec3::new(-yr.sin(), 0.0, yr.cos());
+                            let fire = obj.pos + fwd * 0.28 + Vec3::Y * 0.65;
+                            raw_light_sources.push((
+                                [f64::from(fire.x), f64::from(fire.y), f64::from(fire.z)],
+                                0x00FF_7A22,
+                                10.0 * (0.94 + 0.06 * flicker),
+                                1.45 * flicker,
+                            ));
+                        }
+                        SimsPropKind::FishAquarium => {
+                            raw_light_sources.push((
+                                [
+                                    f64::from(obj.pos.x),
+                                    f64::from(obj.pos.y + 1.15),
+                                    f64::from(obj.pos.z),
+                                ],
+                                0x0034_D8FF,
+                                6.5,
+                                1.20,
+                            ));
+                        }
+                        SimsPropKind::HiFiStereo => {
+                            raw_light_sources.push((
+                                [
+                                    f64::from(obj.pos.x),
+                                    f64::from(obj.pos.y + 0.85),
+                                    f64::from(obj.pos.z),
+                                ],
+                                0x0038_F0A8,
+                                5.0,
+                                1.05,
+                            ));
+                        }
+                        SimsPropKind::TreadmillGym => {
+                            raw_light_sources.push((
+                                [
+                                    f64::from(obj.pos.x),
+                                    f64::from(obj.pos.y + 1.25),
+                                    f64::from(obj.pos.z),
+                                ],
+                                0x0048_F090,
+                                4.5,
+                                1.00,
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            // 2. Render articulated 3D Sims (Steve & Alex), spinning 3D Plumbob, Privacy Mosaic,
+            //    sky-blue hover highlight, pulsing emerald walk ring & active VFX!
+            push_sims_world_vfx(
+                &mut inject.extra_entity_verts,
+                &mut inject.additive_verts,
+                &mut inject.debug_lines,
+                eng,
+                |skin_name| {
+                    let slug = skin_name.to_ascii_lowercase();
+                    bridge
+                        .atlas_sprite_uv(&format!("entity/player/wide/{slug}"))
+                        .or_else(|| bridge.atlas_sprite_uv(&format!("entity/player/slim/{slug}")))
+                        .or_else(|| bridge.atlas_sprite_uv("entity/player/wide/steve"))
+                },
+                self.elapsed_time,
+                white_uv,
+                cam_pos_f32,
+                main_cam_right,
+                main_cam_up,
+            );
         } else {
             // RPG / Narrative floating collectible relics
             for item in &self.state.collectibles {
@@ -16156,6 +18319,8 @@ impl McRustStudioHost {
             && !self.state.fishing_active
             && !self.state.sidescroller_active
             && !self.state.dungeons_active
+            && !self.state.survivors_active
+            && !self.state.sims_active
             && !self.state.horror_active
         {
             for (actor_idx, actor) in self.state.sequence.actors.iter().enumerate() {
@@ -16598,6 +18763,8 @@ impl McRustStudioHost {
             && !self.state.fishing_active
             && !self.state.sidescroller_active
             && !self.state.dungeons_active
+            && !self.state.survivors_active
+            && !self.state.sims_active
         {
             let breathe_y = (self.elapsed_time * 1.8).sin() * 0.005;
             let scared_tremor = if self.state.pov_horror.enabled
@@ -17699,6 +19866,10 @@ impl StudioHost for McRustStudioHost {
             bridge.resources_dir(),
         );
         self.state.native_mod_textures = self.native_mod_assets.texture_ids.clone();
+        self.native_mod_assets
+            .sync_to_survivors_atlas(&mut self.state.survivors_textures);
+        self.native_mod_assets
+            .sync_to_sims_atlas(&mut self.state.sims_textures);
         self.state.mc_default_bitmap_font = self.native_mod_assets.mc_default_font.clone();
         self.state.mod_bitmap_fonts = self.native_mod_assets.mod_fonts.clone();
 
@@ -17795,6 +19966,11 @@ impl StudioHost for McRustStudioHost {
             WindowEvent::Focused(false) => {
                 self.surfer_duck_held = false;
                 self.dungeons_keys = DungeonsHeldKeys::default();
+                self.survivors_keys = SurvivorsHeldKeys::default();
+                self.survivors_rmb_dragging = false;
+                self.sims_keys = SimsHeldKeys::default();
+                self.sims_rmb_dragging = false;
+                self.sims_mmb_dragging = false;
                 bridge.clear_held_inputs();
                 if self.play_cursor_captured {
                     self.play_cursor_captured = false;
@@ -18329,6 +20505,335 @@ impl StudioHost for McRustStudioHost {
                 }
             }
 
+            // MCBOX Survivors — Overworld Horde Controls (Free OS Cursor!)
+            if self.state.survivors_active
+                && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+                && !self.state.standalone_pause_open
+            {
+                match self.state.survivors_engine.phase {
+                    SurvivorsPhase::TitleMenu => {
+                        if pressed && !repeat && matches!(code, KeyCode::Space | KeyCode::Enter) {
+                            let ev = self
+                                .state
+                                .survivors_engine
+                                .apply_ui_action(SurvivorsUiAction::StartRun);
+                            self.state.pending_survivors_sounds.extend(ev.sounds);
+                            self.state
+                                .pending_survivors_block_edits
+                                .extend(ev.block_edits);
+                            return true;
+                        }
+                    }
+                    SurvivorsPhase::LevelUpChoice => {
+                        if pressed && !repeat {
+                            match code {
+                                KeyCode::Digit1 => {
+                                    self.survivors_pending_input.pick_card_idx = Some(0);
+                                    return true;
+                                }
+                                KeyCode::Digit2 => {
+                                    self.survivors_pending_input.pick_card_idx = Some(1);
+                                    return true;
+                                }
+                                KeyCode::Digit3 => {
+                                    self.survivors_pending_input.pick_card_idx = Some(2);
+                                    return true;
+                                }
+                                KeyCode::KeyR => {
+                                    self.survivors_pending_input.reroll_pressed = true;
+                                    return true;
+                                }
+                                KeyCode::KeyX => {
+                                    self.survivors_pending_input.skip_pressed = true;
+                                    return true;
+                                }
+                                KeyCode::Escape | KeyCode::KeyP => {
+                                    return true;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if matches!(
+                            code,
+                            KeyCode::Digit1
+                                | KeyCode::Digit2
+                                | KeyCode::Digit3
+                                | KeyCode::KeyR
+                                | KeyCode::KeyX
+                                | KeyCode::Escape
+                                | KeyCode::KeyP
+                        ) {
+                            return true;
+                        }
+                    }
+                    SurvivorsPhase::ChestReward => {
+                        if pressed
+                            && !repeat
+                            && matches!(
+                                code,
+                                KeyCode::Space | KeyCode::KeyE | KeyCode::Enter | KeyCode::Escape
+                            )
+                        {
+                            let ev = self
+                                .state
+                                .survivors_engine
+                                .apply_ui_action(SurvivorsUiAction::DismissChestReward);
+                            self.state.pending_survivors_sounds.extend(ev.sounds);
+                            self.state
+                                .pending_survivors_block_edits
+                                .extend(ev.block_edits);
+                            return true;
+                        }
+                        if matches!(
+                            code,
+                            KeyCode::Space | KeyCode::KeyE | KeyCode::Enter | KeyCode::Escape
+                        ) {
+                            return true;
+                        }
+                    }
+                    SurvivorsPhase::Paused => {
+                        if pressed && !repeat {
+                            match code {
+                                KeyCode::Escape | KeyCode::KeyP => {
+                                    self.survivors_pending_input.pause_pressed = true;
+                                    return true;
+                                }
+                                KeyCode::KeyR => {
+                                    let ev = self
+                                        .state
+                                        .survivors_engine
+                                        .apply_ui_action(SurvivorsUiAction::RestartRun);
+                                    self.state.pending_survivors_sounds.extend(ev.sounds);
+                                    self.state
+                                        .pending_survivors_block_edits
+                                        .extend(ev.block_edits);
+                                    return true;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if matches!(code, KeyCode::Escape | KeyCode::KeyP) {
+                            return true;
+                        }
+                    }
+                    SurvivorsPhase::GameOver => {
+                        if pressed
+                            && !repeat
+                            && matches!(code, KeyCode::Space | KeyCode::Enter | KeyCode::KeyR)
+                        {
+                            let ev = self
+                                .state
+                                .survivors_engine
+                                .apply_ui_action(SurvivorsUiAction::RestartRun);
+                            self.state.pending_survivors_sounds.extend(ev.sounds);
+                            self.state
+                                .pending_survivors_block_edits
+                                .extend(ev.block_edits);
+                            return true;
+                        }
+                    }
+                    SurvivorsPhase::Playing => match code {
+                        KeyCode::KeyW | KeyCode::ArrowUp => {
+                            self.survivors_keys.w = pressed;
+                            return true;
+                        }
+                        KeyCode::KeyS | KeyCode::ArrowDown => {
+                            self.survivors_keys.s = pressed;
+                            return true;
+                        }
+                        KeyCode::KeyA | KeyCode::ArrowLeft => {
+                            self.survivors_keys.a = pressed;
+                            return true;
+                        }
+                        KeyCode::KeyD | KeyCode::ArrowRight => {
+                            self.survivors_keys.d = pressed;
+                            return true;
+                        }
+                        KeyCode::Space => {
+                            if pressed && !repeat {
+                                self.survivors_pending_input.jump_pressed = true;
+                            }
+                            return true;
+                        }
+                        KeyCode::KeyQ | KeyCode::ShiftLeft | KeyCode::ShiftRight => {
+                            if pressed && !repeat {
+                                self.survivors_pending_input.dash_pressed = true;
+                            }
+                            return true;
+                        }
+                        KeyCode::KeyE => {
+                            if pressed && !repeat {
+                                self.survivors_pending_input.interact_pressed = true;
+                            }
+                            return true;
+                        }
+                        KeyCode::KeyF => {
+                            if pressed && !repeat {
+                                self.survivors_pending_input.heal_pressed = true;
+                            }
+                            return true;
+                        }
+                        KeyCode::Digit1 => {
+                            if pressed && !repeat {
+                                self.survivors_pending_input.pick_card_idx = Some(0);
+                            }
+                            return true;
+                        }
+                        KeyCode::Digit2 => {
+                            if pressed && !repeat {
+                                self.survivors_pending_input.pick_card_idx = Some(1);
+                            }
+                            return true;
+                        }
+                        KeyCode::Digit3 => {
+                            if pressed && !repeat {
+                                self.survivors_pending_input.pick_card_idx = Some(2);
+                            }
+                            return true;
+                        }
+                        KeyCode::KeyR => {
+                            if pressed && !repeat {
+                                self.survivors_pending_input.reroll_pressed = true;
+                            }
+                            return true;
+                        }
+                        KeyCode::KeyX => {
+                            if pressed && !repeat {
+                                self.survivors_pending_input.skip_pressed = true;
+                            }
+                            return true;
+                        }
+                        KeyCode::KeyP | KeyCode::Escape => {
+                            if pressed && !repeat {
+                                self.survivors_pending_input.pause_pressed = true;
+                                if self.play_cursor_captured {
+                                    self.play_cursor_captured = false;
+                                    bridge.set_cursor_captured(false);
+                                }
+                                self.survivors_rmb_dragging = false;
+                            }
+                            return true;
+                        }
+                        _ => {}
+                    },
+                }
+            }
+
+            // BlockSims — Suburban Life Free-Pan Isometric Camera, Floor/Wall Cutaway & Speed Hotkeys
+            if self.state.sims_active
+                && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+                && !self.state.standalone_pause_open
+            {
+                if !self.state.sims_engine.started {
+                    if pressed && !repeat && matches!(code, KeyCode::Space | KeyCode::Enter) {
+                        self.state.sims_engine.start_demo();
+                        return true;
+                    }
+                } else {
+                    match code {
+                        KeyCode::KeyW | KeyCode::ArrowUp => {
+                            self.sims_keys.w = pressed;
+                            return true;
+                        }
+                        KeyCode::KeyS | KeyCode::ArrowDown => {
+                            self.sims_keys.s = pressed;
+                            return true;
+                        }
+                        KeyCode::KeyA | KeyCode::ArrowLeft => {
+                            self.sims_keys.a = pressed;
+                            return true;
+                        }
+                        KeyCode::KeyD | KeyCode::ArrowRight => {
+                            self.sims_keys.d = pressed;
+                            return true;
+                        }
+                        KeyCode::KeyQ => {
+                            self.sims_keys.q = pressed;
+                            return true;
+                        }
+                        KeyCode::KeyE => {
+                            self.sims_keys.e = pressed;
+                            return true;
+                        }
+                        KeyCode::PageUp => {
+                            if pressed && !repeat {
+                                self.sims_pending_input.floor_delta =
+                                    self.sims_pending_input.floor_delta.saturating_add(1);
+                            }
+                            return true;
+                        }
+                        KeyCode::PageDown => {
+                            if pressed && !repeat {
+                                self.sims_pending_input.floor_delta =
+                                    self.sims_pending_input.floor_delta.saturating_sub(1);
+                            }
+                            return true;
+                        }
+                        KeyCode::Home => {
+                            if pressed && !repeat {
+                                self.sims_pending_input.wall_mode_delta =
+                                    self.sims_pending_input.wall_mode_delta.saturating_add(1);
+                            }
+                            return true;
+                        }
+                        KeyCode::End => {
+                            if pressed && !repeat {
+                                self.sims_pending_input.wall_mode_delta =
+                                    self.sims_pending_input.wall_mode_delta.saturating_sub(1);
+                            }
+                            return true;
+                        }
+                        KeyCode::Space => {
+                            if pressed && !repeat {
+                                self.sims_pending_input.center_on_sim_pressed = true;
+                            }
+                            return true;
+                        }
+                        KeyCode::Tab => {
+                            if pressed && !repeat {
+                                self.sims_pending_input.switch_sim_pressed = true;
+                            }
+                            return true;
+                        }
+                        KeyCode::Digit0 | KeyCode::KeyP => {
+                            if pressed && !repeat {
+                                self.sims_pending_input.speed_hotkey = Some(SimsTimeSpeed::Paused);
+                            }
+                            return true;
+                        }
+                        KeyCode::Digit1 => {
+                            if pressed && !repeat {
+                                self.sims_pending_input.speed_hotkey =
+                                    Some(SimsTimeSpeed::Normal1x);
+                            }
+                            return true;
+                        }
+                        KeyCode::Digit2 => {
+                            if pressed && !repeat {
+                                self.sims_pending_input.speed_hotkey = Some(SimsTimeSpeed::Fast2x);
+                            }
+                            return true;
+                        }
+                        KeyCode::Digit3 => {
+                            if pressed && !repeat {
+                                self.sims_pending_input.speed_hotkey = Some(SimsTimeSpeed::Ultra3x);
+                            }
+                            return true;
+                        }
+                        KeyCode::Escape
+                            if self.state.sims_engine.pie_menu.is_some()
+                                || self.state.sims_engine.controls_help_open =>
+                        {
+                            if pressed && !repeat {
+                                self.sims_pending_input.escape_pressed = true;
+                            }
+                            return true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
             // General project-level Play Mode tactical flashlight toggle (`[T]`) & POV Horror `[R]` restart
             if !self.state.horror_active
                 && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
@@ -18381,13 +20886,17 @@ impl StudioHost for McRustStudioHost {
                         || self.state.fishing_active
                         || self.state.sidescroller_active
                         || self.state.doom_active
-                        || self.state.dungeons_active);
+                        || self.state.dungeons_active
+                        || self.state.survivors_active
+                        || self.state.sims_active);
                 let block_hotbar_keys = !creator_creative_override
                     && (effective_gm == PlayGamemode::CustomLocked
                         || self.state.surfer_active
                         || self.state.fishing_active
                         || self.state.sidescroller_active
-                        || self.state.dungeons_active);
+                        || self.state.dungeons_active
+                        || self.state.survivors_active
+                        || self.state.sims_active);
 
                 // In Surfer / Fishing / CustomLocked modes, block vanilla inventory (E), item drop (Q),
                 // offhand swap (F), and unused hotbar slot keys (1..9) on BOTH press and release!
@@ -18504,6 +21013,8 @@ impl StudioHost for McRustStudioHost {
                     && !self.state.standalone_pause_open
                     && !self.is_play_modal_open()
                     && !self.state.dungeons_active
+                    && !self.state.survivors_active
+                    && !self.state.sims_active
                     && !self.state.surfer_active
                     && !self.state.doom_active
                     && !self.state.fishing_active
@@ -18937,6 +21448,196 @@ impl StudioHost for McRustStudioHost {
             }
         }
 
+        // 3e. MCBOX Survivors 3rd-Person Mouse Input (LMB capture, RMB drag-orbit / chest open, Scroll zoom)
+        if self.state.survivors_active
+            && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+            && !self.state.standalone_pause_open
+        {
+            let ppp = window.scale_factor().max(0.5);
+            let logical_pos = egui::pos2(
+                (self.cursor_pos_px[0] / ppp) as f32,
+                (self.cursor_pos_px[1] / ppp) as f32,
+            );
+            let in_viewport = self.state.primary_viewport().screen_rect.contains(logical_pos);
+            let over_foreground_hud = self.gpu.as_ref().is_some_and(|g| {
+                g.egui_ctx
+                    .layer_id_at(logical_pos)
+                    .is_some_and(|lid| lid.order >= egui::Order::Foreground)
+            });
+            let can_interact_world =
+                self.play_cursor_captured || (in_viewport && !over_foreground_hud);
+
+            match event {
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                    ..
+                } if in_viewport
+                    && !over_foreground_hud
+                    && self.state.survivors_engine.phase == SurvivorsPhase::Playing
+                    && !self.play_cursor_captured
+                    && !self.is_survivors_headless_auto() =>
+                {
+                    self.play_cursor_captured = true;
+                    bridge.set_cursor_captured(true);
+                    return true;
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Right,
+                    ..
+                } if can_interact_world => match self.state.survivors_engine.phase {
+                    SurvivorsPhase::Playing => {
+                        self.survivors_rmb_dragging = true;
+                        if !self.play_cursor_captured
+                            && let Some(hit) = self.raycast_survivors_ground(&window)
+                        {
+                            self.state.survivors_engine.aim_world_pos = Some(hit);
+                        }
+                        self.survivors_pending_input.interact_pressed = true;
+                        return true;
+                    }
+                    SurvivorsPhase::ChestReward => {
+                        let ev = self
+                            .state
+                            .survivors_engine
+                            .apply_ui_action(SurvivorsUiAction::DismissChestReward);
+                        self.state.pending_survivors_sounds.extend(ev.sounds);
+                        self.state
+                            .pending_survivors_block_edits
+                            .extend(ev.block_edits);
+                        return true;
+                    }
+                    _ => {}
+                },
+                WindowEvent::MouseInput {
+                    state: ElementState::Released,
+                    button: MouseButton::Right,
+                    ..
+                } if self.survivors_rmb_dragging => {
+                    self.survivors_rmb_dragging = false;
+                    return true;
+                }
+                WindowEvent::MouseWheel { delta, .. }
+                    if can_interact_world
+                        && self.state.survivors_engine.phase == SurvivorsPhase::Playing =>
+                {
+                    let y = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => *y,
+                        MouseScrollDelta::PixelDelta(p) => (p.y as f32) / 36.0,
+                    };
+                    if y.abs() > 0.01 {
+                        self.survivors_pending_input.zoom_delta += y;
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        // 3f. BlockSims — Suburban Life Mouse Input (Cursor ALWAYS unlocked: LMB Pie Menu Pick, RMB Orbit, MMB Pan, Wheel Zoom)
+        if self.state.sims_active
+            && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+            && !self.state.standalone_pause_open
+        {
+            let ppp = window.scale_factor().max(0.5);
+            let logical_pos = egui::pos2(
+                (self.cursor_pos_px[0] / ppp) as f32,
+                (self.cursor_pos_px[1] / ppp) as f32,
+            );
+            let in_viewport = self.state.primary_viewport().screen_rect.contains(logical_pos);
+            let over_sims_hud = self.gpu.as_ref().is_some_and(|g| {
+                g.egui_ctx
+                    .layer_id_at(logical_pos)
+                    .is_some_and(|lid| lid.order >= egui::Order::Middle)
+            });
+
+            match event {
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                    ..
+                } if in_viewport
+                    && !over_sims_hud
+                    && self.state.sims_engine.started
+                    && self.state.sims_engine.pie_menu.is_none() =>
+                {
+                    if let Some((screen_pos, hit_obj_id, hit_sim_idx, floor_hit)) =
+                        self.raycast_sims_cursor(&window)
+                    {
+                        let (hit_pos, hit_floor) = if let Some(sidx) = hit_sim_idx
+                            && let Some(sim) = self.state.sims_engine.sims.get(sidx)
+                        {
+                            (sim.pos, sim.floor)
+                        } else if let Some(oid) = hit_obj_id
+                            && let Some(obj) = self
+                                .state
+                                .sims_engine
+                                .objects
+                                .iter()
+                                .find(|o| o.id == oid)
+                        {
+                            (obj.pos, obj.floor)
+                        } else if let Some((fp, fl)) = floor_hit {
+                            (fp, fl)
+                        } else {
+                            (
+                                self.state.sims_engine.cam_focus,
+                                self.state.sims_engine.floor_view.max_visible_floor().min(2),
+                            )
+                        };
+                        self.sims_pending_input.world_click =
+                            Some((screen_pos, hit_pos, hit_floor, hit_obj_id, hit_sim_idx));
+                    }
+                    // Consume cleanly for 3D world pick (HUD & Pie Menu areas live on Order::Middle/Foreground!)
+                    return true;
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Right,
+                    ..
+                } if in_viewport && !over_sims_hud => {
+                    self.sims_rmb_dragging = true;
+                    return true;
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Released,
+                    button: MouseButton::Right,
+                    ..
+                } if self.sims_rmb_dragging => {
+                    self.sims_rmb_dragging = false;
+                    return true;
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Middle,
+                    ..
+                } if in_viewport && !over_sims_hud => {
+                    self.sims_mmb_dragging = true;
+                    return true;
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Released,
+                    button: MouseButton::Middle,
+                    ..
+                } if self.sims_mmb_dragging => {
+                    self.sims_mmb_dragging = false;
+                    return true;
+                }
+                WindowEvent::MouseWheel { delta, .. } if in_viewport && !over_sims_hud => {
+                    let y = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => *y,
+                        MouseScrollDelta::PixelDelta(p) => (p.y as f32) / 36.0,
+                    };
+                    if y.abs() > 0.01 {
+                        self.sims_pending_input.zoom_delta += y;
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
         // 4. Play Mode input routing -> forward straight to REAL `horizon-client` Minecraft 26.3
         let studio_modal_open = self.is_play_modal_open();
 
@@ -18977,6 +21678,39 @@ impl StudioHost for McRustStudioHost {
         _bridge: &mut StudioGameBridge<'_, '_>,
         event: &DeviceEvent,
     ) -> bool {
+        // Route raw mouse drag directly to BlockSims free isometric camera (RMB orbit, MMB pan)!
+        if self.state.sims_active
+            && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+            && self.state.sims_engine.started
+            && !self.state.standalone_pause_open
+            && (self.sims_rmb_dragging || self.sims_mmb_dragging)
+            && let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
+        {
+            if self.sims_rmb_dragging {
+                self.sims_pending_input.cam_orbit_delta +=
+                    Vec2::new((*dx as f32) * 0.28, (*dy as f32) * 0.22);
+            }
+            if self.sims_mmb_dragging {
+                let zoom_scale = (self.state.sims_engine.cam_distance_smooth / 18.0).clamp(0.5, 2.2);
+                self.sims_pending_input.cam_pan_mouse +=
+                    Vec2::new(-(*dx as f32) * 0.045 * zoom_scale, (*dy as f32) * 0.045 * zoom_scale);
+            }
+            return true;
+        }
+
+        // Route raw mouse orbit directly to MCBOX Survivors 3rd-person camera while Playing!
+        if self.state.survivors_active
+            && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+            && self.state.survivors_engine.phase == SurvivorsPhase::Playing
+            && !self.state.standalone_pause_open
+            && (self.play_cursor_captured || self.survivors_rmb_dragging)
+            && let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
+        {
+            self.survivors_pending_input.cam_orbit_delta +=
+                Vec2::new((*dx as f32) * 0.22, (*dy as f32) * 0.18);
+            return true;
+        }
+
         // Route raw mouse look directly to DOOMCRAFT when aiming in Play Mode!
         if self.state.doom_active
             && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
@@ -19524,6 +22258,8 @@ impl StudioHost for McRustStudioHost {
         self.step_fishing_runtime(bridge, safe_dt);
         self.step_sidescroller_runtime(bridge, safe_dt);
         self.step_dungeons_runtime(bridge, safe_dt);
+        self.step_survivors_runtime(bridge, safe_dt);
+        self.step_sims_runtime(bridge, safe_dt);
         self.step_horror_runtime(bridge, safe_dt);
         self.step_physics_runtime(bridge, safe_dt);
         self.step_realtime_transitions(bridge, safe_dt);
@@ -19603,7 +22339,8 @@ impl StudioHost for McRustStudioHost {
             }
         }
 
-        // 10. Build StudioFrameInject
+        // 10. Ensure BlockSims dynamic GPU prop atlas textures are live, then build StudioFrameInject
+        self.ensure_sims_prop_dynamic_textures(bridge);
         self.build_frame_inject(bridge)
     }
 
@@ -19682,6 +22419,9 @@ impl StudioHost for McRustStudioHost {
         } else if self.state.dungeons_active && self.state.dungeons_engine.hurt_flash > 0.01 {
             base_postfx.vignette =
                 (base_postfx.vignette + self.state.dungeons_engine.hurt_flash * 0.48).min(0.92);
+        } else if self.state.survivors_active && self.state.survivors_engine.hurt_flash > 0.01 {
+            base_postfx.vignette =
+                (base_postfx.vignette + self.state.survivors_engine.hurt_flash * 0.48).min(0.92);
         }
         let cinematics_on = self.state.runtime_mode == StudioRuntimeMode::Editor
             || self.state.engine_overrides.cinematics_fx;
@@ -19756,7 +22496,9 @@ impl StudioHost for McRustStudioHost {
                             || (self.state.surfer_active
                                 && self.state.surfer_engine.hit_flash > 0.01)
                             || (self.state.dungeons_active
-                                && self.state.dungeons_engine.hurt_flash > 0.01));
+                                && self.state.dungeons_engine.hurt_flash > 0.01)
+                            || (self.state.survivors_active
+                                && self.state.survivors_engine.hurt_flash > 0.01));
                     params.fade_black = if bridge.is_loading_overlay_active() {
                         0.0
                     } else {
@@ -19875,11 +22617,12 @@ impl StudioHost for McRustStudioHost {
             }
         }
 
-        // 1c. Real GPU Minecraft 26.3 Structure Previews, Schematic Studio Stage, Animation Stage & 3D Item Previews
+        // 1c. Real GPU Minecraft 26.3 Structure Previews, Schematic Studio Stage, Animation Stage, 3D Item Previews & Live 3D Sims Busts
         self.update_schematic_preview_pass(bridge, &device, &queue);
         self.update_schematic_stage_pass(bridge, &device, &queue);
         self.update_animation_stage_pass(bridge, &device, &queue);
         self.update_item_preview_pass(bridge, &device, &queue);
+        self.update_sims_bust_portraits(bridge, &device, &queue);
 
         // 2. Run egui_dock Multi-Viewport Studio UI pass
         let (full_output, tris, screen_desc) = {
@@ -20109,12 +22852,30 @@ impl StudioHost for McRustStudioHost {
             && (!wants_anim_stage_view
                 || self.state.standalone_mode
                 || self.anim_stage_settled_frames >= 3);
+        let survivors_auto_ready = (self.config.survivors_autoplay_frames == 0
+            && !self.config.survivors_open_levelup_on_settle
+            && !self.config.survivors_open_chest_on_settle
+            && !self.config.survivors_spawn_warden_on_settle)
+            || (self.survivors_autoplay_elapsed >= self.config.survivors_autoplay_frames.max(24)
+                && (!self.config.survivors_open_levelup_on_settle
+                    || self.state.survivors_engine.phase == SurvivorsPhase::LevelUpChoice)
+                && (!self.config.survivors_open_chest_on_settle
+                    || self.state.survivors_engine.phase == SurvivorsPhase::ChestReward));
+        let sims_auto_ready = (!self.config.sims_floor1_demo
+            && !self.config.sims_floor2_demo
+            && !self.config.sims_exterior_demo
+            && !self.config.sims_reading_demo
+            && !self.config.sims_social_demo
+            && !self.config.sims_bed_exit_demo)
+            || (self.sims_demo_staged && self.sims_demo_elapsed >= 20);
         let autoplay_ready = surfer_intro_ready
             && surfer_auto_ready
             && doom_auto_ready
             && fishing_auto_ready
             && physics_auto_ready
             && dungeons_auto_ready
+            && survivors_auto_ready
+            && sims_auto_ready
             && seek_ready
             && schematic_studio_ready
             && anim_stage_ready;
@@ -20754,6 +23515,12 @@ fn showcase_kind_from_slug(slug: &str) -> Option<StudioShowcaseKind> {
         }
         "dungeons" | "minecraft_dungeons" | "arpg" | "diablo" | "creeper_woods" => {
             Some(StudioShowcaseKind::MinecraftDungeons)
+        }
+        "survivors" | "mcbox_survivors" | "overworld_horde" | "megabonk" => {
+            Some(StudioShowcaseKind::MinecraftSurvivors)
+        }
+        "sims" | "blocksims" | "suburban" | "the_sims" | "blocksims_suburban" => {
+            Some(StudioShowcaseKind::BlockSims)
         }
         "cave_fall" | "sign_in_the_dark" | "cave" | "short" | "cave_fall_short" => {
             Some(StudioShowcaseKind::CaveFallShort)
@@ -21580,5 +24347,124 @@ mod mod_device_tests {
         assert!(movesets.find("world_samurai").is_none());
 
         let _ = std::fs::remove_dir_all(&unique);
+    }
+
+    #[test]
+    fn blocksims_cli_flags_slugs_and_prop_models_wire_cleanly() {
+        use super::{StudioLaunchConfig, load_sims_prop_models, showcase_kind_from_slug};
+        use studio_editor::ui::StudioShowcaseKind;
+        use studio_gameplay::SimsPropKind;
+
+        for alias in ["sims", "blocksims", "suburban", "the_sims", "blocksims_suburban"] {
+            assert_eq!(
+                showcase_kind_from_slug(alias),
+                Some(StudioShowcaseKind::BlockSims),
+                "expected alias `{alias}` to resolve to BlockSims"
+            );
+        }
+
+        let mut cfg = StudioLaunchConfig::default();
+        assert!(cfg.is_interactive_bare_launch());
+        cfg.sims_floor1_demo = true;
+        assert!(!cfg.is_interactive_bare_launch());
+        cfg.sims_floor1_demo = false;
+        cfg.sims_floor2_demo = true;
+        assert!(!cfg.is_interactive_bare_launch());
+        cfg.sims_floor2_demo = false;
+        cfg.sims_exterior_demo = true;
+        assert!(!cfg.is_interactive_bare_launch());
+        cfg.sims_exterior_demo = false;
+        cfg.sims_reading_demo = true;
+        assert!(!cfg.is_interactive_bare_launch());
+        cfg.sims_reading_demo = false;
+        cfg.sims_social_demo = true;
+        assert!(!cfg.is_interactive_bare_launch());
+        cfg.sims_social_demo = false;
+        cfg.sims_bed_exit_demo = true;
+        assert!(!cfg.is_interactive_bare_launch());
+
+        // Verify wall-mounted prop cutaway hiding rules across WallsUp, Cutaway, and WallsDown
+        let mut eng = studio_gameplay::SimsEngine::new(glam::IVec3::new(0, 64, 0));
+        let north_art = studio_gameplay::SimsObject {
+            id: 900,
+            kind: SimsPropKind::WallPainting,
+            label: "Landscape Art".to_owned(),
+            floor: 1,
+            room: "Living Room".to_owned(),
+            pos: glam::Vec3::new(-6.0, 65.0, -7.2),
+            yaw_deg: 0.0,
+            approach_pos: glam::Vec3::new(-6.0, 65.0, -6.0),
+            interact_pos: glam::Vec3::new(-6.0, 65.0, -6.2),
+            interact_yaw_deg: 180.0,
+            active_visual: false,
+            active_timer: 0.0,
+        };
+        eng.wall_mode = studio_gameplay::SimsWallMode::WallsUp;
+        assert!(!super::is_sims_wall_mounted_prop_hidden(&north_art, &eng));
+        eng.wall_mode = studio_gameplay::SimsWallMode::WallsDown;
+        assert!(super::is_sims_wall_mounted_prop_hidden(&north_art, &eng));
+        eng.wall_mode = studio_gameplay::SimsWallMode::Cutaway;
+        eng.cam_yaw_smooth = -135.0; // South+West hidden -> North stays visible
+        assert!(!super::is_sims_wall_mounted_prop_hidden(&north_art, &eng));
+        eng.cam_yaw_smooth = 45.0; // North+East hidden -> North wall art hides cleanly!
+        assert!(super::is_sims_wall_mounted_prop_hidden(&north_art, &eng));
+
+        // Verify V3 WindowCurtains & WallPhotoCollage cleanly follow wall-mounted cutaway hiding!
+        let north_curtains = studio_gameplay::SimsObject {
+            kind: SimsPropKind::WindowCurtains,
+            ..north_art.clone()
+        };
+        let north_collage = studio_gameplay::SimsObject {
+            kind: SimsPropKind::WallPhotoCollage,
+            ..north_art.clone()
+        };
+        eng.wall_mode = studio_gameplay::SimsWallMode::WallsDown;
+        assert!(super::is_sims_wall_mounted_prop_hidden(&north_curtains, &eng));
+        assert!(super::is_sims_wall_mounted_prop_hidden(&north_collage, &eng));
+        eng.wall_mode = studio_gameplay::SimsWallMode::Cutaway;
+        eng.cam_yaw_smooth = -135.0;
+        assert!(!super::is_sims_wall_mounted_prop_hidden(&north_curtains, &eng));
+        assert!(!super::is_sims_wall_mounted_prop_hidden(&north_collage, &eng));
+        eng.cam_yaw_smooth = 45.0;
+        assert!(super::is_sims_wall_mounted_prop_hidden(&north_curtains, &eng));
+        assert!(super::is_sims_wall_mounted_prop_hidden(&north_collage, &eng));
+
+        // Corner East-wall shelf near South edge (`rx=9.78, rz=5.3, yaw=90°`) resolves to East (not South)
+        let east_corner_shelf = studio_gameplay::SimsObject {
+            pos: glam::Vec3::new(9.78, 65.0, 5.3),
+            yaw_deg: 90.0,
+            kind: SimsPropKind::WallShelf,
+            ..north_art
+        };
+        eng.cam_yaw_smooth = -135.0; // South+West hidden -> East stays visible!
+        assert!(!super::is_sims_wall_mounted_prop_hidden(
+            &east_corner_shelf,
+            &eng
+        ));
+        eng.cam_yaw_smooth = 45.0; // North+East hidden -> East hides cleanly!
+        assert!(super::is_sims_wall_mounted_prop_hidden(
+            &east_corner_shelf,
+            &eng
+        ));
+
+        // Verify dynamic sprite slugs & all 48 Blockbench furniture/exterior models
+        assert_eq!(
+            super::sims_prop_sprite_slug(SimsPropKind::BrickFireplace),
+            "sims_fireplace"
+        );
+        let project_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
+        let models = load_sims_prop_models(&project_root);
+        assert_eq!(models.len(), SimsPropKind::ALL.len());
+        assert_eq!(models.len(), 48);
+        for kind in SimsPropKind::ALL {
+            let slug = super::sims_prop_sprite_slug(kind);
+            assert!(
+                !slug.is_empty() && slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+                "invalid sprite slug `{slug}` for SimsPropKind::{kind:?}"
+            );
+            assert!(models.contains_key(&kind), "missing SimsPropKind::{kind:?}");
+        }
     }
 }

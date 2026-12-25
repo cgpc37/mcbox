@@ -12,11 +12,16 @@
 
 #![forbid(unsafe_code)]
 
+use crate::ui_anim::{
+    UiAnimPhase, UiEasing, UiMotionPreset, UiReactionConfig, UiReactiveAnimator, UiTransform2D,
+    paint_select_burst, paint_sheen_sweep,
+};
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Margin, Painter, PointerButton, Pos2,
-    Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Margin, Painter, PointerButton,
+    Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use studio_ui_kit::{
     ACCENT_BLUE, ACCENT_GREEN_BRIGHT, AMBER, BG_ELEVATED, BG_HOVER, BG_PANEL, BG_SURFACE, BG_VOID,
     BORDER_STRONG, BORDER_SUBTLE, CORNER_RADIUS_U8, CYAN, DANGER_RED, TEXT_MUTED, TEXT_PRIMARY,
@@ -437,6 +442,8 @@ pub struct UiWidgetNode {
     pub opacity: f32,
     #[serde(default = "default_font_scale")]
     pub font_scale: f32,
+    #[serde(default)]
+    pub animation: UiReactionConfig,
 }
 
 /// Complete serializable UI & Menu Studio layout document for any Studio project.
@@ -515,6 +522,21 @@ fn shift_brightness(c: Color32, delta: i16) -> Color32 {
     )
 }
 
+#[inline]
+fn default_animation_for_widget(kind: UiWidgetKind, name: &str) -> UiReactionConfig {
+    match kind {
+        UiWidgetKind::ActionButton => UiReactionConfig::action_button(),
+        UiWidgetKind::TitleBanner => UiReactionConfig::banner_punch(),
+        UiWidgetKind::PanelFrame
+            if name.to_ascii_lowercase().contains("card")
+                || name.to_ascii_lowercase().contains("upgrade") =>
+        {
+            UiReactionConfig::upgrade_card(0)
+        }
+        _ => UiReactionConfig::default(),
+    }
+}
+
 struct PresetBuilder {
     doc: UiStudioDocument,
     default_accent: [f32; 3],
@@ -571,6 +593,7 @@ impl PresetBuilder {
                 self.default_accent
             }
         });
+        let animation = default_animation_for_widget(kind, name);
         self.doc.widgets.push(UiWidgetNode {
             id,
             name: name.to_owned(),
@@ -587,6 +610,7 @@ impl PresetBuilder {
             accent_rgb,
             opacity,
             font_scale,
+            animation,
         });
         id
     }
@@ -1784,6 +1808,7 @@ impl UiStudioDocument {
             accent_rgb,
             opacity,
             font_scale: 1.0,
+            animation: default_animation_for_widget(kind, kind.label()),
         };
         self.widgets.push(node);
         self.selected_widget_id = Some(id);
@@ -2332,6 +2357,74 @@ fn mini_layer_btn(ui: &mut Ui, label: &str, color: Color32, enabled: bool, toolt
 //  PANE 2: INTERACTIVE 16:9 WYSIWYG CANVAS STAGE + CUSTOM PAINTER ARTWORK
 // ============================================================================
 
+// ============================================================================
+//  LIVE REACTIVE ANIMATION PREVIEW BANK (STORED IN EGUI CONTEXT DATA)
+// ============================================================================
+
+const UI_STUDIO_PREVIEW_ANIM_KEY: &str = "mcbox_ui_studio_preview_anim_state";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum UiPreviewForcedMode {
+    Select { elapsed_s: f32 },
+    Exit { elapsed_s: f32 },
+}
+
+#[derive(Clone, Debug, Default)]
+struct UiStudioPreviewAnim {
+    animator: UiReactiveAnimator,
+    last_screen: Option<UiScreenKind>,
+    forced_mode: BTreeMap<u32, UiPreviewForcedMode>,
+}
+
+impl UiStudioPreviewAnim {
+    fn id() -> Id {
+        Id::unique(UI_STUDIO_PREVIEW_ANIM_KEY)
+    }
+
+    fn key(widget_id: u32) -> String {
+        format!("studio_widget_{widget_id}")
+    }
+
+    fn take(ctx: &egui::Context) -> Self {
+        ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Self>(Self::id())))
+    }
+
+    fn store(ctx: &egui::Context, state: Self) {
+        ctx.data_mut(|d| d.insert_temp(Self::id(), state));
+    }
+
+    fn trigger_enter(&mut self, widget_id: u32) {
+        self.forced_mode.remove(&widget_id);
+        self.animator.trigger_enter(&Self::key(widget_id));
+    }
+
+    fn trigger_select(&mut self, widget_id: u32) {
+        self.forced_mode
+            .insert(widget_id, UiPreviewForcedMode::Select { elapsed_s: 0.0 });
+        self.animator.trigger_select(&Self::key(widget_id));
+    }
+
+    fn trigger_exit(&mut self, widget_id: u32) {
+        self.forced_mode
+            .insert(widget_id, UiPreviewForcedMode::Exit { elapsed_s: 0.0 });
+        self.animator.trigger_exit(&Self::key(widget_id));
+    }
+
+    fn reset_widget(&mut self, widget_id: u32, cfg: &UiReactionConfig) {
+        self.forced_mode.remove(&widget_id);
+        let st = self.animator.states.entry(Self::key(widget_id)).or_default();
+        st.age_s = cfg.enter_delay_s + cfg.enter_duration_s + 1.0;
+        st.hover_t = 0.0;
+        st.press_t = 0.0;
+        st.sheen_t = -1.0;
+        st.was_hovered = false;
+        st.select_t = 0.0;
+        st.exit_t = 0.0;
+        st.pulse_t = 0.0;
+        st.phase = UiAnimPhase::Idle;
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum CanvasDragMode {
     Move {
@@ -2668,15 +2761,157 @@ pub fn draw_ui_designer_canvas(ui: &mut Ui, doc: &mut UiStudioDocument) -> bool 
         }
         paint_nine_anchor_ticks(&stage_painter, stage_rect);
 
-        // Paint every visible widget on the active screen with custom artwork
+        // Step live reactive UI animations for every visible widget on the active screen
+        let dt = ui.input(|i| i.stable_dt.max(1.0 / 120.0)).min(0.05);
+        let time_s = ui.input(|i| i.time as f32);
+        let active_drag: Option<CanvasDragMode> = ui.ctx().data(|d| d.get_temp(drag_state_id));
+        let hovered_widget_id: Option<u32> = if active_drag.is_none() {
+            stage_resp.hover_pos().and_then(|hp| {
+                visible_widgets
+                    .iter()
+                    .rev()
+                    .find(|(_, r)| r.contains(hp))
+                    .map(|(id, _)| *id)
+            })
+        } else {
+            None
+        };
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+
+        let mut preview = UiStudioPreviewAnim::take(ui.ctx());
+        if preview.last_screen != Some(doc.active_screen) {
+            preview.last_screen = Some(doc.active_screen);
+            preview.animator.reset_all();
+            preview.forced_mode.clear();
+        }
+
+        let stage_s = sx.min(sy);
+        let mut any_animating = false;
+
+        // Paint every visible widget on the active screen with custom artwork + live reactions
         for w in doc
             .widgets
             .iter()
             .filter(|w| w.screen == doc.active_screen && w.visible)
         {
             let wrect = doc.widget_rect_in_canvas(w, stage_rect);
-            let widget_painter = stage_painter.with_clip_rect(wrect.intersect(stage_rect));
-            paint_widget_artwork(&widget_painter, wrect, w, doc.theme, sx.min(sy));
+            let key = UiStudioPreviewAnim::key(w.id);
+
+            let mut forced_selected = false;
+            let mut forced_exiting = false;
+            let mut clear_mode_to_enter = false;
+            let mut clear_mode_to_idle = false;
+
+            if let Some(mode) = preview.forced_mode.get_mut(&w.id) {
+                match mode {
+                    UiPreviewForcedMode::Select { elapsed_s } => {
+                        *elapsed_s += dt;
+                        forced_selected = true;
+                        if *elapsed_s >= (w.animation.select_duration_s + 0.35).max(0.55) {
+                            clear_mode_to_idle = true;
+                        }
+                    }
+                    UiPreviewForcedMode::Exit { elapsed_s } => {
+                        *elapsed_s += dt;
+                        forced_exiting = true;
+                        if *elapsed_s >= (w.animation.exit_duration_s + 0.45).max(0.65) {
+                            clear_mode_to_enter = true;
+                        }
+                    }
+                }
+            }
+
+            let should_step = w.animation.is_animated()
+                || forced_selected
+                || forced_exiting
+                || preview.animator.states.contains_key(&key);
+
+            let mut tr = if should_step {
+                let is_hovered = hovered_widget_id == Some(w.id);
+                let is_pressed = is_hovered && primary_down;
+                preview.animator.step_widget(
+                    &key,
+                    dt,
+                    is_hovered,
+                    is_pressed,
+                    forced_selected,
+                    forced_exiting,
+                    false,
+                    &w.animation,
+                )
+            } else {
+                UiTransform2D::default()
+            };
+
+            if clear_mode_to_idle {
+                preview.reset_widget(w.id, &w.animation);
+            } else if clear_mode_to_enter {
+                if w.animation.enter_preset != UiMotionPreset::None {
+                    preview.trigger_enter(w.id);
+                } else {
+                    preview.reset_widget(w.id, &w.animation);
+                }
+            }
+
+            if should_step {
+                let state_busy = preview.animator.states.get(&key).is_some_and(|st| {
+                    st.hover_t > 0.005
+                        || st.press_t > 0.005
+                        || st.pulse_t > 0.005
+                        || (st.sheen_t >= -0.25 && st.sheen_t <= 1.25)
+                });
+                if matches!(
+                    tr.phase,
+                    UiAnimPhase::Entering
+                        | UiAnimPhase::Hovered
+                        | UiAnimPhase::Pressed
+                        | UiAnimPhase::Selected
+                        | UiAnimPhase::Exiting
+                ) || forced_selected
+                    || forced_exiting
+                    || tr.flash > 0.01
+                    || w.animation.enter_preset == UiMotionPreset::GlowPulse
+                    || state_busy
+                {
+                    any_animating = true;
+                }
+            }
+
+            tr.offset *= stage_s;
+            let anim_rect = tr.apply_to_rect(wrect);
+            if tr.alpha > 0.01 {
+                if tr.glow > 0.05 {
+                    let glow_col = tr.apply_alpha(rgb_f32_to_color32(
+                        w.accent_rgb,
+                        (tr.glow * 0.55).clamp(0.0, 0.7),
+                    ));
+                    stage_painter.rect_stroke(
+                        anim_rect.expand(2.0),
+                        CornerRadius::same(4),
+                        Stroke::new(2.0, glow_col),
+                        StrokeKind::Outside,
+                    );
+                }
+                let widget_painter = stage_painter.with_clip_rect(anim_rect.intersect(stage_rect));
+                paint_widget_artwork(&widget_painter, anim_rect, w, doc.theme, stage_s, tr);
+
+                if tr.sheen_t >= -0.25 && tr.sheen_t <= 1.25 {
+                    paint_sheen_sweep(
+                        &stage_painter,
+                        anim_rect.intersect(stage_rect),
+                        tr.sheen_t,
+                        tr.alpha,
+                    );
+                }
+                if tr.flash > 0.01 {
+                    paint_select_burst(&stage_painter, anim_rect, tr.flash, time_s);
+                }
+            }
+        }
+
+        UiStudioPreviewAnim::store(ui.ctx(), preview);
+        if any_animating {
+            ui.ctx().request_repaint();
         }
 
         // Paint crisp selection overlay, anchor tether line, and 4 corner resize handles on top
@@ -3002,14 +3237,19 @@ fn paint_widget_artwork(
     w: &UiWidgetNode,
     theme: UiThemePreset,
     scale: f32,
+    tr: UiTransform2D,
 ) {
     let (bg_panel, border, theme_accent, text_primary, button_cta) = theme.palette();
-    let alpha = w.opacity.clamp(0.12, 1.0);
+    let alpha = (w.opacity.clamp(0.12, 1.0) * tr.alpha.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    if alpha <= 0.01 {
+        return;
+    }
     let accent = rgb_f32_to_color32(w.accent_rgb, alpha);
     let panel_fill = with_alpha(bg_panel, alpha);
-    let border_col = with_alpha(border, (alpha + 0.08).min(1.0));
-    let text_col = with_alpha(text_primary, (alpha + 0.08).min(1.0));
-    let font_k = (scale * w.font_scale.clamp(0.6, 2.2)).clamp(0.45, 2.4);
+    let border_col = tr.apply_alpha(with_alpha(border, (w.opacity + 0.08).min(1.0)));
+    let text_col = tr.apply_alpha(with_alpha(text_primary, (w.opacity + 0.08).min(1.0)));
+    let scale_avg = ((tr.scale.x + tr.scale.y) * 0.5).clamp(0.35, 1.6);
+    let font_k = (scale * scale_avg * w.font_scale.clamp(0.6, 2.2)).clamp(0.45, 2.4);
 
     match w.kind {
         UiWidgetKind::HealthHeartBar => {
@@ -4398,6 +4638,280 @@ pub fn draw_ui_designer_inspector(ui: &mut Ui, doc: &mut UiStudioDocument) -> bo
                     .changed();
                 },
             );
+
+            // ── Section 3: Reactive Animation Authoring & Live Preview ────────
+            if let Some(sel_id) = doc.selected_widget_id
+                && let Some(anim_badge) = doc.selected_widget().map(|w| {
+                    if w.animation.is_animated() {
+                        (w.animation.enter_preset.label(), PillTone::Success)
+                    } else {
+                        ("Static", PillTone::Neutral)
+                    }
+                })
+            {
+                ui.add_space(6.0);
+                collapsible_section(
+                    ui,
+                    "ui_designer_reactive_animation",
+                    "Reactive Animation",
+                    Some(anim_badge),
+                    true,
+                    |ui| {
+                        let Some(w) = doc.selected_widget_mut() else {
+                            return;
+                        };
+                        let mut trigger_enter = false;
+                        let mut trigger_select = false;
+                        let mut trigger_exit = false;
+                        let mut trigger_reset = false;
+
+                        ui.label(
+                            RichText::new("Quick Presets:")
+                                .size(10.5)
+                                .color(TEXT_MUTED),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                            if styled_button(ui, "Card Flip", ButtonRole::Secondary)
+                                .on_hover_text("3D staggered card flip, hover lift + sheen, selection pop")
+                                .clicked()
+                            {
+                                w.animation = UiReactionConfig::upgrade_card(0);
+                                trigger_enter = true;
+                                changed = true;
+                            }
+                            if styled_button(ui, "Action Button", ButtonRole::Secondary)
+                                .on_hover_text("Slide-up spring entrance, hover sheen, press squish")
+                                .clicked()
+                            {
+                                w.animation = UiReactionConfig::action_button();
+                                trigger_enter = true;
+                                changed = true;
+                            }
+                            if styled_button(ui, "Banner Punch", ButtonRole::Secondary)
+                                .on_hover_text("Explosive bounce-punch banner entrance")
+                                .clicked()
+                            {
+                                w.animation = UiReactionConfig::banner_punch();
+                                trigger_enter = true;
+                                changed = true;
+                            }
+                            if styled_button(ui, "Static", ButtonRole::Ghost)
+                                .on_hover_text("Disable reactive motion for this widget")
+                                .clicked()
+                            {
+                                w.animation = UiReactionConfig::default();
+                                trigger_reset = true;
+                                changed = true;
+                            }
+                        });
+
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Live Canvas Preview:")
+                                .size(10.5)
+                                .color(TEXT_MUTED),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                            if styled_button(ui, "\u{25b6} Preview Enter", ButtonRole::Primary)
+                                .on_hover_text("Replay this widget's entrance animation on the canvas")
+                                .clicked()
+                            {
+                                trigger_enter = true;
+                            }
+                            if styled_button(ui, "\u{2605} Preview Select", ButtonRole::Secondary)
+                                .on_hover_text("Preview celebratory selection pop & sparkle burst")
+                                .clicked()
+                            {
+                                trigger_select = true;
+                            }
+                            if styled_button(ui, "\u{2715} Preview Exit", ButtonRole::Secondary)
+                                .on_hover_text("Preview exit fade & drop animation")
+                                .clicked()
+                            {
+                                trigger_exit = true;
+                            }
+                            if styled_button(ui, "\u{21ba} Reset", ButtonRole::Ghost)
+                                .on_hover_text("Reset widget preview state back to resting Idle")
+                                .clicked()
+                            {
+                                trigger_reset = true;
+                            }
+                        });
+
+                        ui.add_space(4.0);
+
+                        property_row(
+                            ui,
+                            "Enter Preset",
+                            Some("Entrance motion style when this screen opens"),
+                            |ui, width| {
+                                let mut preset = w.animation.enter_preset;
+                                egui::ComboBox::from_id_salt("ui_designer_anim_enter_preset")
+                                    .selected_text(preset.label())
+                                    .width(width)
+                                    .truncate()
+                                    .show_ui(ui, |ui| {
+                                        for p in UiMotionPreset::ALL {
+                                            ui.selectable_value(&mut preset, p, p.label());
+                                        }
+                                    });
+                                if preset != w.animation.enter_preset {
+                                    w.animation.enter_preset = preset;
+                                    trigger_enter = true;
+                                    changed = true;
+                                }
+                            },
+                        );
+
+                        property_row(
+                            ui,
+                            "Enter Easing",
+                            Some("Easing curve controlling spring / overshoot feel"),
+                            |ui, width| {
+                                let mut easing = w.animation.enter_easing;
+                                egui::ComboBox::from_id_salt("ui_designer_anim_enter_easing")
+                                    .selected_text(easing.label())
+                                    .width(width)
+                                    .truncate()
+                                    .show_ui(ui, |ui| {
+                                        for e in UiEasing::ALL {
+                                            ui.selectable_value(&mut easing, e, e.label());
+                                        }
+                                    });
+                                if easing != w.animation.enter_easing {
+                                    w.animation.enter_easing = easing;
+                                    trigger_enter = true;
+                                    changed = true;
+                                }
+                            },
+                        );
+
+                        changed |= property_slider(
+                            ui,
+                            "Enter Duration (s)",
+                            &mut w.animation.enter_duration_s,
+                            0.05..=1.50,
+                            " s",
+                            Some("Duration of the entrance motion in seconds"),
+                        )
+                        .changed();
+
+                        changed |= property_slider(
+                            ui,
+                            "Enter Delay (s)",
+                            &mut w.animation.enter_delay_s,
+                            0.00..=1.20,
+                            " s",
+                            Some("Stagger delay before entrance starts"),
+                        )
+                        .changed();
+
+                        changed |= property_slider(
+                            ui,
+                            "Hover Scale",
+                            &mut w.animation.hover_scale,
+                            0.85..=1.35,
+                            "x",
+                            Some("Scale multiplier when pointer hovers over this widget"),
+                        )
+                        .changed();
+
+                        changed |= property_slider(
+                            ui,
+                            "Hover Lift (px)",
+                            &mut w.animation.hover_lift_px,
+                            -16.0..=32.0,
+                            " px",
+                            Some("Upward hover float distance in logical pixels"),
+                        )
+                        .changed();
+
+                        property_row(
+                            ui,
+                            "Hover Glossy Sheen",
+                            Some("Sweep a diagonal glossy highlight stripe across the widget on hover"),
+                            |ui, _| {
+                                if ui
+                                    .checkbox(&mut w.animation.hover_sheen, "Sweep on Hover")
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            },
+                        );
+
+                        changed |= property_slider(
+                            ui,
+                            "Press Scale",
+                            &mut w.animation.press_scale,
+                            0.80..=1.05,
+                            "x",
+                            Some("Tactile squish scale while mouse button is held down"),
+                        )
+                        .changed();
+
+                        changed |= property_slider(
+                            ui,
+                            "Select Pop Scale",
+                            &mut w.animation.select_pop_scale,
+                            1.00..=1.40,
+                            "x",
+                            Some("Peak scale during selection confirmation burst"),
+                        )
+                        .changed();
+
+                        property_row(
+                            ui,
+                            "Exit Preset",
+                            Some("Dismissal animation style when screen or sibling closes"),
+                            |ui, width| {
+                                let mut exit_preset = w.animation.exit_preset;
+                                egui::ComboBox::from_id_salt("ui_designer_anim_exit_preset")
+                                    .selected_text(exit_preset.label())
+                                    .width(width)
+                                    .truncate()
+                                    .show_ui(ui, |ui| {
+                                        for p in UiMotionPreset::ALL {
+                                            ui.selectable_value(&mut exit_preset, p, p.label());
+                                        }
+                                    });
+                                if exit_preset != w.animation.exit_preset {
+                                    w.animation.exit_preset = exit_preset;
+                                    changed = true;
+                                }
+                            },
+                        );
+
+                        changed |= property_slider(
+                            ui,
+                            "Exit Duration (s)",
+                            &mut w.animation.exit_duration_s,
+                            0.05..=1.20,
+                            " s",
+                            Some("Duration of the exit fade/drop animation"),
+                        )
+                        .changed();
+
+                        if trigger_enter || trigger_select || trigger_exit || trigger_reset {
+                            let cfg_snapshot = w.animation.clone();
+                            let mut preview = UiStudioPreviewAnim::take(ui.ctx());
+                            if trigger_enter {
+                                preview.trigger_enter(sel_id);
+                            } else if trigger_select {
+                                preview.trigger_select(sel_id);
+                            } else if trigger_exit {
+                                preview.trigger_exit(sel_id);
+                            } else if trigger_reset {
+                                preview.reset_widget(sel_id, &cfg_snapshot);
+                            }
+                            UiStudioPreviewAnim::store(ui.ctx(), preview);
+                            ui.ctx().request_repaint();
+                        }
+                    },
+                );
+            }
         });
 
     changed
@@ -4645,6 +5159,7 @@ mod tests {
                 accent_rgb: [0.5, 0.5, 0.5],
                 opacity: 1.0,
                 font_scale: 1.0,
+                animation: UiReactionConfig::default(),
             };
             let r = doc.widget_rect_in_canvas(&node, canvas);
             assert!((r.width() - 100.0).abs() < 1e-3);
@@ -4853,5 +5368,92 @@ mod tests {
         // Verify grid snap (multiples of 16)
         assert!((moved.offset[0] % 16.0).abs() < 1e-3);
         assert!((moved.offset[1] % 16.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn widget_reactive_animation_json_roundtrip_and_legacy_compat() {
+        let mut doc = UiStudioDocument::dungeons_preset();
+        let target = doc.widgets.first_mut().expect("preset has widgets");
+        target.animation = UiReactionConfig::upgrade_card(2);
+
+        let val = doc.to_extension_value();
+        let restored = UiStudioDocument::from_extension_value(&val);
+        assert_eq!(restored, doc);
+        assert_eq!(restored.widgets[0].animation, UiReactionConfig::upgrade_card(2));
+
+        // Legacy JSON missing the `animation` field deserializes cleanly to default!
+        let legacy = serde_json::json!({
+            "id": 99,
+            "name": "Legacy Button",
+            "screen": "TitleScreen",
+            "kind": "ActionButton",
+            "anchor": "Center",
+            "offset": [0.0, 0.0],
+            "size": [200.0, 48.0]
+        });
+        let node: UiWidgetNode =
+            serde_json::from_value(legacy).expect("legacy widget JSON must deserialize");
+        assert_eq!(node.animation, UiReactionConfig::default());
+        assert!(!node.animation.is_animated());
+    }
+
+    #[test]
+    fn reactive_animation_inspector_and_canvas_preview_render_cleanly() {
+        let ctx = egui::Context::default();
+        studio_ui_kit::apply_studio_theme(&ctx);
+
+        let mut doc = UiStudioDocument::dungeons_preset();
+        doc.active_screen = UiScreenKind::TitleScreen;
+        let first_id = doc
+            .widgets
+            .iter()
+            .find(|w| w.screen == UiScreenKind::TitleScreen)
+            .expect("title screen has widgets")
+            .id;
+        doc.selected_widget_id = Some(first_id);
+        if let Some(w) = doc.selected_widget_mut() {
+            w.animation = UiReactionConfig::upgrade_card(0);
+        }
+
+        let screen_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 860.0));
+
+        // Drive Enter, Select, Exit, and Reset preview modes through the live canvas + inspector
+        for step in 0..5 {
+            if step == 1 {
+                let mut prev = UiStudioPreviewAnim::take(&ctx);
+                prev.trigger_select(first_id);
+                UiStudioPreviewAnim::store(&ctx, prev);
+            } else if step == 2 {
+                let mut prev = UiStudioPreviewAnim::take(&ctx);
+                prev.trigger_exit(first_id);
+                UiStudioPreviewAnim::store(&ctx, prev);
+            } else if step == 3 {
+                let mut prev = UiStudioPreviewAnim::take(&ctx);
+                prev.trigger_enter(first_id);
+                UiStudioPreviewAnim::store(&ctx, prev);
+            } else if step == 4 {
+                let mut prev = UiStudioPreviewAnim::take(&ctx);
+                prev.reset_widget(first_id, &UiReactionConfig::upgrade_card(0));
+                UiStudioPreviewAnim::store(&ctx, prev);
+            }
+
+            let mut out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(screen_rect),
+                    time: Some(step as f64 * 0.08),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let _ = draw_ui_designer_workspace(ui, &mut doc, "Survivors Studio");
+                    });
+                },
+            );
+            assert!(
+                !out.shapes.is_empty(),
+                "reactive animation preview frame {step} must emit shapes"
+            );
+            out.textures_delta.clear();
+        }
     }
 }

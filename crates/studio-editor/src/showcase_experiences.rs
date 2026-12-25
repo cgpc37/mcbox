@@ -21,9 +21,11 @@ use studio_gameplay::{
     NPC_WORLD_EXTENSION_KEY, NpcAgentState, NpcBehaviorKind, NpcWorldState, ObjectiveDef,
     ObjectiveKind, PlayGamemode, PlayerControllerMode, PrefabDef, PrefabVisual, QuestDef,
     QuestStage, RULES_EXTENSION_KEY, Reward, RpgProject, SIDESCROLLER_EXTENSION_KEY,
-    SideScrollerConfig, SpawnerDef, TextStyleConfig, TextStylePreset, TriggerAction,
-    UI_CONFIG_EXTENSION_KEY, UI_DESIGNER_EXTENSION_KEY, UiStudioDocument, WorldInteraction,
-    build_dungeons_world_blocks, build_fishing_river_blocks, build_sidescroller_world_blocks,
+    SideScrollerConfig, SimsConfig, SimsFloorView, SimsWallMode, SpawnerDef, SurvivorsConfig,
+    TextStyleConfig, TextStylePreset, TriggerAction, UI_CONFIG_EXTENSION_KEY,
+    UI_DESIGNER_EXTENSION_KEY, UiStudioDocument, WorldInteraction, build_dungeons_world_blocks,
+    build_fishing_river_blocks, build_sidescroller_world_blocks, build_sims_initial_world_blocks,
+    build_survivors_overworld_blocks,
 };
 use studio_logic::{
     DIALOGUE_TREE_EXTENSION_KEY, DialogueTree, EXTENSION_KEY as LOGIC_EXTENSION_KEY,
@@ -4515,6 +4517,613 @@ fn on_trigger_enter(zone) {
     }
 }
 
+/// Builds **MCBOX Survivors — Overworld Horde** — a cave-free Overworld isometric wave-survival
+/// showcase (112×112 sealed terrain, Cherry Blossom Grove, shallow wading pond, ancient stone
+/// shrines & central campfire clearing) configured with `CameraOverrideMode::IsometricArpg`,
+/// `PlayerControllerMode::IsometricArpg`, `WorldTemplate::Superflat`, daytime sunlit Overworld
+/// lighting (`time_of_day = 0.16`), and [`SurvivorsConfig`].
+pub fn build_minecraft_survivors_experience() -> Sequence {
+    let origin = IVec3::new(0, 64, 0);
+    let world_edits: Vec<VoxelBlockPatch> = build_survivors_overworld_blocks(origin)
+        .into_iter()
+        .map(|(p, id)| patch(p.x, p.y, p.z, &id))
+        .collect();
+
+    // Featured Overworld Champion hero standing near the campfire clearing
+    let hero = build_actor(
+        "Survivor_Steve",
+        "steve",
+        rig_palette_for_skin("steve").1,
+        Vec3::new(0.5, 65.0, 2.5),
+        180.0,
+    );
+
+    // Sweeping sunlit 3/4 isometric establishing camera around the Overworld campfire clearing
+    let mut camera = CameraTrack::default();
+    camera.set_key(
+        0.0,
+        CameraPose {
+            position: Vec3::new(-11.0, 78.5, -10.5),
+            target: Vec3::new(0.5, 65.5, 1.5),
+            fov_degrees: 38.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::SmoothStep,
+    );
+    camera.set_key(
+        3.0,
+        CameraPose {
+            position: Vec3::new(11.5, 79.0, -9.5),
+            target: Vec3::new(0.5, 65.5, 1.5),
+            fov_degrees: 38.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::SmoothStep,
+    );
+    camera.set_key(
+        6.0,
+        CameraPose {
+            position: Vec3::new(-11.0, 78.5, -10.5),
+            target: Vec3::new(0.5, 65.5, 1.5),
+            fov_degrees: 38.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::SmoothStep,
+    );
+
+    // Golden Overworld morning sun + warm central campfire point light at (0.5, 65.5, 0.5)
+    let mut campfire_embers = ParticleEmitter::new(10, ParticleKind::Fire, Vec3::new(0.5, 65.2, 0.5));
+    campfire_embers.name = "Overworld Campfire Embers".to_string();
+    campfire_embers.rate = 10.0;
+
+    let lighting = SceneLightingState {
+        lights: vec![
+            SceneLight {
+                id: 1,
+                name: "Overworld Campfire".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(0.5, 65.5, 0.5),
+                color_rgb: kelvin_to_rgb(2500.0),
+                kelvin: 2500.0,
+                use_kelvin: true,
+                intensity: 2.0,
+                range: 18.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.18,
+            },
+            SceneLight {
+                id: 2,
+                name: "Overworld Morning Sun Key".to_string(),
+                enabled: true,
+                kind: LightKind::Spot {
+                    direction: Vec3::new(-0.35, -0.88, 0.32).normalize(),
+                    inner_angle_deg: 28.0,
+                    outer_angle_deg: 58.0,
+                },
+                position: Vec3::new(18.0, 92.0, -16.0),
+                color_rgb: kelvin_to_rgb(5600.0),
+                kelvin: 5600.0,
+                use_kelvin: true,
+                intensity: 1.65,
+                range: 64.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.12,
+            },
+        ],
+        selected_light: Some(0),
+        next_id: 16,
+        atmosphere: AtmosphereConfig::from_preset(AtmospherePreset::ClearDay),
+        emitters: vec![campfire_embers],
+    };
+
+    let mut postfx = PostFxStack::from_preset(PostFxPreset::Clean);
+    postfx.enabled = false;
+    postfx.letterbox_aspect = 0.0;
+    postfx.vignette = 0.10;
+    postfx.saturation = 1.08;
+    postfx.contrast = 1.04;
+
+    let cinematics = CinematicsState {
+        lighting,
+        lens: CameraLensConfig::default(),
+        postfx,
+        actor_fx: BTreeMap::new(),
+        camera_cuts: Default::default(),
+        ..Default::default()
+    };
+
+    // Dedicated LogicGraph for MCBOX Survivors (0 validation diagnostics)
+    let mut graph = NodeGraph::new();
+    let n_start = graph.add_node([60.0, 60.0], NodeKind::OnStart);
+    let n_title = graph.add_node(
+        [320.0, 60.0],
+        NodeKind::ShowTitleCard {
+            title: "MCBOX SURVIVORS".to_string(),
+            subtitle: "OVERWORLD HORDE — SURVIVE THE WAVES".to_string(),
+            seconds: 3.0,
+        },
+    );
+    let n_obj = graph.add_node(
+        [620.0, 60.0],
+        NodeKind::SetObjective {
+            text: "Slay Overworld hordes, draft 3-card upgrades, loot chests & defeat Champions"
+                .to_string(),
+        },
+    );
+    let _ = graph.connect((n_start, 0), (n_title, 0));
+    let _ = graph.connect((n_title, 0), (n_obj, 0));
+
+    let npc_world = NpcWorldState {
+        agents: Vec::new(),
+        interactions: vec![WorldInteraction {
+            id: "survivors_campfire_clearing".to_string(),
+            label: "Overworld Campfire Clearing".to_string(),
+            kind: InteractionKind::ZoneTrigger,
+            position: Vec3::new(0.5, 65.0, 0.5),
+            radius: 6.0,
+            ..WorldInteraction::default()
+        }],
+    };
+
+    let mut dialogue_tree = DialogueTree::new("MCBOX Survivors — Overworld Clearing");
+    let p_intro = dialogue_tree.add_passage(
+        "Horde Warning",
+        "Overworld Scout",
+        "Mobs are closing in from the woodland, cherry grove, and ancient shrines! Gather XP orbs, claim treasure chests with [E], and launch Wind Charge Mace air-slams with [Space]!",
+        [60.0, 120.0],
+    );
+    dialogue_tree.entry_passage_id = p_intro;
+    if let Some(p) = dialogue_tree.passage_mut(p_intro) {
+        p.portrait_skin = "steve".to_string();
+    }
+
+    let ui_config = ExperienceUiConfig {
+        player_mode: PlayerControllerMode::IsometricArpg,
+        lane_runner: LaneRunnerConfig::default(),
+        main_menu: MainMenuConfig {
+            enabled: true,
+            title: "MCBOX SURVIVORS".to_string(),
+            subtitle: "OVERWORLD HORDE • WAVE SURVIVAL".to_string(),
+            bg_camera_pos: [-11.0, 78.5, -10.5],
+            bg_camera_target: [0.5, 65.5, 1.5],
+            theme: MenuStyle::CinematicDark,
+            buttons: vec![
+                MenuButtonDef {
+                    label: "Play Survivors".to_string(),
+                    action: MenuButtonAction::StartExperience,
+                },
+                MenuButtonDef {
+                    label: "Return to Studio".to_string(),
+                    action: MenuButtonAction::QuitToEditor,
+                },
+            ],
+        },
+        hud: HudLayoutConfig {
+            show_objective: true,
+            show_score_counter: true,
+            objective_text: "Survive escalating Overworld waves & defeat Champion bosses"
+                .to_string(),
+            score_label: "KILLS".to_string(),
+            score_value: 0,
+            coins_value: 0,
+            speed_value: 0.0,
+        },
+        text_style: TextStyleConfig::from_preset(TextStylePreset::CinematicTypewriter),
+    };
+
+    let overrides = EngineOverrides {
+        hud_mode: HudOverrideMode::CustomOnly,
+        camera_mode: CameraOverrideMode::IsometricArpg,
+        play_gamemode: PlayGamemode::Adventure,
+        allow_vanilla_inventory: false,
+        allow_villager_trading: false,
+        allow_vanilla_containers: false,
+        allow_vanilla_entity_interact: false,
+        allow_item_drop: false,
+        allow_block_breaking: false,
+        allow_block_placing: false,
+        interact_key: InteractKey::KeyE,
+        iso_yaw_deg: -135.0,
+        iso_pitch_deg: 30.0,
+        iso_distance: 8.6,
+        iso_fov_deg: 56.0,
+        iso_lookahead: 1.4,
+        cinematics_fx: true,
+        logic_and_scripts: true,
+        ..EngineOverrides::vanilla_1to1()
+    };
+
+    let mut survivors_world = WorldProject::new(
+        "MCBOX Survivors — Overworld Horde",
+        WorldTemplate::Superflat {
+            seed: 202624,
+            preset: DEFAULT_SUPERFLAT_PRESET.to_string(),
+            structures: false,
+        },
+    );
+    survivors_world.id = "mcbox_survivors".to_string();
+    survivors_world.folder_name = "mcbox_survivors".to_string();
+    survivors_world.creative = false;
+    let mut world_mgr = WorldProjectManager::default();
+    let idx = world_mgr.add_or_update(survivors_world);
+    world_mgr.select(idx);
+
+    let rhai_script = r#"// MCBOX Survivors — Overworld Horde Script
+fn on_start() {
+    log("MCBOX Survivors — Overworld Horde initialized!");
+}
+"#;
+
+    let mut extensions = BTreeMap::new();
+    if let Ok(val) = world_mgr.to_extension_value() {
+        extensions.insert(WorldProjectManager::EXTENSION_KEY.to_string(), val);
+    }
+    overrides.save_to_extensions(&mut extensions);
+    SurvivorsConfig::default().save_to_extensions(&mut extensions);
+    extensions.insert(LOGIC_EXTENSION_KEY.to_string(), graph.to_value());
+    extensions.insert(
+        RULES_EXTENSION_KEY.to_string(),
+        GameRules::adventure().to_value(),
+    );
+    extensions.insert(
+        studio_gameplay::BEHAVIORS_EXTENSION_KEY.to_string(),
+        BehaviorRegistry::default_behaviors().to_value(),
+    );
+    extensions.insert("cinematics".to_string(), cinematics.to_json_value());
+    extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
+    extensions.insert(
+        UI_DESIGNER_EXTENSION_KEY.to_string(),
+        UiStudioDocument::vanilla_preset().to_extension_value(),
+    );
+    extensions.insert(NPC_WORLD_EXTENSION_KEY.to_string(), npc_world.to_value());
+    extensions.insert(
+        DIALOGUE_TREE_EXTENSION_KEY.to_string(),
+        dialogue_tree.to_extension_value(),
+    );
+    extensions.insert("time_of_day".to_string(), serde_json::json!(0.51));
+    extensions.insert(
+        "world_spawn".to_string(),
+        serde_json::json!([0.5, 65.0, 2.5]),
+    );
+    extensions.insert(
+        "experience_name".to_string(),
+        serde_json::Value::String("MCBOX Survivors — Overworld Horde".to_string()),
+    );
+    extensions.insert(
+        "rhai_script".to_string(),
+        serde_json::Value::String(rhai_script.to_string()),
+    );
+
+    Sequence {
+        name: "MCBOX Survivors — Overworld Horde".to_string(),
+        fps: 60.0,
+        duration: 6.0,
+        current_time: 0.0,
+        playing: false,
+        looping: true,
+        time_scale: 1.0,
+        camera,
+        actors: vec![hero],
+        trigger: NarrativeTrigger {
+            name: "survivors_campfire_clearing".to_string(),
+            center: Vec3::new(0.5, 65.0, 0.5),
+            size: Vec3::new(12.0, 4.0, 12.0),
+            dialogue: Vec::new(),
+        },
+        world_edits,
+        audio_tracks: AudioTrack::default_tracks(),
+        audio_clips: Vec::new(),
+        audio_overrides: BTreeMap::new(),
+        extra_sequences: Vec::new(),
+        extensions,
+    }
+}
+
+/// Showcase: **BlockSims — Suburban Life** — Isometric *The Sims*-inspired life simulation
+/// technical demo featuring a cave-free 2-story American suburban house (`49×49` lot) with live
+/// `1F / 2F / Roof` floor switching, dynamic camera-aware `Walls Up / Cutaway / Walls Down`
+/// voxel diffing, 13 Blockbench `.bbmodel` furniture/exterior assets, Radial Pie Menu, 6 Needs,
+/// Steve & Alex household autonomy, and spinning 3D Plumbob.
+pub fn build_blocksims_experience() -> Sequence {
+    let origin = IVec3::new(0, 64, 0);
+    let world_edits: Vec<VoxelBlockPatch> = build_sims_initial_world_blocks(
+        origin,
+        SimsFloorView::Floor1,
+        SimsWallMode::Cutaway,
+        -135.0,
+    )
+    .into_iter()
+    .map(|(p, id)| patch(p.x, p.y, p.z, &id))
+    .collect();
+
+    // Featured household Sims standing neatly in the sunlit living room & kitchen
+    let steve = build_actor(
+        "Sim_Steve",
+        "steve",
+        rig_palette_for_skin("steve").1,
+        Vec3::new(-4.5, 65.0, 1.5),
+        25.0,
+    );
+    let alex = build_actor(
+        "Sim_Alex",
+        "alex",
+        rig_palette_for_skin("alex").1,
+        Vec3::new(5.5, 65.0, -3.5),
+        -140.0,
+    );
+
+    // Warm sunlit isometric establishing camera framing the 2-story American suburban house
+    let mut camera = CameraTrack::default();
+    camera.set_key(
+        0.0,
+        CameraPose {
+            position: Vec3::new(-14.5, 81.0, 16.0),
+            target: Vec3::new(0.0, 66.0, 0.0),
+            fov_degrees: 42.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::SmoothStep,
+    );
+    camera.set_key(
+        3.0,
+        CameraPose {
+            position: Vec3::new(14.5, 81.0, 16.0),
+            target: Vec3::new(0.0, 66.0, 0.0),
+            fov_degrees: 42.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::SmoothStep,
+    );
+    camera.set_key(
+        6.0,
+        CameraPose {
+            position: Vec3::new(-14.5, 81.0, 16.0),
+            target: Vec3::new(0.0, 66.0, 0.0),
+            fov_degrees: 42.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::SmoothStep,
+    );
+
+    let lighting = SceneLightingState {
+        lights: vec![
+            SceneLight {
+                id: 1,
+                name: "Suburban Morning Sun".to_string(),
+                enabled: true,
+                kind: LightKind::Spot {
+                    direction: Vec3::new(-0.32, -0.88, -0.34).normalize(),
+                    inner_angle_deg: 30.0,
+                    outer_angle_deg: 62.0,
+                },
+                position: Vec3::new(16.0, 92.0, 18.0),
+                color_rgb: kelvin_to_rgb(5500.0),
+                kelvin: 5500.0,
+                use_kelvin: true,
+                intensity: 1.55,
+                range: 72.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.10,
+            },
+            SceneLight {
+                id: 2,
+                name: "Living Room Warm Lamp".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(-4.5, 67.6, 0.5),
+                color_rgb: kelvin_to_rgb(3100.0),
+                kelvin: 3100.0,
+                use_kelvin: true,
+                intensity: 1.35,
+                range: 14.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.12,
+            },
+            SceneLight {
+                id: 3,
+                name: "Kitchen Ceiling Warm Light".to_string(),
+                enabled: true,
+                kind: LightKind::Point,
+                position: Vec3::new(6.0, 67.6, -3.0),
+                color_rgb: kelvin_to_rgb(3400.0),
+                kelvin: 3400.0,
+                use_kelvin: true,
+                intensity: 1.25,
+                range: 14.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.12,
+            },
+        ],
+        selected_light: Some(0),
+        next_id: 12,
+        atmosphere: AtmosphereConfig::from_preset(AtmospherePreset::ClearDay),
+        emitters: Vec::new(),
+    };
+
+    let mut postfx = PostFxStack::from_preset(PostFxPreset::Clean);
+    postfx.enabled = false;
+    postfx.letterbox_aspect = 0.0;
+    postfx.vignette = 0.06;
+    postfx.saturation = 1.06;
+    postfx.contrast = 1.02;
+
+    let cinematics = CinematicsState {
+        lighting,
+        lens: CameraLensConfig::default(),
+        postfx,
+        actor_fx: BTreeMap::new(),
+        camera_cuts: Default::default(),
+        ..Default::default()
+    };
+
+    // Clean dedicated LogicGraph for BlockSims (0 validation diagnostics)
+    let mut graph = NodeGraph::new();
+    let n_start = graph.add_node([60.0, 60.0], NodeKind::OnStart);
+    let n_title = graph.add_node(
+        [320.0, 60.0],
+        NodeKind::ShowTitleCard {
+            title: "BLOCKSIMS — SUBURBAN LIFE".to_string(),
+            subtitle: "2-STORY SUBURBAN HOME · FREE CAMERA · PIE MENU".to_string(),
+            seconds: 2.8,
+        },
+    );
+    let n_obj = graph.add_node(
+        [620.0, 60.0],
+        NodeKind::SetObjective {
+            text: "Click any floor, furniture, or Sim to queue actions & care for Steve & Alex"
+                .to_string(),
+        },
+    );
+    let _ = graph.connect((n_start, 0), (n_title, 0));
+    let _ = graph.connect((n_title, 0), (n_obj, 0));
+
+    let npc_world = NpcWorldState::default();
+    let dialogue_tree = DialogueTree::new("BlockSims — Suburban Life");
+
+    let ui_config = ExperienceUiConfig {
+        player_mode: PlayerControllerMode::IsometricArpg,
+        lane_runner: LaneRunnerConfig::default(),
+        main_menu: MainMenuConfig {
+            enabled: false,
+            title: "BLOCKSIMS — SUBURBAN LIFE".to_string(),
+            subtitle: "2-STORY SUBURBAN HOME • CUTAWAY WALLS • NEEDS & PIE MENU".to_string(),
+            bg_camera_pos: [-14.5, 81.0, 16.0],
+            bg_camera_target: [0.0, 66.0, 0.0],
+            theme: MenuStyle::CinematicDark,
+            buttons: vec![
+                MenuButtonDef {
+                    label: "Play Household".to_string(),
+                    action: MenuButtonAction::StartExperience,
+                },
+                MenuButtonDef {
+                    label: "Return to Studio".to_string(),
+                    action: MenuButtonAction::QuitToEditor,
+                },
+            ],
+        },
+        hud: HudLayoutConfig {
+            show_objective: true,
+            show_score_counter: false,
+            objective_text:
+                "WASD Pan · RMB Rotate · Scroll Zoom · Click Furniture/Floor for Pie Menu"
+                    .to_string(),
+            score_label: "SIMOLEONS".to_string(),
+            score_value: 2450,
+            coins_value: 2450,
+            speed_value: 1.0,
+        },
+        text_style: TextStyleConfig::from_preset(TextStylePreset::CinematicTypewriter),
+    };
+
+    let overrides = EngineOverrides {
+        hud_mode: HudOverrideMode::CustomOnly,
+        camera_mode: CameraOverrideMode::IsometricArpg,
+        play_gamemode: PlayGamemode::Adventure,
+        allow_vanilla_inventory: false,
+        allow_villager_trading: false,
+        allow_vanilla_containers: false,
+        allow_vanilla_entity_interact: false,
+        allow_item_drop: false,
+        allow_block_breaking: false,
+        allow_block_placing: false,
+        interact_key: InteractKey::KeyE,
+        iso_yaw_deg: -135.0,
+        iso_pitch_deg: 40.0,
+        iso_distance: 18.0,
+        iso_fov_deg: 42.0,
+        iso_lookahead: 0.0,
+        cinematics_fx: true,
+        logic_and_scripts: true,
+        ..EngineOverrides::vanilla_1to1()
+    };
+
+    let mut sims_world = WorldProject::new(
+        "BlockSims — Suburban Life",
+        WorldTemplate::Superflat {
+            seed: 202630,
+            preset: DEFAULT_SUPERFLAT_PRESET.to_string(),
+            structures: false,
+        },
+    );
+    sims_world.id = "blocksims_suburban".to_string();
+    sims_world.folder_name = "blocksims_suburban".to_string();
+    sims_world.creative = false;
+    let mut world_mgr = WorldProjectManager::default();
+    let idx = world_mgr.add_or_update(sims_world);
+    world_mgr.select(idx);
+
+    let rhai_script = r#"// BlockSims — Suburban Life Household Script
+fn on_start() {
+    log("BlockSims — Suburban Life initialized!");
+}
+"#;
+
+    let mut extensions = BTreeMap::new();
+    if let Ok(val) = world_mgr.to_extension_value() {
+        extensions.insert(WorldProjectManager::EXTENSION_KEY.to_string(), val);
+    }
+    overrides.save_to_extensions(&mut extensions);
+    SimsConfig::default().save_to_extensions(&mut extensions);
+    extensions.insert(LOGIC_EXTENSION_KEY.to_string(), graph.to_value());
+    extensions.insert(
+        RULES_EXTENSION_KEY.to_string(),
+        GameRules::adventure().to_value(),
+    );
+    extensions.insert(
+        studio_gameplay::BEHAVIORS_EXTENSION_KEY.to_string(),
+        BehaviorRegistry::default_behaviors().to_value(),
+    );
+    extensions.insert("cinematics".to_string(), cinematics.to_json_value());
+    extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
+    extensions.insert(
+        UI_DESIGNER_EXTENSION_KEY.to_string(),
+        UiStudioDocument::vanilla_preset().to_extension_value(),
+    );
+    extensions.insert(NPC_WORLD_EXTENSION_KEY.to_string(), npc_world.to_value());
+    extensions.insert(
+        DIALOGUE_TREE_EXTENSION_KEY.to_string(),
+        dialogue_tree.to_extension_value(),
+    );
+    extensions.insert("time_of_day".to_string(), serde_json::json!(0.16));
+    extensions.insert(
+        "world_spawn".to_string(),
+        serde_json::json!([0.5, 65.0, 2.5]),
+    );
+    extensions.insert(
+        "experience_name".to_string(),
+        serde_json::Value::String("BlockSims — Suburban Life".to_string()),
+    );
+    extensions.insert(
+        "rhai_script".to_string(),
+        serde_json::Value::String(rhai_script.to_string()),
+    );
+
+    Sequence {
+        name: "BlockSims — Suburban Life".to_string(),
+        fps: 60.0,
+        duration: 6.0,
+        current_time: 0.0,
+        playing: false,
+        looping: true,
+        time_scale: 1.0,
+        camera,
+        actors: vec![steve, alex],
+        trigger: NarrativeTrigger {
+            name: "suburban_home_lot".to_string(),
+            center: Vec3::new(0.0, 65.0, 0.0),
+            size: Vec3::new(22.0, 10.0, 16.0),
+            dialogue: Vec::new(),
+        },
+        world_edits,
+        audio_tracks: AudioTrack::default_tracks(),
+        audio_clips: Vec::new(),
+        audio_overrides: BTreeMap::new(),
+        extra_sequences: Vec::new(),
+        extensions,
+    }
+}
+
 /// Exact timeline timestamp (in seconds) when the 3x3 cracked stone trap floor shatters
 /// beneath Steve's feet in *"The Sign in the Dark"* (`cave_fall`).
 pub const CAVE_FALL_BREAK_TIME_S: f64 = 6.2;
@@ -5632,7 +6241,7 @@ pub fn build_cave_fall_animation_experience() -> Sequence {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use studio_gameplay::DUNGEONS_EXTENSION_KEY;
+    use studio_gameplay::{DUNGEONS_EXTENSION_KEY, SIMS_EXTENSION_KEY, SURVIVORS_EXTENSION_KEY};
 
     fn workspace_experiences_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -6178,6 +6787,76 @@ mod tests {
         let json = serde_json::to_string(&dungeons).expect("serialize dungeons");
         let rt: Sequence = serde_json::from_str(&json).expect("roundtrip dungeons");
         assert_experience_valid(&rt, PlayerControllerMode::IsometricArpg);
+    }
+
+    #[test]
+    fn minecraft_survivors_showcase_validates_cleanly() {
+        let survivors = build_minecraft_survivors_experience();
+        assert_experience_valid(&survivors, PlayerControllerMode::IsometricArpg);
+        assert_eq!(survivors.name, "MCBOX Survivors — Overworld Horde");
+        assert_eq!(
+            survivors.extensions["experience_name"].as_str(),
+            Some("MCBOX Survivors — Overworld Horde")
+        );
+        assert!(
+            (survivors.extensions["time_of_day"].as_f64().unwrap() - 0.51).abs() < 1e-4
+        );
+        assert_eq!(
+            survivors.extensions["world_spawn"],
+            serde_json::json!([0.5, 65.0, 2.5])
+        );
+        assert!(!survivors.world_edits.is_empty());
+
+        let ov = EngineOverrides::load_from_extensions(&survivors.extensions);
+        assert_eq!(ov.camera_mode, CameraOverrideMode::IsometricArpg);
+        assert_eq!(ov.hud_mode, HudOverrideMode::CustomOnly);
+        assert!((ov.iso_yaw_deg - (-135.0)).abs() < 1e-4);
+        assert!((ov.iso_pitch_deg - 30.0).abs() < 1e-4);
+        assert!((ov.iso_distance - 8.6).abs() < 1e-4);
+        assert!((ov.iso_fov_deg - 56.0).abs() < 1e-4);
+
+        let world_mgr = WorldProjectManager::from_extension_value(
+            &survivors.extensions[WorldProjectManager::EXTENSION_KEY],
+        )
+        .expect("world_projects extension");
+        let wp = world_mgr.active_project().expect("active world project");
+        assert_eq!(wp.id, "mcbox_survivors");
+        assert_eq!(wp.folder_name, "mcbox_survivors");
+        assert!(matches!(wp.template, WorldTemplate::Superflat { .. }));
+
+        assert!(survivors.extensions.contains_key(SURVIVORS_EXTENSION_KEY));
+        let cfg = SurvivorsConfig::load_from_extensions(&survivors.extensions);
+        assert_eq!(cfg, SurvivorsConfig::default());
+    }
+
+    #[test]
+    fn blocksims_showcase_validates_cleanly() {
+        let sims = build_blocksims_experience();
+        assert_experience_valid(&sims, PlayerControllerMode::IsometricArpg);
+        assert_eq!(sims.name, "BlockSims — Suburban Life");
+        assert_eq!(
+            sims.extensions["experience_name"].as_str(),
+            Some("BlockSims — Suburban Life")
+        );
+        assert!((sims.extensions["time_of_day"].as_f64().unwrap() - 0.16).abs() < 1e-4);
+        assert!(!sims.world_edits.is_empty());
+
+        let ov = EngineOverrides::load_from_extensions(&sims.extensions);
+        assert_eq!(ov.camera_mode, CameraOverrideMode::IsometricArpg);
+        assert_eq!(ov.hud_mode, HudOverrideMode::CustomOnly);
+
+        let world_mgr = WorldProjectManager::from_extension_value(
+            &sims.extensions[WorldProjectManager::EXTENSION_KEY],
+        )
+        .expect("world_projects extension");
+        let wp = world_mgr.active_project().expect("active world project");
+        assert_eq!(wp.id, "blocksims_suburban");
+        assert_eq!(wp.folder_name, "blocksims_suburban");
+        assert!(matches!(wp.template, WorldTemplate::Superflat { .. }));
+
+        assert!(sims.extensions.contains_key(SIMS_EXTENSION_KEY));
+        let cfg = SimsConfig::load_from_extensions(&sims.extensions);
+        assert_eq!(cfg, SimsConfig::default());
     }
 
     #[test]

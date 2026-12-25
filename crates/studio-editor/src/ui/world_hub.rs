@@ -31,7 +31,21 @@ struct ShowcaseCardMeta {
     description: &'static str,
 }
 
-const FLAGSHIP_SHOWCASES: [ShowcaseCardMeta; 10] = [
+const FLAGSHIP_SHOWCASES: [ShowcaseCardMeta; 12] = [
+    ShowcaseCardMeta {
+        kind: StudioShowcaseKind::BlockSims,
+        title: "BlockSims — Suburban Life",
+        genre: "Life Sim",
+        tone: PillTone::Success,
+        description: "2-story American suburban house with free isometric camera, live 1F/2F/Roof cutaway walls, Radial Pie Menu, 6 Needs, Steve & Alex, and spinning 3D Plumbob.",
+    },
+    ShowcaseCardMeta {
+        kind: StudioShowcaseKind::MinecraftSurvivors,
+        title: "MCBOX Survivors",
+        genre: "Overworld Horde",
+        tone: PillTone::Success,
+        description: "Megabonk / Vampire Survivors wave survival: 10 auto-weapons, Wind Charge Mace air-slams, 3-card Level-Up, chests & Warden Champions.",
+    },
     ShowcaseCardMeta {
         kind: StudioShowcaseKind::ForestHorror,
         title: "Pine Hollow",
@@ -1003,8 +1017,20 @@ mod tests {
         assert_eq!(dedup[1].project.folder_name, "emerald_vale_rpg");
         assert!(dedup[1].is_showcase_folder);
 
-        // Verify all 10 flagship showcases including Pine Hollow, The Sign in the Dark & Minecraft Dungeons are present
-        assert_eq!(FLAGSHIP_SHOWCASES.len(), 10);
+        // Verify all 12 flagship showcases including BlockSims, MCBOX Survivors, Pine Hollow, The Sign in the Dark & Minecraft Dungeons are present
+        assert_eq!(FLAGSHIP_SHOWCASES.len(), 12);
+        let sims_card = FLAGSHIP_SHOWCASES
+            .iter()
+            .find(|c| c.kind == StudioShowcaseKind::BlockSims)
+            .expect("BlockSims flagship showcase card must exist");
+        assert_eq!(sims_card.title, "BlockSims — Suburban Life");
+        assert_eq!(sims_card.genre, "Life Sim");
+        let survivors_card = FLAGSHIP_SHOWCASES
+            .iter()
+            .find(|c| c.kind == StudioShowcaseKind::MinecraftSurvivors)
+            .expect("MCBOX Survivors flagship showcase card must exist");
+        assert_eq!(survivors_card.title, "MCBOX Survivors");
+        assert_eq!(survivors_card.genre, "Overworld Horde");
         let horror_card = FLAGSHIP_SHOWCASES
             .iter()
             .find(|c| c.kind == StudioShowcaseKind::ForestHorror)

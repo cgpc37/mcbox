@@ -193,6 +193,76 @@ pub fn build_skinned_actor_vertices(
     }
 }
 
+/// Returns `true` when a Blockbench `.bbmodel` cube name marks a self-illuminated emissive element.
+#[inline]
+fn is_bbmodel_cube_emissive(cube_name: &str) -> bool {
+    let lower = cube_name.to_ascii_lowercase();
+    lower.contains("headlight")
+        || lower.contains("taillight")
+        || lower.contains("emissive")
+        || lower.contains("eye")
+        || lower.contains("shard")
+        || lower.contains("flame")
+        || lower.contains("dial")
+        || lower.contains("lens")
+        || lower.contains("shade")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_bbmodel_shaded_single_cube(
+    out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    cube: &PosedCube,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    light: u32,
+    mul: f32,
+) {
+    let is_emissive = is_bbmodel_cube_emissive(&cube.cube_name);
+    let k = if is_emissive { 1.0 } else { mul };
+    let face_rgbas = if let Some(fc) = cube.face_colors {
+        fc.map(|c| {
+            pack_rgba8(
+                (c[0] * k).min(1.0),
+                (c[1] * k).min(1.0),
+                (c[2] * k).min(1.0),
+                1.0,
+            )
+        })
+    } else {
+        let base_c = cube.color;
+        let rgba = pack_rgba8(
+            (base_c[0] * k).min(1.0),
+            (base_c[1] * k).min(1.0),
+            (base_c[2] * k).min(1.0),
+            1.0,
+        );
+        [rgba; 6]
+    };
+    push_entity_box_face_colors(
+        out,
+        cube.world_matrix,
+        cube.size,
+        cam_pos,
+        [white_uv; 6],
+        face_rgbas,
+        if is_emissive { FULL_BRIGHT_LIGHT } else { light },
+    );
+    if is_emissive {
+        let base_c = cube.color;
+        let glow_col = pack_rgba8(base_c[0], base_c[1], base_c[2], 0.58);
+        push_entity_box_uv(
+            additive_out,
+            cube.world_matrix,
+            cube.size * 1.18,
+            cam_pos,
+            [white_uv; 6],
+            glow_col,
+            FULL_BRIGHT_LIGHT,
+        );
+    }
+}
+
 /// Builds Horizon entity quad vertices for posed Blockbench `.bbmodel` cubes with authentic
 /// per-face PNG-sampled colors (from `face_colors`), ambient lighting attenuation (`shade_mul`),
 /// and emissive glow on lights/eyes!
@@ -209,57 +279,93 @@ pub fn push_bbmodel_shaded_cubes(
     let light = light_override.unwrap_or(FULL_BRIGHT_LIGHT);
     let mul = shade_mul.clamp(0.18, 1.25);
     for cube in cubes {
-        let lower = cube.cube_name.to_ascii_lowercase();
-        let is_emissive = lower.contains("headlight")
-            || lower.contains("taillight")
-            || lower.contains("emissive")
-            || lower.contains("eye")
-            || lower.contains("shard")
-            || lower.contains("flame")
-            || lower.contains("dial")
-            || lower.contains("lens")
-            || lower.contains("shade");
-        let k = if is_emissive { 1.0 } else { mul };
-        let face_rgbas = if let Some(fc) = cube.face_colors {
-            fc.map(|c| {
-                pack_rgba8(
-                    (c[0] * k).min(1.0),
-                    (c[1] * k).min(1.0),
-                    (c[2] * k).min(1.0),
-                    1.0,
-                )
-            })
-        } else {
-            let base_c = cube.color;
-            let rgba = pack_rgba8(
-                (base_c[0] * k).min(1.0),
-                (base_c[1] * k).min(1.0),
-                (base_c[2] * k).min(1.0),
-                1.0,
-            );
-            [rgba; 6]
-        };
-        push_entity_box_face_colors(
-            out,
-            cube.world_matrix,
-            cube.size,
-            cam_pos,
-            [white_uv; 6],
-            face_rgbas,
-            if is_emissive { FULL_BRIGHT_LIGHT } else { light },
-        );
-        if is_emissive {
-            let base_c = cube.color;
-            let glow_col = pack_rgba8(base_c[0], base_c[1], base_c[2], 0.58);
-            push_entity_box_uv(
-                additive_out,
+        push_bbmodel_shaded_single_cube(out, additive_out, cube, white_uv, cam_pos, light, mul);
+    }
+}
+
+/// Builds per-pixel GPU-textured Horizon entity quad vertices for posed Blockbench `.bbmodel`
+/// cubes whose embedded PNG atlas was registered in Horizon's live dynamic entity atlas.
+///
+/// When both `atlas_uv` and `cube.face_uvs` are present, maps each canonical face's normalized UV
+/// linearly into `atlas_uv` (inset-clamped by `0.0002` inside sprite bounds to prevent atlas
+/// bleed), applies sculpted per-face directional vertex shading (`top 1.0`, `N/S 0.92`,
+/// `E/W 0.86`, `bottom 0.72`; full-bright `1.0` + additive aura on emissives), and emits textured
+/// quads. Otherwise falls back identically to [`push_bbmodel_shaded_cubes`].
+#[allow(clippy::too_many_arguments)]
+pub fn push_bbmodel_textured_cubes(
+    out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    cubes: &[PosedCube],
+    atlas_uv: Option<[f32; 4]>,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    light_override: Option<u32>,
+    shade_mul: f32,
+) {
+    // Canonical order: [+Z south, -Z north, +X east, -X west, +Y up, -Y down]
+    const FACE_SHADE: [f32; 6] = [0.92, 0.92, 0.86, 0.86, 1.00, 0.72];
+
+    let light = light_override.unwrap_or(FULL_BRIGHT_LIGHT);
+    let mul = shade_mul.clamp(0.18, 1.25);
+    for cube in cubes {
+        if let (Some([su0, sv0, su1, sv1]), Some(fuvs)) = (atlas_uv, cube.face_uvs) {
+            let du = su1 - su0;
+            let dv = sv1 - sv0;
+            let min_u = su0.min(su1);
+            let max_u = su0.max(su1);
+            let min_v = sv0.min(sv1);
+            let max_v = sv0.max(sv1);
+            let eps_u = 0.0002_f32.min((max_u - min_u) * 0.25);
+            let eps_v = 0.0002_f32.min((max_v - min_v) * 0.25);
+            let lo_u = min_u + eps_u;
+            let hi_u = max_u - eps_u;
+            let lo_v = min_v + eps_v;
+            let hi_v = max_v - eps_v;
+
+            let mapped_uvs = fuvs.map(|[lu0, lv0, lu1, lv1]| {
+                [
+                    (su0 + lu0 * du).clamp(lo_u, hi_u),
+                    (sv0 + lv0 * dv).clamp(lo_v, hi_v),
+                    (su0 + lu1 * du).clamp(lo_u, hi_u),
+                    (sv0 + lv1 * dv).clamp(lo_v, hi_v),
+                ]
+            });
+
+            let is_emissive = is_bbmodel_cube_emissive(&cube.cube_name);
+            let face_rgbas = if is_emissive {
+                [pack_rgba8(1.0, 1.0, 1.0, 1.0); 6]
+            } else {
+                FACE_SHADE.map(|f| {
+                    let k = (mul * f).clamp(0.15, 1.0);
+                    pack_rgba8(k, k, k, 1.0)
+                })
+            };
+
+            push_entity_box_face_colors(
+                out,
                 cube.world_matrix,
-                cube.size * 1.18,
+                cube.size,
                 cam_pos,
-                [white_uv; 6],
-                glow_col,
-                FULL_BRIGHT_LIGHT,
+                mapped_uvs,
+                face_rgbas,
+                if is_emissive { FULL_BRIGHT_LIGHT } else { light },
             );
+
+            if is_emissive {
+                let base_c = cube.color;
+                let glow_col = pack_rgba8(base_c[0], base_c[1], base_c[2], 0.58);
+                push_entity_box_uv(
+                    additive_out,
+                    cube.world_matrix,
+                    cube.size * 1.18,
+                    cam_pos,
+                    [white_uv; 6],
+                    glow_col,
+                    FULL_BRIGHT_LIGHT,
+                );
+            }
+        } else {
+            push_bbmodel_shaded_single_cube(out, additive_out, cube, white_uv, cam_pos, light, mul);
         }
     }
 }
@@ -6516,13 +6622,16 @@ pub fn push_dungeons_hero_weapon_and_anim(
     }
 }
 
-/// Maps a Minecraft 64x64 [`SkinPart`] face UV layout into Horizon's live entity atlas sprite
-/// rect `[su0, sv0, su1, sv1]`.
+/// Maps a Minecraft 64x64 [`studio_rigging::skin::BoxFaceUvs`] layout into Horizon's live entity
+/// atlas sprite rect `[su0, sv0, su1, sv1]`.
 #[inline]
-fn map_mc_skin_face_uvs(part: SkinPart, skin_rect: [f32; 4]) -> [[f32; 4]; 6] {
+fn map_mc_box_face_uvs(
+    box_uv: studio_rigging::skin::BoxFaceUvs,
+    skin_rect: [f32; 4],
+) -> [[f32; 4]; 6] {
     let du = skin_rect[2] - skin_rect[0];
     let dv = skin_rect[3] - skin_rect[1];
-    part.face_uvs().faces.map(|[pu0, pv0, pu1, pv1]| {
+    box_uv.faces.map(|[pu0, pv0, pu1, pv1]| {
         [
             skin_rect[0] + (pu0 / 64.0) * du,
             skin_rect[1] + (pv0 / 64.0) * dv,
@@ -6530,6 +6639,13 @@ fn map_mc_skin_face_uvs(part: SkinPart, skin_rect: [f32; 4]) -> [[f32; 4]; 6] {
             skin_rect[1] + (pv1 / 64.0) * dv,
         ]
     })
+}
+
+/// Maps a Minecraft 64x64 [`SkinPart`] face UV layout into Horizon's live entity atlas sprite
+/// rect `[su0, sv0, su1, sv1]`.
+#[inline]
+fn map_mc_skin_face_uvs(part: SkinPart, skin_rect: [f32; 4]) -> [[f32; 4]; 6] {
+    map_mc_box_face_uvs(part.face_uvs(), skin_rect)
 }
 
 /// Clean stylized fallback palette used when `skin_uv_rect` is `None`.
@@ -6648,6 +6764,8 @@ struct ArticulatedHeroPose {
     l_arm_roll: f32,
     r_leg_pitch: f32,
     l_leg_pitch: f32,
+    r_knee_bend: f32,
+    l_knee_bend: f32,
     wrist_pitch: f32,
     wrist_roll: f32,
 }
@@ -10292,6 +10410,3888 @@ pub fn push_schematic_paste_ghost(
     }
 }
 
+/// Renders a 3D Minecraft Heavy Core + Breeze Rod Mace parented to `weapon_mat`.
+#[allow(clippy::too_many_arguments)]
+fn push_survivors_voxel_mace(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    weapon_mat: Mat4,
+    time_s: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    // Breeze-rod shaft (+Z forward from hand grip)
+    push_shaded_voxel_box(
+        entity_out,
+        weapon_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.34)),
+        Vec3::new(0.09, 0.09, 0.78),
+        cam_pos,
+        white_uv,
+        [0.72, 0.84, 0.96],
+        1.0,
+    );
+    // Pommel cap
+    push_shaded_voxel_box(
+        entity_out,
+        weapon_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.08)),
+        Vec3::new(0.13, 0.13, 0.10),
+        cam_pos,
+        white_uv,
+        [0.44, 0.56, 0.72],
+        1.0,
+    );
+    // Heavy Core iron-slate cube head
+    let head_center = Vec3::new(0.0, 0.0, 0.84);
+    push_shaded_voxel_box(
+        entity_out,
+        weapon_mat * Mat4::from_translation(head_center),
+        Vec3::new(0.32, 0.32, 0.32),
+        cam_pos,
+        white_uv,
+        [0.34, 0.38, 0.46],
+        1.0,
+    );
+    // Glowing cyan/gold heavy core energy bands
+    push_shaded_voxel_box(
+        entity_out,
+        weapon_mat * Mat4::from_translation(head_center),
+        Vec3::new(0.35, 0.10, 0.35),
+        cam_pos,
+        white_uv,
+        [0.36, 0.88, 1.0],
+        1.0,
+    );
+    let head_world = weapon_mat.transform_point3(head_center);
+    let pulse = 0.65 + 0.35 * (time_s * 6.0).sin().abs();
+    push_additive_billboard(
+        additive_out,
+        head_world,
+        0.26 * pulse,
+        cam_pos,
+        cam_right,
+        cam_up,
+        white_uv,
+        pack_rgba8(0.45, 0.90, 1.0, 0.45 * pulse),
+    );
+}
+
+/// Renders a 3D Minecraft voxel Pickaxe parented to `weapon_mat`.
+#[allow(clippy::too_many_arguments)]
+fn push_survivors_voxel_pickaxe(
+    entity_out: &mut Vec<Vertex>,
+    weapon_mat: Mat4,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    head_rgb: [f32; 3],
+) {
+    // Oak handle
+    push_shaded_voxel_box(
+        entity_out,
+        weapon_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.36)),
+        Vec3::new(0.08, 0.08, 0.86),
+        cam_pos,
+        white_uv,
+        [0.48, 0.32, 0.18],
+        1.0,
+    );
+    // Center pick head collar
+    push_shaded_voxel_box(
+        entity_out,
+        weapon_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.78)),
+        Vec3::new(0.11, 0.24, 0.14),
+        cam_pos,
+        white_uv,
+        head_rgb,
+        1.0,
+    );
+    // Curved upper & lower prongs
+    push_shaded_voxel_box(
+        entity_out,
+        weapon_mat
+            * Mat4::from_translation(Vec3::new(0.0, 0.24, 0.72))
+            * Mat4::from_rotation_x(0.32),
+        Vec3::new(0.09, 0.30, 0.11),
+        cam_pos,
+        white_uv,
+        head_rgb,
+        1.0,
+    );
+    push_shaded_voxel_box(
+        entity_out,
+        weapon_mat
+            * Mat4::from_translation(Vec3::new(0.0, -0.24, 0.72))
+            * Mat4::from_rotation_x(-0.32),
+        Vec3::new(0.09, 0.30, 0.11),
+        cam_pos,
+        white_uv,
+        head_rgb,
+        1.0,
+    );
+}
+
+/// Appends all 3D world geometry & additive VFX for **MCBOX Survivors — Overworld Horde**:
+/// - 3D Articulated Player Hero (real MC skin or fallback) with walk cycle, airborne Wind Charge
+///   super-jump pose, tier-colored 3D Helmet/Chestplate/Leggings/Boots armor plates, and held
+///   3D Sword / Mace / Pickaxe / Bow / Giant Glove swinging during `player_swing_timer`.
+/// - Wide bright-white crescent slash arcs (`eng.slashes`).
+/// - Expanding Mace / Wind Charge radial shockwave rings (`eng.shockwaves`).
+/// - Glowing purple Abyss Chains beams connecting chained mobs (`eng.chains`).
+/// - Orbiting Blaze Fireballs around the player when `BlazeOrbit` is owned.
+/// - Flying Arrows, spinning colorful Razor Cards & Witch Potions (`eng.projectiles`).
+/// - Glowing green/yellow bobbing XP Orbs, spinning Emeralds & Hearts (`eng.orbs`).
+/// - Glowing 3D Treasure Chest highlight boxes + gold beacon beams (`eng.chests`).
+/// - Pulsing cyan-blue Champion boss outlines/rings, flashing red Creeper fuse rings, and
+///   purple Abyss Chain root rings (`eng.enemies`).
+/// - Impact sparks & billowing white mob death clouds (`eng.sparks`).
+#[allow(clippy::too_many_arguments)]
+pub fn push_survivors_world_vfx(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    debug_lines: &mut Vec<[f32; 8]>,
+    eng: &studio_gameplay::SurvivorsEngine,
+    skin_uv_rect: Option<[f32; 4]>,
+    time_s: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    use studio_gameplay::{
+        ArmorTier, CardRarity, SurvivorEnemyKind, SurvivorOrbKind, SurvivorProjectileKind,
+        SurvivorWeaponKind,
+    };
+
+    let px = 0.058_f32;
+    let hero_world_pos = eng.player_pos + Vec3::Y * eng.player_altitude.max(0.0);
+    let base_yaw_rad = eng.player_yaw_deg.to_radians();
+    let horiz_speed = Vec3::new(eng.player_vel.x, 0.0, eng.player_vel.z).length();
+    let speed_norm = eng
+        .player_move_speed_norm
+        .max((horiz_speed / 6.5).clamp(0.0, 1.0))
+        .clamp(0.0, 1.0);
+    let walk_s = eng.player_walk_cycle.sin() * speed_norm;
+    let walk_bounce = eng.player_walk_cycle.sin().abs() * speed_norm;
+    let airborne = eng.player_altitude > 0.20;
+    let swing_t = (eng.player_swing_timer / 0.28).clamp(0.0, 1.0);
+    let swing_prog = 1.0 - swing_t;
+    let swing_arc = (swing_t * std::f32::consts::PI).sin();
+
+    let squash_y = if eng.player_squash_y > 0.1 {
+        eng.player_squash_y.clamp(0.64, 1.38)
+    } else {
+        1.0
+    };
+    let squash_xz = (1.0 / squash_y.sqrt()).clamp(0.84, 1.24);
+    let landing_crouch = (1.0 - squash_y).max(0.0);
+    let lean_pitch = eng.player_lean_pitch.clamp(-0.45, 0.55);
+    let bank_roll = eng.player_bank_roll.clamp(-0.38, 0.38);
+
+    let shown_weapon = if eng.player_swing_timer > 0.01 {
+        eng.player_swing_weapon
+    } else {
+        eng.primary_weapon()
+    };
+    let is_mace_pose = shown_weapon == SurvivorWeaponKind::Mace
+        || (airborne
+            && eng
+                .weapons
+                .iter()
+                .any(|w| w.kind == SurvivorWeaponKind::Mace));
+    let is_sword_pose = shown_weapon == SurvivorWeaponKind::Sword;
+    let mace_smash = is_mace_pose && !airborne && (swing_t > 0.01 || landing_crouch > 0.06);
+
+    // ── 1. 3D Articulated Player Hero + Expressive Motion + Armor + Swinging Weapon ──
+    let mut pose = ArticulatedHeroPose {
+        effective_yaw_rad: base_yaw_rad,
+        root_y_offset: if airborne {
+            0.0
+        } else {
+            walk_bounce * 0.055 - landing_crouch * 0.10
+        },
+        root_roll: bank_roll * 0.45,
+        torso_pitch: speed_norm * 0.10
+            + lean_pitch
+            + if airborne {
+                if eng.player_vertical_vel < -2.0 {
+                    0.26
+                } else {
+                    0.06
+                }
+            } else {
+                landing_crouch * 0.34
+            },
+        torso_yaw: -swing_arc * 0.52,
+        torso_roll: bank_roll * 0.65,
+        head_pitch: if airborne {
+            if eng.player_vertical_vel < -2.0 {
+                0.24
+            } else {
+                -0.18
+            }
+        } else {
+            -lean_pitch * 0.35 + 0.025 * (time_s * 2.2).sin()
+        },
+        head_roll: -bank_roll * 0.48,
+        r_arm_pitch: if airborne {
+            -2.15 + swing_arc * 1.35
+        } else if swing_t > 0.01 {
+            -1.45 + swing_prog * 2.10
+        } else {
+            -0.32 - walk_s * 0.72
+        },
+        r_arm_yaw: if swing_t > 0.01 {
+            0.55 - swing_prog * 1.25
+        } else {
+            0.12
+        },
+        r_arm_roll: -0.10 - swing_arc * 0.24 + bank_roll * 0.35,
+        l_arm_pitch: if airborne {
+            -1.65
+        } else {
+            -0.20 + walk_s * 0.72
+        },
+        l_arm_roll: (if airborne { 0.35 } else { 0.12 }) + bank_roll * 0.55 + landing_crouch * 0.45,
+        r_leg_pitch: if airborne {
+            -0.46 + (eng.player_vertical_vel.clamp(-10.0, 10.0) * 0.025)
+        } else {
+            walk_s * 0.78 - landing_crouch * 0.45
+        },
+        l_leg_pitch: if airborne {
+            0.40 - (eng.player_vertical_vel.clamp(-10.0, 10.0) * 0.025)
+        } else {
+            -walk_s * 0.78 + landing_crouch * 0.45
+        },
+        wrist_pitch: -0.16 - swing_arc * 0.38,
+        ..Default::default()
+    };
+
+    // Expressive Weapon-Specific Full-Body Combat Poses!
+    if is_mace_pose && airborne {
+        // BOTH arms raised high overhead clutching the Heavy Core Mace ready to smash down!
+        let dive = ((-eng.player_vertical_vel - 1.5) / 14.0).clamp(0.0, 1.0);
+        pose.torso_pitch = -0.18 + dive * 0.44 + lean_pitch * 0.5;
+        pose.torso_yaw = 0.0;
+        pose.r_arm_pitch = -2.85 + dive * 0.55;
+        pose.l_arm_pitch = -2.75 + dive * 0.55;
+        pose.r_arm_yaw = -0.22;
+        pose.l_arm_yaw = 0.22;
+        pose.r_arm_roll = 0.24;
+        pose.l_arm_roll = -0.24;
+        pose.wrist_pitch = -0.48 + dive * 0.35;
+    } else if mace_smash {
+        // Violent two-handed downward Mace smash on swing or Air-Slam landing!
+        let smash_p = if swing_t > 0.01 {
+            swing_prog.powf(0.65)
+        } else {
+            (landing_crouch / 0.28).clamp(0.0, 1.0)
+        };
+        let arm_down = -2.65 + smash_p * 2.95;
+        pose.torso_pitch += 0.38 * (smash_p * std::f32::consts::PI * 0.85).sin();
+        pose.torso_yaw = (0.18 - smash_p * 0.36) * swing_arc;
+        pose.r_arm_pitch = arm_down;
+        pose.l_arm_pitch = arm_down + 0.08;
+        pose.r_arm_yaw = -0.20;
+        pose.l_arm_yaw = 0.20;
+        pose.r_arm_roll = 0.22;
+        pose.l_arm_roll = -0.22;
+        pose.wrist_pitch = -0.20 + smash_p * 0.65;
+    } else if is_sword_pose && swing_t > 0.01 {
+        // Wide full-body shoulder twist horizontal/diagonal Sword cleave!
+        let cleave_eased = swing_prog * swing_prog * (3.0 - 2.0 * swing_prog);
+        let twist = (0.72 - cleave_eased * 1.62) * (0.35 + 0.65 * swing_arc);
+        pose.torso_yaw = twist;
+        pose.head_yaw = -twist * 0.58;
+        pose.torso_pitch += 0.14 * swing_arc;
+        pose.r_arm_pitch = -1.55 + cleave_eased * 1.10;
+        pose.r_arm_yaw = 0.88 - cleave_eased * 2.05;
+        pose.r_arm_roll = -0.44 - swing_arc * 0.36;
+        pose.l_arm_pitch = -0.45 - swing_arc * 0.55;
+        pose.l_arm_roll = 0.36 + swing_arc * 0.28;
+        pose.wrist_pitch = -0.34 - swing_arc * 0.45;
+    }
+
+    if eng.hurt_flash > 0.05 {
+        pose.torso_pitch -= eng.hurt_flash.min(1.0) * 0.22;
+    }
+
+    let bones = compute_articulated_hero_bones(hero_world_pos, &pose, px);
+    let squash_xform = if (squash_y - 1.0).abs() > 1e-3 {
+        Mat4::from_translation(hero_world_pos)
+            * Mat4::from_scale(Vec3::new(squash_xz, squash_y, squash_xz))
+            * Mat4::from_translation(-hero_world_pos)
+    } else {
+        Mat4::IDENTITY
+    };
+    let torso_box_mat =
+        squash_xform * bones.torso_mat * Mat4::from_translation(Vec3::new(0.0, 6.0 * px, 0.0));
+    let head_box_mat =
+        squash_xform * bones.head_mat * Mat4::from_translation(Vec3::new(0.0, 4.0 * px, 0.0));
+    let r_arm_box_mat = squash_xform
+        * bones.right_shoulder_mat
+        * Mat4::from_translation(Vec3::new(0.0, -4.0 * px, 0.0));
+    let l_arm_box_mat = squash_xform
+        * bones.left_shoulder_mat
+        * Mat4::from_translation(Vec3::new(0.0, -4.0 * px, 0.0));
+    let r_leg_box_mat = squash_xform
+        * bones.right_leg_mat
+        * Mat4::from_translation(Vec3::new(0.0, -6.0 * px, 0.0));
+    let l_leg_box_mat = squash_xform
+        * bones.left_leg_mat
+        * Mat4::from_translation(Vec3::new(0.0, -6.0 * px, 0.0));
+
+    let torso_sz = Vec3::new(8.0 * px, 12.0 * px, 4.0 * px);
+    let head_sz = Vec3::new(8.0 * px, 8.0 * px, 8.0 * px);
+    let limb_sz = Vec3::new(4.0 * px, 12.0 * px, 4.0 * px);
+
+    let hurt_tint = if eng.hurt_flash > 0.05 {
+        pack_rgba8(1.0, 0.45, 0.45, 1.0)
+    } else {
+        pack_rgba8(1.0, 1.0, 1.0, 1.0)
+    };
+
+    if let Some(skin_rect) = skin_uv_rect {
+        push_entity_box_uv(
+            entity_out,
+            torso_box_mat,
+            torso_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::Torso, skin_rect),
+            hurt_tint,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            head_box_mat,
+            head_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::Head, skin_rect),
+            hurt_tint,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            r_arm_box_mat,
+            limb_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::RightArmFull, skin_rect),
+            hurt_tint,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            l_arm_box_mat,
+            limb_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::LeftArmFull, skin_rect),
+            hurt_tint,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            r_leg_box_mat,
+            limb_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::RightLegFull, skin_rect),
+            hurt_tint,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            l_leg_box_mat,
+            limb_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::LeftLegFull, skin_rect),
+            hurt_tint,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            torso_box_mat,
+            Vec3::new(8.45 * px, 12.45 * px, 4.45 * px),
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::TorsoOverlay, skin_rect),
+            hurt_tint,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            head_box_mat,
+            Vec3::new(8.85 * px, 8.85 * px, 8.85 * px),
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::HeadOverlay, skin_rect),
+            hurt_tint,
+            FULL_BRIGHT_LIGHT,
+        );
+    } else {
+        let skin_lower = eng.config.hero_skin.to_ascii_lowercase();
+        let pal = dungeons_hero_fallback_palette(&skin_lower);
+        push_shaded_voxel_box(entity_out, torso_box_mat, torso_sz, cam_pos, white_uv, pal.tunic, 1.0);
+        push_shaded_voxel_box(entity_out, head_box_mat, head_sz, cam_pos, white_uv, pal.skin, 1.0);
+        push_shaded_voxel_box(
+            entity_out,
+            head_box_mat * Mat4::from_translation(Vec3::new(0.0, 2.9 * px, 0.0)),
+            Vec3::new(8.4 * px, 2.6 * px, 8.4 * px),
+            cam_pos,
+            white_uv,
+            pal.hair,
+            1.0,
+        );
+        push_shaded_voxel_box(entity_out, r_arm_box_mat, limb_sz, cam_pos, white_uv, pal.arms, 1.0);
+        push_shaded_voxel_box(entity_out, l_arm_box_mat, limb_sz, cam_pos, white_uv, pal.arms, 1.0);
+        push_shaded_voxel_box(entity_out, r_leg_box_mat, limb_sz, cam_pos, white_uv, pal.pants, 1.0);
+        push_shaded_voxel_box(entity_out, l_leg_box_mat, limb_sz, cam_pos, white_uv, pal.pants, 1.0);
+    }
+
+    // 1b. Tier-colored 3D Armor Plates matching `eng.armor` ([Helmet, Chestplate, Leggings, Boots])
+    let tier_rgb01 = |t: ArmorTier| -> [f32; 3] {
+        let c = t.rgb();
+        // Attenuate bright metallic tiers slightly so Complementary shaders never bloom white!
+        let scale = if t == ArmorTier::Iron { 0.72 } else { 0.86 };
+        [
+            (f32::from(c[0]) / 255.0) * scale,
+            (f32::from(c[1]) / 255.0) * scale,
+            (f32::from(c[2]) / 255.0) * scale,
+        ]
+    };
+    let trim_rgb01 = |base: [f32; 3]| -> [f32; 3] {
+        [
+            (base[0] * 0.68).clamp(0.0, 1.0),
+            (base[1] * 0.68).clamp(0.0, 1.0),
+            (base[2] * 0.68).clamp(0.0, 1.0),
+        ]
+    };
+    // Helmet (slot 0)
+    if eng.armor[0] != ArmorTier::None {
+        let rgb = tier_rgb01(eng.armor[0]);
+        let trim = trim_rgb01(rgb);
+        // Crown cap + back guard + side cheek guards (leaving face eyes open!)
+        push_shaded_voxel_box(
+            entity_out,
+            head_box_mat * Mat4::from_translation(Vec3::new(0.0, 2.9 * px, 0.0)),
+            Vec3::new(9.2 * px, 3.2 * px, 9.2 * px),
+            cam_pos,
+            white_uv,
+            rgb,
+            1.0,
+        );
+        push_shaded_voxel_box(
+            entity_out,
+            head_box_mat * Mat4::from_translation(Vec3::new(0.0, -0.4 * px, -3.9 * px)),
+            Vec3::new(9.1 * px, 6.2 * px, 1.6 * px),
+            cam_pos,
+            white_uv,
+            trim,
+            1.0,
+        );
+        for sx in [-4.2 * px, 4.2 * px] {
+            push_shaded_voxel_box(
+                entity_out,
+                head_box_mat * Mat4::from_translation(Vec3::new(sx, -0.5 * px, 0.2 * px)),
+                Vec3::new(1.1 * px, 5.4 * px, 8.6 * px),
+                cam_pos,
+                white_uv,
+                rgb,
+                1.0,
+            );
+        }
+        // Nose bridge plate
+        push_shaded_voxel_box(
+            entity_out,
+            head_box_mat * Mat4::from_translation(Vec3::new(0.0, 0.9 * px, 4.35 * px)),
+            Vec3::new(2.0 * px, 2.4 * px, 0.7 * px),
+            cam_pos,
+            white_uv,
+            trim,
+            1.0,
+        );
+    }
+    // Chestplate (slot 1)
+    if eng.armor[1] != ArmorTier::None {
+        let rgb = tier_rgb01(eng.armor[1]);
+        let trim = trim_rgb01(rgb);
+        push_shaded_voxel_box(
+            entity_out,
+            torso_box_mat,
+            Vec3::new(9.0 * px, 11.6 * px, 5.0 * px),
+            cam_pos,
+            white_uv,
+            rgb,
+            1.0,
+        );
+        // Chest emblem band + shoulder pauldrons
+        push_shaded_voxel_box(
+            entity_out,
+            torso_box_mat * Mat4::from_translation(Vec3::new(0.0, 1.4 * px, 2.55 * px)),
+            Vec3::new(5.6 * px, 3.6 * px, 0.55 * px),
+            cam_pos,
+            white_uv,
+            trim,
+            1.0,
+        );
+        for arm_mat in [r_arm_box_mat, l_arm_box_mat] {
+            push_shaded_voxel_box(
+                entity_out,
+                arm_mat * Mat4::from_translation(Vec3::new(0.0, 3.4 * px, 0.0)),
+                Vec3::new(5.1 * px, 5.2 * px, 5.1 * px),
+                cam_pos,
+                white_uv,
+                rgb,
+                1.0,
+            );
+        }
+    }
+    // Leggings (slot 2)
+    if eng.armor[2] != ArmorTier::None {
+        let rgb = tier_rgb01(eng.armor[2]);
+        let trim = trim_rgb01(rgb);
+        push_shaded_voxel_box(
+            entity_out,
+            torso_box_mat * Mat4::from_translation(Vec3::new(0.0, -5.0 * px, 0.0)),
+            Vec3::new(8.8 * px, 2.5 * px, 4.8 * px),
+            cam_pos,
+            white_uv,
+            trim,
+            1.0,
+        );
+        for leg_mat in [r_leg_box_mat, l_leg_box_mat] {
+            push_shaded_voxel_box(
+                entity_out,
+                leg_mat * Mat4::from_translation(Vec3::new(0.0, 2.0 * px, 0.0)),
+                Vec3::new(4.7 * px, 7.2 * px, 4.7 * px),
+                cam_pos,
+                white_uv,
+                rgb,
+                1.0,
+            );
+        }
+    }
+    // Boots (slot 3)
+    if eng.armor[3] != ArmorTier::None {
+        let rgb = tier_rgb01(eng.armor[3]);
+        let trim = trim_rgb01(rgb);
+        for leg_mat in [r_leg_box_mat, l_leg_box_mat] {
+            push_shaded_voxel_box(
+                entity_out,
+                leg_mat * Mat4::from_translation(Vec3::new(0.0, -3.9 * px, 0.0)),
+                Vec3::new(5.0 * px, 4.6 * px, 5.0 * px),
+                cam_pos,
+                white_uv,
+                rgb,
+                1.0,
+            );
+            push_shaded_voxel_box(
+                entity_out,
+                leg_mat * Mat4::from_translation(Vec3::new(0.0, -5.4 * px, 0.55 * px)),
+                Vec3::new(5.0 * px, 1.6 * px, 5.4 * px),
+                cam_pos,
+                white_uv,
+                trim,
+                1.0,
+            );
+        }
+    }
+
+    // 1c. Held 3D Weapon parented rigidly to the squashed right-hand anchor!
+    let mut anchored_right_hand = bones.right_hand_mat;
+    let squashed_r_pos = squash_xform.transform_point3(bones.right_hand_mat.w_axis.truncate());
+    anchored_right_hand.w_axis = squashed_r_pos.extend(1.0);
+    let right_weapon_mat = anchored_right_hand
+        * Mat4::from_rotation_x(pose.wrist_pitch)
+        * Mat4::from_rotation_z(pose.wrist_roll);
+    let mut anchored_left_hand = bones.left_hand_mat;
+    let squashed_l_pos = squash_xform.transform_point3(bones.left_hand_mat.w_axis.truncate());
+    anchored_left_hand.w_axis = squashed_l_pos.extend(1.0);
+    let shown_hand_weapon = if is_mace_pose && airborne {
+        SurvivorWeaponKind::Mace
+    } else {
+        shown_weapon
+    };
+    match shown_hand_weapon {
+        SurvivorWeaponKind::Mace => {
+            push_survivors_voxel_mace(
+                entity_out,
+                additive_out,
+                right_weapon_mat,
+                time_s,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+        }
+        SurvivorWeaponKind::Pickaxe => {
+            push_survivors_voxel_pickaxe(
+                entity_out,
+                right_weapon_mat,
+                white_uv,
+                cam_pos,
+                [0.32, 0.88, 0.92],
+            );
+        }
+        SurvivorWeaponKind::HunterBow => {
+            push_dungeons_curved_bow(
+                entity_out,
+                additive_out,
+                debug_lines,
+                anchored_left_hand,
+                studio_gameplay::ItemRarity::Rare,
+                0.45 + 0.55 * swing_arc,
+                None,
+                true,
+                None,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+        }
+        SurvivorWeaponKind::GiantGlove => {
+            // Chunky crimson slap gauntlet around the right fist!
+            push_shaded_voxel_box(
+                entity_out,
+                right_weapon_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.24)),
+                Vec3::new(0.34, 0.34, 0.42),
+                cam_pos,
+                white_uv,
+                [0.90, 0.16, 0.18],
+                1.0,
+            );
+            push_shaded_voxel_box(
+                entity_out,
+                right_weapon_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.04)),
+                Vec3::new(0.38, 0.38, 0.12),
+                cam_pos,
+                white_uv,
+                [0.98, 0.80, 0.22],
+                1.0,
+            );
+        }
+        _ => {
+            // Default gleaming Diamond Broadsword
+            let diamond_sword = DungeonsMeleeWeaponStyle {
+                blade_main: [0.24, 0.86, 0.92],
+                blade_edge: [0.76, 0.99, 1.0],
+                guard_rgb: [0.18, 0.58, 0.64],
+                grip_rgb: [0.42, 0.26, 0.14],
+                pommel_rgb: [0.30, 0.90, 0.96],
+                glint_rgb: [0.68, 0.96, 1.0],
+                blade_len: 1.08,
+                blade_w: 0.16,
+                guard_w: 0.36,
+                is_axe: false,
+                has_glint: true,
+            };
+            let _ = push_dungeons_voxel_sword(
+                entity_out,
+                additive_out,
+                right_weapon_mat,
+                &diamond_sword,
+                time_s,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+        }
+    }
+
+    // Airborne ground target shadow ring for Mace Air-Slam readability!
+    if airborne {
+        let slam_r = (0.7 + eng.player_altitude * 0.22).min(2.6);
+        push_dungeons_ground_ring(
+            additive_out,
+            debug_lines,
+            eng.player_pos,
+            slam_r,
+            0.0,
+            [0.82, 0.94, 1.0],
+            0.55,
+            false,
+            white_uv,
+            cam_pos,
+        );
+    }
+
+    // Totem of Undying golden revival aura around hero
+    if eng.totem_pop_timer > 0.01 {
+        let t_fade = (eng.totem_pop_timer / 1.45).clamp(0.0, 1.0);
+        push_dungeons_enchanted_aura(
+            additive_out,
+            debug_lines,
+            hero_world_pos,
+            1.15,
+            2.0,
+            [1.0, 0.88, 0.24],
+            time_s * 1.8,
+            white_uv,
+            cam_pos,
+            cam_right,
+            cam_up,
+        );
+        push_dungeons_ground_ring(
+            additive_out,
+            debug_lines,
+            eng.player_pos,
+            1.4 + (1.0 - t_fade) * 4.5,
+            0.0,
+            [0.36, 1.0, 0.48],
+            t_fade * 0.82,
+            false,
+            white_uv,
+            cam_pos,
+        );
+    }
+
+    // ── 2. Wide Luminous Multi-Layer White Crescent Slash Arcs (`eng.slashes`) ──
+    for slash in &eng.slashes {
+        if slash.duration <= 1e-4 {
+            continue;
+        }
+        let p = (slash.age / slash.duration).clamp(0.0, 1.0);
+        let fade = (1.0 - p).powf(0.58);
+        if fade <= 0.02 {
+            continue;
+        }
+        let base_r = f32::from(slash.color[0]) / 255.0;
+        let base_g = f32::from(slash.color[1]) / 255.0;
+        let base_b = f32::from(slash.color[2]) / 255.0;
+        let base_a = (f32::from(slash.color[3]) / 255.0) * fade;
+        // Pale cyan-white outer trail tint blended with weapon slash color
+        let trail_r = (base_r * 0.55 + 0.76 * 0.45).min(1.0);
+        let trail_g = (base_g * 0.55 + 0.96 * 0.45).min(1.0);
+        let trail_b = (base_b * 0.55 + 1.00 * 0.45).min(1.0);
+
+        let half_arc = (slash.arc_deg.max(125.0) * 0.55).to_radians();
+        let center_yaw = slash.yaw_deg.to_radians();
+        let r_trail_out = slash.radius * (0.94 + 0.28 * p);
+        let r_trail_in = (r_trail_out * 0.34).max(0.28);
+        let r_core_out = slash.radius * (0.90 + 0.24 * p);
+        let r_core_in = (r_core_out * 0.60).max(0.42);
+        let y_arc = slash.pos.y + 1.06;
+        let segs = 18usize;
+
+        let outer_line_argb = pack_argb8(1.0, 1.0, 1.0, (base_a * 0.98).min(1.0));
+        let trail_line_argb = pack_argb8(trail_r, trail_g, trail_b, (base_a * 0.72).min(0.88));
+        for i in 0..segs {
+            let u0 = i as f32 / segs as f32;
+            let u1 = (i + 1) as f32 / segs as f32;
+            let a0 = center_yaw - half_arc + (2.0 * half_arc) * u0;
+            let a1 = center_yaw - half_arc + (2.0 * half_arc) * u1;
+            let taper0 = (u0 * std::f32::consts::PI).sin().powf(0.42);
+            let taper1 = (u1 * std::f32::consts::PI).sin().powf(0.42);
+            let y_tilt0 = (u0 - 0.5) * 0.26;
+            let y_tilt1 = (u1 - 0.5) * 0.26;
+            let d0 = Vec3::new(-a0.sin(), 0.0, a0.cos());
+            let d1 = Vec3::new(-a1.sin(), 0.0, a1.cos());
+
+            // Layer A: Wide outer luminous pale cyan-white trail crescent
+            let t_in0 = Vec3::new(
+                slash.pos.x + d0.x * (r_trail_out - (r_trail_out - r_trail_in) * taper0),
+                y_arc + y_tilt0 - 0.02,
+                slash.pos.z + d0.z * (r_trail_out - (r_trail_out - r_trail_in) * taper0),
+            );
+            let t_in1 = Vec3::new(
+                slash.pos.x + d1.x * (r_trail_out - (r_trail_out - r_trail_in) * taper1),
+                y_arc + y_tilt1 - 0.02,
+                slash.pos.z + d1.z * (r_trail_out - (r_trail_out - r_trail_in) * taper1),
+            );
+            let t_out0 = Vec3::new(
+                slash.pos.x + d0.x * r_trail_out,
+                y_arc + y_tilt0 + 0.02,
+                slash.pos.z + d0.z * r_trail_out,
+            );
+            let t_out1 = Vec3::new(
+                slash.pos.x + d1.x * r_trail_out,
+                y_arc + y_tilt1 + 0.02,
+                slash.pos.z + d1.z * r_trail_out,
+            );
+            push_additive_quad_grad(
+                additive_out,
+                t_in0,
+                pack_rgba8(trail_r, trail_g, trail_b, (base_a * taper0 * 0.16).min(0.45)),
+                t_in1,
+                pack_rgba8(trail_r, trail_g, trail_b, (base_a * taper1 * 0.16).min(0.45)),
+                t_out1,
+                pack_rgba8(trail_r, trail_g, trail_b, (base_a * taper1 * 0.78).min(0.88)),
+                t_out0,
+                pack_rgba8(trail_r, trail_g, trail_b, (base_a * taper0 * 0.78).min(0.88)),
+                cam_pos,
+                white_uv,
+            );
+
+            // Layer B: Inner blinding pure-white razor crescent core
+            let c_in0 = Vec3::new(
+                slash.pos.x + d0.x * (r_core_out - (r_core_out - r_core_in) * taper0),
+                y_arc + y_tilt0 + 0.04,
+                slash.pos.z + d0.z * (r_core_out - (r_core_out - r_core_in) * taper0),
+            );
+            let c_in1 = Vec3::new(
+                slash.pos.x + d1.x * (r_core_out - (r_core_out - r_core_in) * taper1),
+                y_arc + y_tilt1 + 0.04,
+                slash.pos.z + d1.z * (r_core_out - (r_core_out - r_core_in) * taper1),
+            );
+            let c_out0 = Vec3::new(
+                slash.pos.x + d0.x * r_core_out,
+                y_arc + y_tilt0 + 0.06,
+                slash.pos.z + d0.z * r_core_out,
+            );
+            let c_out1 = Vec3::new(
+                slash.pos.x + d1.x * r_core_out,
+                y_arc + y_tilt1 + 0.06,
+                slash.pos.z + d1.z * r_core_out,
+            );
+            push_additive_quad_grad(
+                additive_out,
+                c_in0,
+                pack_rgba8(1.0, 1.0, 1.0, (base_a * taper0 * 0.48).min(0.82)),
+                c_in1,
+                pack_rgba8(1.0, 1.0, 1.0, (base_a * taper1 * 0.48).min(0.82)),
+                c_out1,
+                pack_rgba8(1.0, 1.0, 1.0, (base_a * taper1 * 0.98).min(1.0)),
+                c_out0,
+                pack_rgba8(1.0, 1.0, 1.0, (base_a * taper0 * 0.98).min(1.0)),
+                cam_pos,
+                white_uv,
+            );
+
+            push_line(debug_lines, c_out0, c_out1, cam_pos, outer_line_argb, 3.0);
+            push_line(debug_lines, t_out0, t_out1, cam_pos, trail_line_argb, 1.8);
+        }
+    }
+
+    // ── 3. Expanding Mace / Wind Charge Radial Shockwave Rings (`eng.shockwaves`) ──
+    for sw in &eng.shockwaves {
+        if sw.duration <= 1e-4 {
+            continue;
+        }
+        let p = (sw.age / sw.duration).clamp(0.0, 1.0);
+        let ease = 1.0 - (1.0 - p).powi(2);
+        let fade = (1.0 - p).powf(0.75);
+        if fade <= 0.02 {
+            continue;
+        }
+        let rgb = [
+            f32::from(sw.color[0]) / 255.0,
+            f32::from(sw.color[1]) / 255.0,
+            f32::from(sw.color[2]) / 255.0,
+        ];
+        let a = (f32::from(sw.color[3]) / 255.0) * fade;
+        let cur_r = (sw.max_radius * (0.18 + 0.82 * ease)).max(0.35);
+
+        push_dungeons_ground_ring(
+            additive_out,
+            debug_lines,
+            sw.pos,
+            cur_r,
+            p,
+            rgb,
+            a * 0.90,
+            sw.heavy,
+            white_uv,
+            cam_pos,
+        );
+
+        // Heavy Mace Air-Slam: second raised bright-white shock-wall ring + center flash!
+        if sw.heavy {
+            let wall_h = 0.72 * fade;
+            let segs = 20usize;
+            let col_bot = pack_rgba8(1.0, 0.98, 0.90, (a * 0.88).min(0.95));
+            let col_top = pack_rgba8(rgb[0], rgb[1], rgb[2], 0.04);
+            for i in 0..segs {
+                let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                let a1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+                let p0 = sw.pos + Vec3::new(a0.cos() * cur_r, 0.08, a0.sin() * cur_r);
+                let p1 = sw.pos + Vec3::new(a1.cos() * cur_r, 0.08, a1.sin() * cur_r);
+                push_additive_quad_grad(
+                    additive_out,
+                    p0,
+                    col_bot,
+                    p1,
+                    col_bot,
+                    p1 + Vec3::Y * wall_h,
+                    col_top,
+                    p0 + Vec3::Y * wall_h,
+                    col_top,
+                    cam_pos,
+                    white_uv,
+                );
+            }
+            if p < 0.45 {
+                let flash = 1.0 - p / 0.45;
+                push_additive_billboard(
+                    additive_out,
+                    sw.pos + Vec3::Y * 0.65,
+                    1.35 * flash,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(1.0, 0.97, 0.86, flash * 0.88),
+                );
+            }
+        }
+    }
+
+    // ── 4. Glowing Purple Abyss Chains Beams (`eng.chains`) ──
+    for chain in &eng.chains {
+        if chain.duration <= 1e-4 || chain.points.len() < 2 {
+            continue;
+        }
+        let p = (chain.age / chain.duration).clamp(0.0, 1.0);
+        let fade = (1.0 - p).powf(0.6);
+        if fade <= 0.02 {
+            continue;
+        }
+        let beam_col = pack_rgba8(0.68, 0.24, 1.0, 0.86 * fade);
+        let core_col = pack_rgba8(0.95, 0.78, 1.0, 0.95 * fade);
+        let line_col = pack_argb8(0.84, 0.42, 1.0, 0.92 * fade);
+
+        for pair in chain.points.windows(2) {
+            let a = pair[0] + Vec3::Y * 0.95;
+            let b = pair[1] + Vec3::Y * 0.95;
+            let dir = (b - a).normalize_or(Vec3::X);
+            let side = dir.cross(Vec3::Y).normalize_or(Vec3::Z) * 0.14;
+            let up = Vec3::Y * 0.14;
+            push_additive_quad(
+                additive_out,
+                a - side,
+                b - side,
+                b + side,
+                a + side,
+                cam_pos,
+                white_uv,
+                beam_col,
+            );
+            push_additive_quad(
+                additive_out,
+                a - up,
+                b - up,
+                b + up,
+                a + up,
+                cam_pos,
+                white_uv,
+                beam_col,
+            );
+            push_line(debug_lines, a, b, cam_pos, line_col, 2.5);
+        }
+        for &pt in &chain.points {
+            push_additive_billboard(
+                additive_out,
+                pt + Vec3::Y * 0.95,
+                0.28 * fade,
+                cam_pos,
+                cam_right,
+                cam_up,
+                white_uv,
+                core_col,
+            );
+        }
+    }
+
+    // ── 5. Orbiting Blaze Fireballs around Player (`BlazeOrbit`) ──
+    if let Some(blaze) = eng
+        .weapons
+        .iter()
+        .find(|w| w.kind == SurvivorWeaponKind::BlazeOrbit)
+    {
+        let count = (2 + (blaze.level as usize).div_ceil(2)).clamp(2, 6);
+        let orbit_r = (2.6 * eng.area_mult).clamp(2.0, 5.6);
+        let center = hero_world_pos + Vec3::Y * 1.05;
+        for k in 0..count {
+            let ang = eng.blaze_orbit_angle + (k as f32 / count as f32) * std::f32::consts::TAU;
+            let bob = (time_s * 6.5 + k as f32 * 1.3).sin() * 0.16;
+            let fb_pos = center + Vec3::new(ang.cos() * orbit_r, bob, ang.sin() * orbit_r);
+            let fb_mat = Mat4::from_translation(fb_pos)
+                * Mat4::from_rotation_y(time_s * 5.0 + k as f32)
+                * Mat4::from_rotation_x(time_s * 3.5);
+            push_shaded_voxel_box(
+                entity_out,
+                fb_mat,
+                Vec3::splat(0.28),
+                cam_pos,
+                white_uv,
+                [1.0, 0.46, 0.08],
+                1.0,
+            );
+            push_additive_billboard(
+                additive_out,
+                fb_pos,
+                0.44,
+                cam_pos,
+                cam_right,
+                cam_up,
+                white_uv,
+                pack_rgba8(1.0, 0.66, 0.14, 0.78),
+            );
+            // Trailing ember spark
+            let trail_ang = ang - 0.18;
+            let trail_pos = center + Vec3::new(trail_ang.cos() * orbit_r, bob, trail_ang.sin() * orbit_r);
+            push_additive_billboard(
+                additive_out,
+                trail_pos,
+                0.24,
+                cam_pos,
+                cam_right,
+                cam_up,
+                white_uv,
+                pack_rgba8(1.0, 0.34, 0.06, 0.52),
+            );
+        }
+    }
+
+    // ── 6. Flying Arrows, Colorful Spinning Razor Cards & Witch Potions (`eng.projectiles`) ──
+    for proj in &eng.projectiles {
+        let dir = proj.vel.normalize_or(Vec3::Z);
+        let yaw = (-dir.x).atan2(dir.z);
+        match proj.kind {
+            SurvivorProjectileKind::PlayerArrow | SurvivorProjectileKind::EnemyArrow => {
+                let is_player = proj.kind == SurvivorProjectileKind::PlayerArrow;
+                let arrow_mat = Mat4::from_translation(proj.pos) * Mat4::from_rotation_y(yaw);
+                push_shaded_voxel_box(
+                    entity_out,
+                    arrow_mat,
+                    Vec3::new(0.06, 0.06, 0.66),
+                    cam_pos,
+                    white_uv,
+                    if is_player { [0.68, 0.48, 0.24] } else { [0.46, 0.36, 0.30] },
+                    1.0,
+                );
+                push_shaded_voxel_box(
+                    entity_out,
+                    arrow_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.34)),
+                    Vec3::new(0.11, 0.11, 0.16),
+                    cam_pos,
+                    white_uv,
+                    if is_player { [0.90, 0.96, 1.0] } else { [0.95, 0.30, 0.26] },
+                    1.0,
+                );
+                let tail = proj.pos - dir * 0.85;
+                let line_col = if is_player {
+                    pack_argb8(0.95, 0.98, 1.0, 0.82)
+                } else {
+                    pack_argb8(1.0, 0.32, 0.22, 0.82)
+                };
+                push_line(debug_lines, tail, proj.pos, cam_pos, line_col, 2.0);
+            }
+            SurvivorProjectileKind::RazorCard { color_idx } => {
+                let card_rgb = match color_idx % 4 {
+                    0 => [0.96, 0.22, 0.32], // Crimson
+                    1 => [0.18, 0.82, 0.98], // Cyan
+                    2 => [1.00, 0.82, 0.18], // Gold
+                    _ => [0.74, 0.32, 0.98], // Violet
+                };
+                let spin = time_s * 14.0 + proj.id as f32 * 1.7;
+                let card_mat = Mat4::from_translation(proj.pos) * Mat4::from_rotation_y(spin);
+                push_shaded_voxel_box(
+                    entity_out,
+                    card_mat,
+                    Vec3::new(0.38, 0.04, 0.52),
+                    cam_pos,
+                    white_uv,
+                    [0.97, 0.97, 0.99],
+                    1.0,
+                );
+                push_shaded_voxel_box(
+                    entity_out,
+                    card_mat * Mat4::from_translation(Vec3::new(0.0, 0.025, 0.0)),
+                    Vec3::new(0.28, 0.02, 0.40),
+                    cam_pos,
+                    white_uv,
+                    card_rgb,
+                    1.0,
+                );
+                push_additive_billboard(
+                    additive_out,
+                    proj.pos,
+                    0.34,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(card_rgb[0], card_rgb[1], card_rgb[2], 0.52),
+                );
+            }
+            SurvivorProjectileKind::WitchPotion => {
+                let vial_mat = Mat4::from_translation(proj.pos)
+                    * Mat4::from_rotation_x(time_s * 9.0)
+                    * Mat4::from_rotation_z(time_s * 6.0);
+                push_shaded_voxel_box(
+                    entity_out,
+                    vial_mat,
+                    Vec3::splat(0.26),
+                    cam_pos,
+                    white_uv,
+                    [0.42, 0.95, 0.26],
+                    1.0,
+                );
+                push_additive_billboard(
+                    additive_out,
+                    proj.pos,
+                    0.38,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(0.56, 0.98, 0.24, 0.68),
+                );
+            }
+        }
+    }
+
+    // ── 7. Glowing Green/Yellow Bobbing XP Orbs & Spinning Emeralds (`eng.orbs`) ──
+    for orb in &eng.orbs {
+        let bob = (time_s * 5.2 + orb.id as f32 * 0.9).sin() * 0.14;
+        let pos = orb.pos + Vec3::Y * (0.36 + bob);
+        let spin = time_s * 3.8 + orb.id as f32 * 1.1;
+        match orb.kind {
+            SurvivorOrbKind::XpSmall | SurvivorOrbKind::XpLarge => {
+                let is_large = orb.kind == SurvivorOrbKind::XpLarge;
+                let pulse = 0.5 + 0.5 * (time_s * 7.0 + orb.id as f32).sin();
+                let rgb = if is_large {
+                    [0.62 + 0.36 * pulse, 1.0, 0.18]
+                } else {
+                    [0.32 + 0.45 * pulse, 0.98, 0.20]
+                };
+                let sz = if is_large { 0.24 } else { 0.17 };
+                let orb_mat = Mat4::from_translation(pos)
+                    * Mat4::from_rotation_y(spin)
+                    * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_4);
+                push_shaded_voxel_box(
+                    entity_out,
+                    orb_mat,
+                    Vec3::splat(sz),
+                    cam_pos,
+                    white_uv,
+                    rgb,
+                    1.0,
+                );
+                push_additive_billboard(
+                    additive_out,
+                    pos,
+                    if is_large { 0.42 } else { 0.30 },
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(rgb[0], rgb[1], rgb[2], 0.72),
+                );
+            }
+            SurvivorOrbKind::Emerald => {
+                let gem_mat = Mat4::from_translation(pos)
+                    * Mat4::from_rotation_y(spin * 1.4)
+                    * Mat4::from_rotation_x(0.45)
+                    * Mat4::from_rotation_z(0.45);
+                push_shaded_voxel_box(
+                    entity_out,
+                    gem_mat,
+                    Vec3::new(0.22, 0.34, 0.22),
+                    cam_pos,
+                    white_uv,
+                    [0.14, 0.94, 0.42],
+                    1.0,
+                );
+                push_additive_billboard(
+                    additive_out,
+                    pos,
+                    0.40,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(0.24, 1.0, 0.54, 0.65),
+                );
+            }
+            SurvivorOrbKind::HeartHeal => {
+                let heart_mat = Mat4::from_translation(pos) * Mat4::from_rotation_y(spin);
+                push_shaded_voxel_box(
+                    entity_out,
+                    heart_mat,
+                    Vec3::new(0.28, 0.26, 0.14),
+                    cam_pos,
+                    white_uv,
+                    [0.98, 0.18, 0.28],
+                    1.0,
+                );
+                push_additive_billboard(
+                    additive_out,
+                    pos,
+                    0.38,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(1.0, 0.30, 0.42, 0.72),
+                );
+            }
+        }
+    }
+
+    // ── 8. Glowing 3D Treasure Chest Highlight Boxes + Subtle Gold Beacon Beam (`eng.chests`) ──
+    for chest in &eng.chests {
+        if chest.opened {
+            continue;
+        }
+        let dx = chest.pos.x - eng.player_pos.x;
+        let dz = chest.pos.z - eng.player_pos.z;
+        let dist = (dx * dx + dz * dz).sqrt();
+        let near = dist <= 4.8;
+        let pulse = 0.72 + 0.28 * (time_s * if near { 8.0 } else { 3.5 } + chest.id as f32).sin().abs();
+
+        let (r, g, b): (f32, f32, f32) = match chest.rarity {
+            CardRarity::Legendary => (1.0, 0.80, 0.18),
+            CardRarity::Epic => (0.76, 0.36, 1.0),
+            CardRarity::Rare => (0.30, 0.76, 1.0),
+            _ => (1.0, 0.88, 0.32),
+        };
+        let boost: f32 = if near { 1.0 } else { 0.78 };
+        let box_center = chest.pos + Vec3::Y * 0.48;
+        let wire_col = pack_argb8(
+            (r * boost + if near { 0.18 } else { 0.0 }).min(1.0),
+            (g * boost + if near { 0.18 } else { 0.0 }).min(1.0),
+            (b * boost + if near { 0.12 } else { 0.0 }).min(1.0),
+            (0.88 * pulse).min(0.98),
+        );
+        push_wire_box(
+            debug_lines,
+            box_center,
+            Vec3::splat(if near { 1.08 } else { 1.02 }),
+            cam_pos,
+            wire_col,
+            if near { 3.0 } else { 2.0 },
+        );
+
+        // Subtle vertical gold beacon shaft so player can spot random chests across the Overworld
+        let beam_h = if near { 5.4 } else { 4.2 };
+        let beam_w = if near { 0.34 } else { 0.24 };
+        let base = chest.pos + Vec3::Y * 0.90;
+        let top = base + Vec3::Y * beam_h;
+        let c_bot = pack_rgba8(r, g, b, (if near { 0.46 } else { 0.28 }) * pulse);
+        let c_top = pack_rgba8(r, g, b, 0.01);
+        for axis in [Vec3::X * beam_w, Vec3::Z * beam_w] {
+            push_additive_quad_grad(
+                additive_out,
+                base - axis,
+                c_bot,
+                base + axis,
+                c_bot,
+                top + axis * 0.35,
+                c_top,
+                top - axis * 0.35,
+                c_top,
+                cam_pos,
+                white_uv,
+            );
+        }
+
+        if near {
+            push_dungeons_ground_ring(
+                additive_out,
+                debug_lines,
+                chest.pos,
+                1.25 + 0.12 * pulse,
+                0.0,
+                [1.0, 0.90, 0.30],
+                0.78 * pulse,
+                false,
+                white_uv,
+                cam_pos,
+            );
+        }
+    }
+
+    // ── 9. Champion Boss Blue Outlines/Rings, Fusing Creeper Red Rings & Root/Hit Rings ──
+    for enemy in &eng.enemies {
+        if !enemy.alive {
+            continue;
+        }
+        if enemy.kind.is_champion() {
+            let champ_h = if enemy.kind == SurvivorEnemyKind::WardenChampion {
+                2.9
+            } else {
+                2.3
+            };
+            let champ_r = (enemy.radius + 0.42).max(1.1);
+            let pulse = 0.78 + 0.22 * (time_s * 5.0).sin().abs();
+            // Electric blue Champion ground ring + orbital blue aura + crisp wireframe outline
+            push_dungeons_ground_ring(
+                additive_out,
+                debug_lines,
+                enemy.pos,
+                champ_r,
+                0.0,
+                [0.18, 0.72, 1.0],
+                0.90 * pulse,
+                false,
+                white_uv,
+                cam_pos,
+            );
+            push_dungeons_enchanted_aura(
+                additive_out,
+                debug_lines,
+                enemy.pos,
+                champ_r,
+                champ_h,
+                [0.22, 0.76, 1.0],
+                time_s * 1.25,
+                white_uv,
+                cam_pos,
+                cam_right,
+                cam_up,
+            );
+            push_wire_box(
+                debug_lines,
+                enemy.pos + Vec3::Y * (champ_h * 0.5),
+                Vec3::new(enemy.radius * 2.1, champ_h, enemy.radius * 2.1),
+                cam_pos,
+                pack_argb8(0.32, 0.86, 1.0, 0.85 * pulse),
+                2.4,
+            );
+        }
+
+        if enemy.kind == SurvivorEnemyKind::Creeper && enemy.fuse_timer > 0.01 {
+            let flash = (time_s * 22.0).sin().abs();
+            let prog = (1.0 - (enemy.fuse_timer / 1.4).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            push_dungeons_ground_ring(
+                additive_out,
+                debug_lines,
+                enemy.pos,
+                3.2,
+                prog,
+                [1.0, 0.14 + 0.35 * flash, 0.12],
+                0.78 + 0.20 * flash,
+                true,
+                white_uv,
+                cam_pos,
+            );
+        }
+
+        if enemy.root_timer > 0.01 {
+            push_dungeons_ground_ring(
+                additive_out,
+                debug_lines,
+                enemy.pos,
+                enemy.radius + 0.32,
+                0.0,
+                [0.74, 0.28, 1.0],
+                0.80,
+                false,
+                white_uv,
+                cam_pos,
+            );
+        }
+
+        if enemy.hit_flash > 0.04
+            && (enemy.pos - eng.player_pos).length_squared() <= 18.0 * 18.0
+        {
+            let f = (enemy.hit_flash / 0.22).clamp(0.0, 1.0);
+            let hit_center = enemy.pos + Vec3::Y * (0.9 + enemy.knockback_y.max(0.0));
+            let burst_expand = 1.0 - f;
+
+            // Crisp crimson-red impact flash burst + 4 kinetic hit-lines (real Horizon hurt_time
+            // already renders the bright red mob tint at zero overlay vertex cost!)
+            push_additive_billboard(
+                additive_out,
+                hit_center,
+                (enemy.radius * 1.35 + 0.42) * (0.72 + 0.50 * burst_expand),
+                cam_pos,
+                cam_right,
+                cam_up,
+                white_uv,
+                pack_rgba8(1.0, 0.14, 0.16, (0.78 * f).min(0.92)),
+            );
+
+            let seed = enemy.id as f32 * 1.731;
+            let r_inner = enemy.radius * 0.52 + burst_expand * 0.24;
+            let r_outer = enemy.radius * 1.12 + 0.44 + burst_expand * 0.58;
+            let crimson_line = pack_argb8(1.0, 0.16, 0.18, (0.94 * f).min(1.0));
+            let hot_line = pack_argb8(1.0, 0.86, 0.82, (0.90 * f).min(1.0));
+            for k in 0..4usize {
+                let ang = seed + (k as f32 / 4.0) * std::f32::consts::TAU;
+                let elev = ((k as f32 * 2.1 + seed).sin()) * 0.55;
+                let dir = Vec3::new(ang.cos(), elev, ang.sin()).normalize_or(Vec3::X);
+                let col = if k % 2 == 0 { crimson_line } else { hot_line };
+                push_line(
+                    debug_lines,
+                    hit_center + dir * r_inner,
+                    hit_center + dir * r_outer,
+                    cam_pos,
+                    col,
+                    if k % 2 == 0 { 2.5 } else { 2.0 },
+                );
+            }
+        }
+    }
+
+    // ── 10. Impact Sparks & Fluffy Billowing White Minecraft Death Smoke Cubes (`eng.sparks`) ──
+    for sp in &eng.sparks {
+        if sp.duration <= 1e-4 {
+            continue;
+        }
+        let p = (sp.age / sp.duration).clamp(0.0, 1.0);
+        let fade = (1.0 - p).powf(0.7);
+        if fade <= 0.02 {
+            continue;
+        }
+        let r = f32::from(sp.color[0]) / 255.0;
+        let g = f32::from(sp.color[1]) / 255.0;
+        let b = f32::from(sp.color[2]) / 255.0;
+        let a = (f32::from(sp.color[3]) / 255.0) * fade;
+
+        let is_white_death_puff = sp.color[0] > 220 && sp.color[1] > 220 && sp.color[2] > 220;
+        if is_white_death_puff {
+            // Fluffy Minecraft mob death smoke cubes billowing upward and dissipating softly!
+            let expand = 1.0 - (1.0 - p).powi(2);
+            let puff_pos = sp.pos + Vec3::Y * (p * 0.45);
+            let puff_size = sp.size.max(0.20) * (0.70 + 1.30 * expand);
+            let tumble = Mat4::from_rotation_y(p * 1.7 + sp.pos.x * 2.3)
+                * Mat4::from_rotation_x(p * 1.1 + sp.pos.z * 1.9);
+            let cloud_rgb = [
+                (0.96 - 0.12 * p).clamp(0.75, 1.0),
+                (0.97 - 0.10 * p).clamp(0.78, 1.0),
+                (0.99 - 0.08 * p).clamp(0.82, 1.0),
+            ];
+
+            // Chunky opaque Minecraft voxel smoke core that puffs wide then shrinks cleanly out
+            if p < 0.78 {
+                let core_env = if p < 0.25 {
+                    0.55 + (p / 0.25) * 0.45
+                } else {
+                    1.0 - ((p - 0.25) / 0.53).powi(2)
+                }
+                .clamp(0.0, 1.0);
+                let core_sz = puff_size * 0.78 * core_env;
+                if core_sz > 0.04 {
+                    push_shaded_voxel_box(
+                        entity_out,
+                        Mat4::from_translation(puff_pos) * tumble,
+                        Vec3::splat(core_sz),
+                        cam_pos,
+                        white_uv,
+                        cloud_rgb,
+                        1.0,
+                    );
+                    if sp.size >= 0.22 {
+                        let sub_off = Vec3::new(
+                            (sp.pos.x * 3.7).sin() * core_sz * 0.42,
+                            core_sz * 0.34,
+                            (sp.pos.z * 3.1).cos() * core_sz * 0.42,
+                        );
+                        push_shaded_voxel_box(
+                            entity_out,
+                            Mat4::from_translation(puff_pos + sub_off) * tumble,
+                            Vec3::splat(core_sz * 0.68),
+                            cam_pos,
+                            white_uv,
+                            [cloud_rgb[0] * 0.94, cloud_rgb[1] * 0.95, cloud_rgb[2] * 0.97],
+                            1.0,
+                        );
+                    }
+                }
+            }
+
+            // Soft expanding outer translucent volumetric smoke cube + wispy halo billboard
+            let mist_alpha = (a * 0.48).clamp(0.0, 0.72);
+            push_shaded_voxel_box(
+                additive_out,
+                Mat4::from_translation(puff_pos) * tumble,
+                Vec3::splat(puff_size * 1.08),
+                cam_pos,
+                white_uv,
+                cloud_rgb,
+                mist_alpha,
+            );
+            push_additive_billboard(
+                additive_out,
+                puff_pos,
+                puff_size * 1.15,
+                cam_pos,
+                cam_right,
+                cam_up,
+                white_uv,
+                pack_rgba8(cloud_rgb[0], cloud_rgb[1], cloud_rgb[2], (a * 0.38).min(0.60)),
+            );
+        } else {
+            let sz = (sp.size * (0.75 + 0.55 * p)).max(0.06);
+            push_additive_billboard(
+                additive_out,
+                sp.pos,
+                sz,
+                cam_pos,
+                cam_right,
+                cam_up,
+                white_uv,
+                pack_rgba8(r, g, b, a),
+            );
+        }
+    }
+}
+
+/// Pushes a single outward-oriented shaded triangular facet (as a zero-seam degenerate quad) into
+/// Horizon's entity or additive vertex buffer.
+#[allow(clippy::too_many_arguments)]
+fn push_shaded_tri_facet(
+    out: &mut Vec<Vertex>,
+    p0: Vec3,
+    p1: Vec3,
+    p2: Vec3,
+    center_ref: Vec3,
+    cam_pos: Vec3,
+    white_uv: [f32; 4],
+    color: u32,
+    light: u32,
+) {
+    let mut n = (p1 - p0).cross(p2 - p0);
+    let centroid = (p0 + p1 + p2) * (1.0 / 3.0);
+    let (v0, v1, v2) = if n.dot(centroid - center_ref) < 0.0 {
+        n = -n;
+        (p0, p2, p1)
+    } else {
+        (p0, p1, p2)
+    };
+    let n = n.normalize_or(Vec3::Y);
+    let enc_n = [
+        (n.x * 127.0).round().clamp(-127.0, 127.0) as i8,
+        (n.y * 127.0).round().clamp(-127.0, 127.0) as i8,
+        (n.z * 127.0).round().clamp(-127.0, 127.0) as i8,
+        0i8,
+    ];
+    let [u0, v0_uv, u1, v1_uv] = white_uv;
+    let pts = [
+        (v0, [u0, v1_uv]),
+        (v1, [u1, v1_uv]),
+        (v2, [u1, v0_uv]),
+        (v2, [u0, v0_uv]),
+    ];
+    for (p, uv) in pts {
+        out.push(Vertex {
+            pos: (p - cam_pos).to_array(),
+            uv,
+            layer: 0,
+            color,
+            light,
+            normal: enc_n,
+            glint_uv: [0.0, 0.0],
+        });
+    }
+}
+
+/// Renders the iconic floating, rotating **3D Sims Plumbob (`♦` double-pyramid octahedron)**
+/// with faceted crystalline lighting, glowing inner core, translucent outer aura & bright crystal edges.
+#[allow(clippy::too_many_arguments)]
+fn push_sims_plumbob_octahedron(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    debug_lines: &mut Vec<[f32; 8]>,
+    center: Vec3,
+    rgb: [f32; 3],
+    rot_rad: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) {
+    let half_h = 0.36_f32;
+    let radius = 0.19_f32;
+    let apex_top = center + Vec3::Y * half_h;
+    let apex_bot = center - Vec3::Y * half_h;
+
+    let mut eq = [Vec3::ZERO; 4];
+    for (k, slot) in eq.iter_mut().enumerate() {
+        let a = rot_rad + (k as f32) * std::f32::consts::FRAC_PI_2;
+        *slot = center + Vec3::new(a.cos() * radius, 0.0, a.sin() * radius);
+    }
+
+    let sun_dir = Vec3::new(0.45, 0.80, 0.38).normalize();
+    let edge_argb = pack_argb8(
+        (rgb[0] * 0.55 + 0.45).min(1.0),
+        (rgb[1] * 0.55 + 0.45).min(1.0),
+        (rgb[2] * 0.55 + 0.45).min(1.0),
+        0.92,
+    );
+
+    for k in 0..4 {
+        let a = eq[k];
+        let b = eq[(k + 1) % 4];
+
+        // Upper crystal pyramid facet
+        let n_up = (b - a).cross(apex_top - a).normalize_or(Vec3::Y);
+        let n_up = if n_up.y < 0.0 { -n_up } else { n_up };
+        let shade_up = (0.74 + 0.34 * n_up.dot(sun_dir).max(0.0)).clamp(0.55, 1.12);
+        let col_up = pack_rgba8(
+            (rgb[0] * shade_up + 0.12).min(1.0),
+            (rgb[1] * shade_up + 0.12).min(1.0),
+            (rgb[2] * shade_up + 0.12).min(1.0),
+            1.0,
+        );
+        push_shaded_tri_facet(
+            entity_out,
+            a,
+            b,
+            apex_top,
+            center,
+            cam_pos,
+            white_uv,
+            col_up,
+            FULL_BRIGHT_LIGHT,
+        );
+
+        // Lower crystal pyramid facet (slightly deeper jewel tone for authentic Sims facet contrast!)
+        let n_dn = (a - b).cross(apex_bot - b).normalize_or(Vec3::NEG_Y);
+        let n_dn = if n_dn.y > 0.0 { -n_dn } else { n_dn };
+        let shade_dn = (0.50 + 0.28 * n_dn.dot(sun_dir).max(0.0)).clamp(0.42, 0.88);
+        let col_dn = pack_rgba8(
+            (rgb[0] * shade_dn).min(1.0),
+            (rgb[1] * shade_dn).min(1.0),
+            (rgb[2] * shade_dn).min(1.0),
+            1.0,
+        );
+        push_shaded_tri_facet(
+            entity_out,
+            b,
+            a,
+            apex_bot,
+            center,
+            cam_pos,
+            white_uv,
+            col_dn,
+            FULL_BRIGHT_LIGHT,
+        );
+
+        // Soft glowing outer aura shell & bright inner core
+        let aura_scale = 1.18_f32;
+        let a_out = center + (a - center) * aura_scale;
+        let b_out = center + (b - center) * aura_scale;
+        let top_out = center + Vec3::Y * (half_h * aura_scale);
+        let bot_out = center - Vec3::Y * (half_h * aura_scale);
+        let aura_col = pack_rgba8(rgb[0], rgb[1], rgb[2], 0.26);
+        push_shaded_tri_facet(
+            additive_out,
+            a_out,
+            b_out,
+            top_out,
+            center,
+            cam_pos,
+            white_uv,
+            aura_col,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_shaded_tri_facet(
+            additive_out,
+            b_out,
+            a_out,
+            bot_out,
+            center,
+            cam_pos,
+            white_uv,
+            aura_col,
+            FULL_BRIGHT_LIGHT,
+        );
+
+        let core_scale = 0.56_f32;
+        let a_in = center + (a - center) * core_scale;
+        let b_in = center + (b - center) * core_scale;
+        let top_in = center + Vec3::Y * (half_h * core_scale);
+        let bot_in = center - Vec3::Y * (half_h * core_scale);
+        let core_col = pack_rgba8(
+            (rgb[0] * 0.45 + 0.55).min(1.0),
+            (rgb[1] * 0.45 + 0.55).min(1.0),
+            (rgb[2] * 0.45 + 0.55).min(1.0),
+            0.55,
+        );
+        push_shaded_tri_facet(
+            additive_out,
+            a_in,
+            b_in,
+            top_in,
+            center,
+            cam_pos,
+            white_uv,
+            core_col,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_shaded_tri_facet(
+            additive_out,
+            b_in,
+            a_in,
+            bot_in,
+            center,
+            cam_pos,
+            white_uv,
+            core_col,
+            FULL_BRIGHT_LIGHT,
+        );
+
+        // Crisp crystalline edge lines
+        push_line(debug_lines, a, b, cam_pos, edge_argb, 1.8);
+        push_line(debug_lines, a, apex_top, cam_pos, edge_argb, 1.6);
+        push_line(debug_lines, a, apex_bot, cam_pos, edge_argb, 1.6);
+    }
+}
+
+/// Renders the iconic Sims Privacy Pixel Mosaic (colorful pastel translucent floating mosaic cubes)
+/// around a Sim using the Toilet or Shower (`sim.privacy_mosaic == true`).
+#[allow(clippy::too_many_arguments)]
+fn push_sims_privacy_mosaic(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    sim_pos: Vec3,
+    seated: bool,
+    time_s: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) {
+    const PASTEL_PALETTE: [[f32; 3]; 6] = [
+        [0.98, 0.86, 0.80], // warm peach
+        [0.86, 0.94, 0.99], // soft sky
+        [0.95, 0.93, 0.84], // ivory cream
+        [0.84, 0.96, 0.89], // pastel mint
+        [0.92, 0.86, 0.98], // soft lavender
+        [0.99, 0.91, 0.78], // pale apricot
+    ];
+    let tick = (time_s * 5.0).floor() as u32;
+    let base_y = if seated { sim_pos.y + 0.24 } else { sim_pos.y + 0.30 };
+    let cols = 3i32;
+    let rows = if seated { 4i32 } else { 5i32 };
+    let step = 0.25_f32;
+    let half_w = 0.36_f32;
+
+    for row in 0..rows {
+        let y = base_y + (row as f32) * step;
+        for col in 0..cols {
+            let off = ((col as f32) - 1.0) * step;
+            for (face_idx, (dx, dz)) in [
+                (0u32, (off, half_w)),
+                (1, (off, -half_w)),
+                (2, (half_w, off)),
+                (3, (-half_w, off)),
+            ] {
+                let hash = ((row as u32)
+                    .wrapping_mul(17)
+                    .wrapping_add((col as u32).wrapping_mul(31))
+                    .wrapping_add(face_idx.wrapping_mul(13))
+                    .wrapping_add(tick.wrapping_mul(7)))
+                    % (PASTEL_PALETTE.len() as u32);
+                let rgb = PASTEL_PALETTE[hash as usize];
+                let jitter = ((hash as f32) * 0.7 + time_s * 3.0).sin() * 0.025;
+                let center = Vec3::new(sim_pos.x + dx + jitter, y, sim_pos.z + dz - jitter);
+                let tile_sz = Vec3::splat(0.22);
+                push_shaded_voxel_box(
+                    entity_out,
+                    Mat4::from_translation(center),
+                    tile_sz,
+                    cam_pos,
+                    white_uv,
+                    rgb,
+                    0.96,
+                );
+                let shimmer = pack_rgba8(rgb[0], rgb[1], rgb[2], 0.34);
+                push_entity_box_uv(
+                    additive_out,
+                    Mat4::from_translation(center),
+                    tile_sz * 1.16,
+                    cam_pos,
+                    [white_uv; 6],
+                    shimmer,
+                    FULL_BRIGHT_LIGHT,
+                );
+            }
+        }
+    }
+}
+
+/// Expressive 3D prop held by a BlockSims character both in-world and inside the live GPU 3D HUD
+/// bust portrait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SimsHeldProp {
+    None,
+    /// Open hardcover book held with both hands + animated sweeping page turn!
+    OpenBook,
+    /// Ceramic coffee/espresso mug with handle & dark espresso top.
+    CoffeeMug,
+    /// Stainless steel spatula with wooden handle for cooking/grilling.
+    Spatula,
+    /// White ceramic dinner plate topped with golden grilled cheese / burger (plus right-hand fork).
+    MealPlate,
+    /// Sleek matte-black TV remote control with colorful buttons & red IR tip.
+    TvRemote,
+    /// 3D oval wooden artist palette with colorful paint dabs (left hand) + wooden paintbrush with
+    /// cyan/gold tip (right hand) sweeping graceful arcs across the easel canvas!
+    ArtistPaletteAndBrush,
+}
+
+const SIMS_CHAR_PX: f32 = 0.058;
+
+#[inline]
+fn sims_smoothstep(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+#[inline]
+fn sims_lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// Evaluates the periodic smooth sip envelope (`0.0` at chest .. `1.0` sipping at lips, 3.2s cycle).
+#[inline]
+fn sims_coffee_sip_amount(time_s: f32, phase: f32) -> f32 {
+    let c = (time_s + phase).rem_euclid(3.2);
+    if c < 0.4 {
+        0.0
+    } else if c < 1.0 {
+        sims_smoothstep((c - 0.4) / 0.6)
+    } else if c < 1.75 {
+        1.0
+    } else if c < 2.35 {
+        1.0 - sims_smoothstep((c - 1.75) / 0.6)
+    } else {
+        0.0
+    }
+}
+
+/// Evaluates the periodic open-book page-turn progress (`0.0..=1.0` over 0.65s every 2.6s).
+#[inline]
+fn sims_book_page_turn_t(time_s: f32, phase: f32) -> f32 {
+    let c = (time_s + phase * 0.7).rem_euclid(2.6);
+    if c > 1.95 {
+        sims_smoothstep((c - 1.95) / 0.65)
+    } else {
+        0.0
+    }
+}
+
+/// Unified pose & 3D held-prop evaluator shared identically between live in-world 3D Sims
+/// (`for_portrait = false`) and the transparent hardware GPU 3D HUD portrait bust
+/// (`for_portrait = true`), covering all **24 [`studio_gameplay::SimPoseKind`]** stances.
+///
+/// Returns `(pose, held_prop, plumbob_head_y)`.
+fn compute_sims_pose_and_prop(
+    sim: &studio_gameplay::SimCharacter,
+    time_s: f32,
+    for_portrait: bool,
+) -> (ArticulatedHeroPose, SimsHeldProp, f32) {
+    use studio_gameplay::{SimEmotion, SimPoseKind};
+
+    let phase = (sim.id as f32) * 1.37;
+    let breathe = (time_s * 2.1 + phase).sin();
+    let yaw_rad = if for_portrait {
+        0.0
+    } else {
+        sim.yaw_deg.to_radians()
+    };
+
+    let mut pose = ArticulatedHeroPose {
+        effective_yaw_rad: yaw_rad,
+        ..Default::default()
+    };
+    let seated_thigh = -86.0_f32.to_radians();
+    let seated_knee = 86.0_f32.to_radians() + 0.04;
+
+    let (prop, plumbob_head_y) = match sim.pose {
+        SimPoseKind::Idle => {
+            let stressed =
+                sim.emotion == SimEmotion::Uncomfortable || sim.needs.lowest().1 < 25.0;
+            if stressed {
+                // Iconic Sims 2 stressed/flustered reaction: both hands raised beside cheeks,
+                // worried head shake & tense shoulder lift!
+                let shake = (time_s * 3.8 + phase).sin();
+                let tremor = (time_s * 8.5 + phase).sin();
+                pose.torso_pitch = -0.05 + breathe * 0.02;
+                pose.torso_roll = shake * 0.04;
+                pose.head_yaw = shake * 0.24;
+                pose.head_pitch = -0.06 + (time_s * 2.2 + phase).sin() * 0.06;
+                pose.head_roll = (time_s * 2.6 + phase).cos() * 0.10;
+                pose.r_arm_pitch = -2.42 + tremor * 0.06;
+                pose.r_arm_yaw = 0.34;
+                pose.r_arm_roll = -0.22;
+                pose.l_arm_pitch = -2.42 - tremor * 0.06;
+                pose.l_arm_yaw = -0.34;
+                pose.l_arm_roll = 0.22;
+            } else {
+                pose.torso_pitch = breathe * 0.025;
+                pose.head_yaw = (time_s * 0.78 + phase).sin() * if for_portrait { 0.22 } else { 0.16 };
+                pose.head_pitch = (time_s * 1.15 + phase).cos() * 0.05;
+                pose.head_roll = if for_portrait
+                    && matches!(
+                        sim.emotion,
+                        SimEmotion::Happy | SimEmotion::Playful | SimEmotion::Energized
+                    )
+                {
+                    (time_s * 1.4 + phase).sin() * 0.07
+                } else {
+                    0.0
+                };
+                pose.r_arm_pitch = -0.08 + breathe * 0.04;
+                pose.l_arm_pitch = -0.08 - breathe * 0.04;
+                pose.r_arm_roll = -0.07;
+                pose.l_arm_roll = 0.07;
+            }
+            (SimsHeldProp::None, 1.86)
+        }
+        SimPoseKind::Walking => {
+            let cyc = if for_portrait { time_s * 5.2 + phase } else { sim.walk_cycle };
+            let s = cyc.sin();
+            if !for_portrait {
+                pose.root_y_offset = s.abs() * 0.045;
+            }
+            pose.torso_pitch = 0.08;
+            pose.torso_yaw = s * 0.08;
+            pose.head_yaw = -s * 0.05;
+            pose.r_leg_pitch = s * 0.74;
+            pose.l_leg_pitch = -s * 0.74;
+            pose.r_arm_pitch = -s * 0.64;
+            pose.l_arm_pitch = s * 0.64;
+            pose.r_arm_roll = -0.07;
+            pose.l_arm_roll = 0.07;
+            (SimsHeldProp::None, 1.90)
+        }
+        SimPoseKind::Jogging => {
+            let cyc = if for_portrait { time_s * 7.8 + phase } else { sim.walk_cycle };
+            let s = cyc.sin();
+            if !for_portrait {
+                pose.root_y_offset = s.abs() * 0.085;
+            }
+            pose.torso_pitch = 0.22;
+            pose.torso_yaw = s * 0.14;
+            pose.head_pitch = -0.10;
+            pose.r_leg_pitch = s * 1.04;
+            pose.l_leg_pitch = -s * 1.04;
+            pose.r_arm_pitch = -0.68 - s * 0.90;
+            pose.l_arm_pitch = -0.68 + s * 0.90;
+            pose.r_arm_roll = -0.12;
+            pose.l_arm_roll = 0.12;
+            (SimsHeldProp::None, 1.94)
+        }
+        SimPoseKind::TransitionSeat => {
+            // Smooth continuous standing (0.0) <-> 90° bent-knee seated (1.0) transition!
+            let b = sims_smoothstep(sim.transition_blend);
+            let arch = (b * std::f32::consts::PI).sin();
+            if !for_portrait {
+                pose.root_y_offset = -0.34 * b;
+            }
+            pose.torso_pitch = 0.24 * arch - 0.06 * b + breathe * 0.015;
+            pose.head_pitch = -0.10 * arch + 0.04 * b;
+            pose.head_yaw = (time_s * 0.8 + phase).sin() * 0.08;
+            pose.r_leg_pitch = -1.48 * b;
+            pose.l_leg_pitch = -1.48 * b;
+            pose.r_knee_bend = 1.48 * b;
+            pose.l_knee_bend = 1.48 * b;
+            pose.r_arm_pitch = -0.08 - 0.56 * b - 0.20 * arch;
+            pose.l_arm_pitch = -0.08 - 0.56 * b - 0.20 * arch;
+            pose.r_arm_yaw = 0.12 * b;
+            pose.l_arm_yaw = -0.12 * b;
+            pose.r_arm_roll = -0.07 - 0.07 * b - 0.10 * arch;
+            pose.l_arm_roll = 0.07 + 0.07 * b + 0.10 * arch;
+            (SimsHeldProp::None, sims_lerp(1.86, 1.68, b))
+        }
+        SimPoseKind::TransitionBed => {
+            // Smooth 3-stage bed enter/exit animation:
+            //  - b >= 0.50: lying flat <-> sitting on mattress edge
+            //  - 0.22 <= b < 0.50: sitting on mattress edge <-> standing upright beside bed
+            //  - b < 0.22 && exiting: classic cozy Sims overhead morning stretch (3D world + HUD bust!)
+            let b = sim.transition_blend.clamp(0.0, 1.0);
+            if b >= 0.50 {
+                let t = sims_smoothstep((b - 0.50) / 0.50);
+                let push = (t * std::f32::consts::PI).sin();
+                if !for_portrait {
+                    pose.root_pitch = -std::f32::consts::FRAC_PI_2 * t;
+                    pose.root_y_offset = sims_lerp(-0.30, -0.06, t);
+                }
+                let leg_bend = 1.45 * (1.0 - t);
+                pose.r_leg_pitch = -leg_bend;
+                pose.l_leg_pitch = -leg_bend;
+                pose.r_knee_bend = leg_bend;
+                pose.l_knee_bend = leg_bend;
+                pose.torso_pitch = 0.14 * push + breathe * 0.015;
+                pose.head_pitch = sims_lerp(0.08, 0.0, t) - 0.06 * push;
+                pose.r_arm_pitch = sims_lerp(-0.55, -0.10, t) - 0.22 * push;
+                pose.l_arm_pitch = sims_lerp(-0.55, -0.10, t) - 0.22 * push;
+                pose.r_arm_roll = -0.14 - 0.12 * push;
+                pose.l_arm_roll = 0.14 + 0.12 * push;
+                (SimsHeldProp::None, sims_lerp(1.68, 1.08, t))
+            } else if b >= 0.22 {
+                let t = sims_smoothstep((b - 0.22) / 0.28);
+                let push = (t * std::f32::consts::PI).sin();
+                if !for_portrait {
+                    pose.root_y_offset = -0.30 * t;
+                }
+                let leg_bend = 1.45 * t;
+                pose.r_leg_pitch = -leg_bend;
+                pose.l_leg_pitch = -leg_bend;
+                pose.r_knee_bend = leg_bend;
+                pose.l_knee_bend = leg_bend;
+                pose.torso_pitch = 0.22 * push + breathe * 0.015;
+                pose.head_pitch = 0.08 * t - 0.08 * push;
+                pose.r_arm_pitch = sims_lerp(-0.08, -0.55, t) - 0.18 * push;
+                pose.l_arm_pitch = sims_lerp(-0.08, -0.55, t) - 0.18 * push;
+                pose.r_arm_roll = sims_lerp(-0.07, -0.14, t) - 0.08 * push;
+                pose.l_arm_roll = sims_lerp(0.07, 0.14, t) + 0.08 * push;
+                (SimsHeldProp::None, sims_lerp(1.86, 1.68, t))
+            } else if sim.transition_exiting {
+                // Classic cozy Sims morning stretch — BOTH arms sweep high overhead!
+                let s = ((b / 0.22).clamp(0.0, 1.0) * std::f32::consts::PI).sin();
+                pose.torso_pitch = -0.14 * s + breathe * 0.015;
+                pose.head_pitch = -0.18 * s;
+                pose.head_roll = (time_s * 1.4 + phase).sin() * 0.05 * s;
+                pose.r_arm_pitch = -2.65 * s;
+                pose.l_arm_pitch = -2.65 * s;
+                pose.r_arm_roll = -0.45 * s;
+                pose.l_arm_roll = 0.45 * s;
+                (SimsHeldProp::None, 1.86 + 0.14 * s)
+            } else {
+                let t = sims_smoothstep(b / 0.22);
+                pose.torso_pitch = 0.06 * t + breathe * 0.02;
+                pose.r_arm_pitch = -0.08 - 0.10 * t;
+                pose.l_arm_pitch = -0.08 - 0.10 * t;
+                pose.r_arm_roll = -0.07;
+                pose.l_arm_roll = 0.07;
+                (SimsHeldProp::None, 1.86)
+            }
+        }
+        SimPoseKind::Sitting => {
+            // 90° bent-knee seated posture resting cleanly on cushion, torso reclined against backrest!
+            if !for_portrait {
+                pose.root_y_offset = -0.155;
+            }
+            pose.torso_pitch = -0.08 + breathe * 0.02;
+            pose.head_yaw = (time_s * 0.85 + phase).sin() * 0.22;
+            pose.head_pitch = 0.04 + (time_s * 1.1 + phase).cos() * 0.03;
+            pose.r_leg_pitch = seated_thigh;
+            pose.l_leg_pitch = seated_thigh;
+            pose.r_knee_bend = seated_knee;
+            pose.l_knee_bend = seated_knee;
+            pose.r_arm_pitch = -0.66 + (time_s * 1.8 + phase).sin() * 0.06;
+            pose.l_arm_pitch = -0.66 - (time_s * 1.7 + phase).sin() * 0.06;
+            pose.r_arm_yaw = 0.12;
+            pose.l_arm_yaw = -0.12;
+            pose.r_arm_roll = -0.14;
+            pose.l_arm_roll = 0.14;
+            (SimsHeldProp::None, 1.68)
+        }
+        SimPoseKind::WatchingTv => {
+            // Bent-knee seated reclined on Sofa holding TV remote with occasional click lift & chuckle bob!
+            if !for_portrait {
+                pose.root_y_offset = -0.155;
+            }
+            let chuckle = ((time_s * 5.4 + phase).sin() * 0.5 + 0.5).powf(2.0)
+                * ((time_s * 0.75 + phase).sin().max(0.0));
+            let click_c = (time_s + phase * 0.5).rem_euclid(2.9);
+            let click_lift = if (2.2..2.75).contains(&click_c) {
+                ((click_c - 2.2) / 0.55 * std::f32::consts::PI).sin()
+            } else {
+                0.0
+            };
+            pose.torso_pitch = -0.12 + breathe * 0.018 + chuckle * 0.03;
+            pose.head_yaw = (time_s * 0.85 + phase).sin() * 0.12;
+            pose.head_pitch = -0.04 + chuckle * 0.07;
+            pose.r_leg_pitch = seated_thigh;
+            pose.l_leg_pitch = seated_thigh;
+            pose.r_knee_bend = seated_knee;
+            pose.l_knee_bend = seated_knee;
+            pose.r_arm_pitch = -1.16 - click_lift * 0.20;
+            pose.r_arm_yaw = 0.14;
+            pose.r_arm_roll = -0.06;
+            pose.l_arm_pitch = -0.56 + breathe * 0.03;
+            pose.l_arm_yaw = -0.10;
+            pose.l_arm_roll = 0.18;
+            (SimsHeldProp::TvRemote, 1.68)
+        }
+        SimPoseKind::ReadingBook => {
+            // Bent-knee seated holding open hardcover 3D book with both hands + line-scanning head + page sweep!
+            if !for_portrait {
+                pose.root_y_offset = -0.155;
+            }
+            let page_t = sims_book_page_turn_t(time_s, phase);
+            let page_lift = (page_t * std::f32::consts::PI).sin();
+            pose.torso_pitch = if for_portrait { 0.03 } else { 0.04 } + breathe * 0.015;
+            pose.head_pitch = if for_portrait { 0.21 } else { 0.26 };
+            pose.head_yaw = (time_s * 1.45 + phase).sin() * 0.14;
+            pose.head_roll = (time_s * 0.72 + phase).cos() * 0.04;
+            pose.r_leg_pitch = seated_thigh;
+            pose.l_leg_pitch = seated_thigh;
+            pose.r_knee_bend = seated_knee;
+            pose.l_knee_bend = seated_knee;
+            let arm_pitch = if for_portrait { -1.32 } else { -1.04 };
+            pose.r_arm_pitch = arm_pitch - page_lift * 0.18;
+            pose.r_arm_yaw = 0.36 + page_lift * 0.06;
+            pose.r_arm_roll = -0.08;
+            pose.l_arm_pitch = arm_pitch;
+            pose.l_arm_yaw = -0.36;
+            pose.l_arm_roll = 0.08;
+            (SimsHeldProp::OpenBook, 1.68)
+        }
+        SimPoseKind::UsingPc => {
+            // Bent-knee seated leaning forward onto keyboard with rapid alternating typing bounces!
+            if !for_portrait {
+                pose.root_y_offset = -0.16;
+            }
+            let type_r = (time_s * 14.5 + phase).sin();
+            let type_l = (time_s * 16.0 + phase + 1.4).cos();
+            pose.torso_pitch = 0.10 + breathe * 0.015;
+            pose.head_yaw = (time_s * 1.2 + phase).sin() * 0.14;
+            pose.head_pitch = 0.06 + (time_s * 2.1 + phase).cos() * 0.03;
+            pose.r_leg_pitch = seated_thigh;
+            pose.l_leg_pitch = seated_thigh;
+            pose.r_knee_bend = seated_knee;
+            pose.l_knee_bend = seated_knee;
+            pose.r_arm_pitch = -1.16 + type_r * 0.075;
+            pose.r_arm_yaw = 0.22 + type_l * 0.03;
+            pose.r_arm_roll = -0.06;
+            pose.l_arm_pitch = -1.16 + type_l * 0.075;
+            pose.l_arm_yaw = -0.22 + type_r * 0.03;
+            pose.l_arm_roll = 0.06;
+            (SimsHeldProp::None, 1.68)
+        }
+        SimPoseKind::SittingToilet => {
+            if for_portrait {
+                // Bashful/embarrassed Sims 2 hands-by-cheeks pose glancing shyly sideways!
+                let glance = (time_s * 1.5 + phase).sin();
+                pose.torso_pitch = 0.02;
+                pose.head_yaw = 0.28 + glance * 0.12;
+                pose.head_pitch = 0.08;
+                pose.head_roll = -0.11;
+                pose.r_arm_pitch = -2.34;
+                pose.r_arm_yaw = 0.34;
+                pose.r_arm_roll = -0.22;
+                pose.l_arm_pitch = -2.34;
+                pose.l_arm_yaw = -0.34;
+                pose.l_arm_roll = 0.22;
+            } else {
+                pose.root_y_offset = -0.10;
+                pose.torso_pitch = 0.08 + breathe * 0.02;
+                pose.head_yaw = (time_s * 0.8 + phase).sin() * 0.16;
+                pose.head_pitch = 0.10;
+                pose.r_leg_pitch = seated_thigh;
+                pose.l_leg_pitch = seated_thigh;
+                pose.r_knee_bend = seated_knee;
+                pose.l_knee_bend = seated_knee;
+                pose.r_arm_pitch = -0.62;
+                pose.l_arm_pitch = -0.62;
+                pose.r_arm_yaw = 0.16;
+                pose.l_arm_yaw = -0.16;
+            }
+            (SimsHeldProp::None, 1.72)
+        }
+        SimPoseKind::Sleeping => {
+            if for_portrait {
+                // Upright peaceful sleeping bust resting tilted head on folded hands + closed eyelids!
+                pose.torso_pitch = breathe * 0.02;
+                pose.torso_roll = 0.06;
+                pose.head_yaw = -0.12;
+                pose.head_pitch = 0.16 + breathe * 0.02;
+                pose.head_roll = 0.28;
+                pose.r_arm_pitch = -2.16;
+                pose.r_arm_yaw = 0.42;
+                pose.r_arm_roll = -0.18;
+                pose.l_arm_pitch = -1.62;
+                pose.l_arm_yaw = -0.44;
+                pose.l_arm_roll = 0.10;
+            } else {
+                // Lying cleanly flat ON TOP of Double Bed mattress (y + 0.56) with head right on white pillow!
+                pose.root_y_offset = -0.12 + breathe * 0.012;
+                pose.root_pitch = -std::f32::consts::FRAC_PI_2;
+                pose.head_yaw = 0.14 * (time_s * 0.35 + phase).sin();
+                pose.r_arm_pitch = -0.10;
+                pose.l_arm_pitch = -0.10;
+                pose.r_arm_roll = -0.14;
+                pose.l_arm_roll = 0.14;
+            }
+            (SimsHeldProp::None, 1.08)
+        }
+        SimPoseKind::Cooking => {
+            // Standing at Stove/BBQ, right hand holding 3D Spatula stirring in figure-8 arcs + periodic flip!
+            let stir_x = (time_s * 3.8 + phase).sin();
+            let stir_y = (time_s * 7.6 + phase).sin();
+            let flip_c = (time_s + phase * 0.4).rem_euclid(3.4);
+            let flip = if flip_c > 2.85 {
+                ((flip_c - 2.85) / 0.55 * std::f32::consts::PI).sin()
+            } else {
+                0.0
+            };
+            pose.torso_pitch = 0.08 + breathe * 0.015;
+            pose.torso_yaw = stir_x * 0.05;
+            pose.head_pitch = 0.18 - flip * 0.08;
+            pose.head_yaw = stir_x * 0.10;
+            pose.r_arm_pitch = -1.10 + stir_y * 0.12 - flip * 0.38;
+            pose.r_arm_yaw = 0.18 + stir_x * 0.22;
+            pose.r_arm_roll = -0.10 + flip * 0.24;
+            pose.l_arm_pitch = -0.52 + breathe * 0.03;
+            pose.l_arm_yaw = -0.18;
+            pose.l_arm_roll = 0.26;
+            (SimsHeldProp::Spatula, 1.86)
+        }
+        SimPoseKind::DrinkingCoffee => {
+            // Right hand holding 3D Ceramic Coffee Mug smoothly lifting toward mouth every ~3.2s!
+            let sip_t = sims_coffee_sip_amount(time_s, phase);
+            pose.torso_pitch = sims_lerp(0.02, -0.05, sip_t) + breathe * 0.015;
+            pose.head_pitch = sims_lerp(0.04, -0.15, sip_t);
+            pose.head_yaw = (time_s * 0.72 + phase).sin() * 0.10 * (1.0 - sip_t * 0.7);
+            pose.r_arm_pitch = sims_lerp(-1.12, -1.78, sip_t);
+            pose.r_arm_yaw = sims_lerp(0.24, 0.46, sip_t);
+            pose.r_arm_roll = sims_lerp(-0.08, -0.04, sip_t);
+            pose.l_arm_pitch = -0.18 + breathe * 0.03;
+            pose.l_arm_roll = 0.12;
+            (SimsHeldProp::CoffeeMug, 1.86)
+        }
+        SimPoseKind::Eating => {
+            // Bent-knee seated holding MealPlate in left hand while right hand lifts fork bites to mouth!
+            if !for_portrait {
+                pose.root_y_offset = -0.155;
+            }
+            let bite_c = (time_s + phase * 0.6).rem_euclid(2.1);
+            let bite = if (0.3..1.35).contains(&bite_c) {
+                ((bite_c - 0.3) / 1.05 * std::f32::consts::PI).sin().powf(1.2)
+            } else {
+                0.0
+            };
+            let chew = (time_s * 8.0 + phase).sin() * 0.028 * (1.0 - bite);
+            pose.torso_pitch = 0.06;
+            pose.head_pitch = 0.09 + bite * 0.08 + chew;
+            pose.head_yaw = (time_s * 0.9 + phase).sin() * 0.08;
+            pose.r_leg_pitch = seated_thigh;
+            pose.l_leg_pitch = seated_thigh;
+            pose.r_knee_bend = seated_knee;
+            pose.l_knee_bend = seated_knee;
+            pose.l_arm_pitch = if for_portrait { -1.18 } else { -1.04 };
+            pose.l_arm_yaw = -0.32;
+            pose.l_arm_roll = 0.08;
+            pose.r_arm_pitch = -1.02 - bite * 0.70;
+            pose.r_arm_yaw = 0.28 + bite * 0.18;
+            pose.r_arm_roll = -0.06;
+            (SimsHeldProp::MealPlate, 1.68)
+        }
+        SimPoseKind::WashingHands => {
+            // Leaning slightly over sink/shower with brisk alternating forearm scrub!
+            let scrub = (time_s * 9.5 + phase).sin();
+            pose.torso_pitch = 0.16 + breathe * 0.02;
+            pose.head_pitch = 0.24;
+            pose.head_yaw = scrub * 0.05;
+            pose.r_arm_pitch = -1.16 + scrub * 0.14;
+            pose.r_arm_yaw = 0.34 - scrub * 0.08;
+            pose.r_arm_roll = -0.08;
+            pose.l_arm_pitch = -1.16 - scrub * 0.14;
+            pose.l_arm_yaw = -0.34 - scrub * 0.08;
+            pose.l_arm_roll = 0.08;
+            (SimsHeldProp::None, 1.84)
+        }
+        SimPoseKind::AdmiringMirror => {
+            // Confident chest-out pose rotating head 3/4 left/right + playful finger-gun / collar adjust!
+            let admire = (time_s * 1.45 + phase).sin();
+            let pose_phase = (time_s * 0.85 + phase).sin() * 0.5 + 0.5;
+            pose.torso_pitch = -0.07;
+            pose.torso_yaw = admire * 0.18;
+            pose.head_yaw = admire * 0.34;
+            pose.head_roll = (time_s * 1.45 + phase).cos() * 0.08;
+            pose.head_pitch = -0.05;
+            pose.r_arm_pitch = -1.45 - pose_phase * 0.35;
+            pose.r_arm_yaw = 0.16 + pose_phase * 0.18;
+            pose.r_arm_roll = -0.14;
+            pose.l_arm_pitch = -0.78 + pose_phase * 0.22;
+            pose.l_arm_yaw = -0.26;
+            pose.l_arm_roll = 0.28;
+            (SimsHeldProp::None, 1.88)
+        }
+        SimPoseKind::UsingStanding => {
+            let w = (time_s * 5.2 + phase).sin();
+            pose.torso_pitch = 0.10;
+            pose.head_pitch = 0.14;
+            pose.r_arm_pitch = -1.10 + w * 0.28;
+            pose.l_arm_pitch = -0.96 - w * 0.24;
+            pose.r_arm_yaw = 0.18;
+            pose.l_arm_yaw = -0.18;
+            pose.r_arm_roll = -0.08;
+            pose.l_arm_roll = 0.08;
+            (SimsHeldProp::None, 1.86)
+        }
+        SimPoseKind::Chatting => {
+            let g1 = (time_s * 4.4 + phase).sin();
+            let g2 = (time_s * 3.1 + phase + 1.1).cos();
+            pose.torso_yaw = g2 * 0.11;
+            pose.head_yaw = g2 * 0.20;
+            pose.head_pitch = (time_s * 2.6 + phase).sin() * 0.11;
+            pose.r_arm_pitch = -0.82 + g1 * 0.38;
+            pose.l_arm_pitch = -0.74 - g2 * 0.34;
+            pose.r_arm_yaw = 0.14 + g1 * 0.12;
+            pose.l_arm_yaw = -0.14 - g2 * 0.12;
+            pose.r_arm_roll = -0.22 - g1.abs() * 0.16;
+            pose.l_arm_roll = 0.22 + g2.abs() * 0.16;
+            (SimsHeldProp::None, 1.86)
+        }
+        SimPoseKind::Listening => {
+            // Attentive partner stance during 2-Sim chat: encouraging nods, warm sway & chuckle bounce!
+            let nod = (time_s * 3.4 + phase).sin();
+            let sway = (time_s * 1.45 + phase).sin();
+            let chuckle = ((time_s * 5.2 + phase).sin() * 0.5 + 0.5).powf(2.0)
+                * ((time_s * 0.85 + phase + 0.6).sin().max(0.0));
+            if !for_portrait {
+                pose.root_y_offset = chuckle * 0.028;
+            }
+            pose.torso_pitch = 0.04 + breathe * 0.02 - chuckle * 0.04;
+            pose.torso_yaw = sway * 0.08;
+            pose.torso_roll = sway * 0.035;
+            pose.head_pitch = 0.06 + nod * 0.13 + chuckle * 0.06;
+            pose.head_yaw = sway * 0.11;
+            pose.head_roll = (time_s * 1.1 + phase).cos() * 0.07;
+            pose.r_arm_pitch = -0.46 - chuckle * 0.18 + breathe * 0.04;
+            pose.l_arm_pitch = -0.46 - chuckle * 0.14 - breathe * 0.04;
+            pose.r_arm_yaw = 0.24;
+            pose.l_arm_yaw = -0.24;
+            pose.r_arm_roll = -0.12;
+            pose.l_arm_roll = 0.12;
+            (SimsHeldProp::None, 1.86)
+        }
+        SimPoseKind::PlayingPiano => {
+            // Seated 90° bent-knee on piano bench with rhythmic alternating ivory-key playing & sway!
+            if !for_portrait {
+                pose.root_y_offset = -0.155;
+            }
+            let sway = (time_s * 1.85 + phase).sin();
+            let key_r = (time_s * 8.4 + phase).sin();
+            let key_l = (time_s * 6.8 + phase + 1.3).cos();
+            let flourish = (time_s * 2.1 + phase).sin();
+            pose.torso_pitch = 0.11 + (time_s * 3.7 + phase).sin() * 0.03;
+            pose.torso_yaw = sway * 0.09;
+            pose.torso_roll = sway * 0.06;
+            pose.head_pitch = 0.18 + (time_s * 3.7 + phase).cos() * 0.06;
+            pose.head_yaw = sway * 0.18;
+            pose.head_roll = sway * 0.10;
+            pose.r_leg_pitch = seated_thigh;
+            pose.l_leg_pitch = seated_thigh;
+            pose.r_knee_bend = seated_knee;
+            pose.l_knee_bend = seated_knee;
+            pose.r_arm_pitch = -1.14 + key_r * 0.10;
+            pose.l_arm_pitch = -1.14 + key_l * 0.10;
+            pose.r_arm_yaw = 0.10 + flourish * 0.14;
+            pose.l_arm_yaw = -0.10 + flourish * 0.12;
+            pose.r_arm_roll = -0.10 - key_r.abs() * 0.05;
+            pose.l_arm_roll = 0.10 + key_l.abs() * 0.05;
+            (SimsHeldProp::None, 1.68)
+        }
+        SimPoseKind::PlayingChess => {
+            // Seated 90° bent-knee at chessboard: left hand resting thoughtfully on chin,
+            // right hand periodically reaching forward to move a chess piece!
+            if !for_portrait {
+                pose.root_y_offset = -0.155;
+            }
+            let move_c = (time_s + phase * 0.6).rem_euclid(3.6);
+            let reach = if (2.2..3.3).contains(&move_c) {
+                ((move_c - 2.2) / 1.1 * std::f32::consts::PI).sin()
+            } else {
+                0.0
+            };
+            pose.torso_pitch = 0.10 + reach * 0.12 + breathe * 0.015;
+            pose.head_pitch = 0.24 - reach * 0.05;
+            pose.head_yaw = (time_s * 0.85 + phase).sin() * 0.16 * (1.0 - reach * 0.5);
+            pose.head_roll = 0.08 * (1.0 - reach * 0.5);
+            pose.r_leg_pitch = seated_thigh;
+            pose.l_leg_pitch = seated_thigh;
+            pose.r_knee_bend = seated_knee;
+            pose.l_knee_bend = seated_knee;
+            pose.l_arm_pitch = -2.18 + breathe * 0.03;
+            pose.l_arm_yaw = -0.42;
+            pose.l_arm_roll = 0.16;
+            pose.r_arm_pitch = sims_lerp(-0.66, -1.36, reach);
+            pose.r_arm_yaw = sims_lerp(0.14, 0.24, reach);
+            pose.r_arm_roll = -0.10;
+            (SimsHeldProp::None, 1.68)
+        }
+        SimPoseKind::PaintingEasel => {
+            // Standing at artist easel cradling 3D oval wooden palette in left hand while sweeping
+            // graceful paintbrush strokes across the canvas with the right hand!
+            let stroke_x = (time_s * 2.8 + phase).sin();
+            let stroke_y = (time_s * 4.2 + phase + 0.7).cos();
+            let admire = ((time_s * 0.55 + phase).sin() * 0.5 + 0.5).powf(3.0);
+            pose.torso_pitch = 0.05 - admire * 0.08 + breathe * 0.015;
+            pose.torso_yaw = -0.10 + stroke_x * 0.06;
+            pose.head_pitch = -0.04 + stroke_y * 0.05;
+            pose.head_yaw = 0.08 + stroke_x * 0.10;
+            pose.head_roll = (time_s * 1.1 + phase).sin() * 0.08;
+            pose.l_arm_pitch = if for_portrait { -1.24 } else { -1.08 } + breathe * 0.03;
+            pose.l_arm_yaw = -0.34;
+            pose.l_arm_roll = 0.14;
+            pose.r_arm_pitch = if for_portrait { -1.48 } else { -1.36 }
+                + stroke_y * 0.22 * (1.0 - admire * 0.5);
+            pose.r_arm_yaw = 0.22 + stroke_x * 0.26 * (1.0 - admire * 0.5);
+            pose.r_arm_roll = -0.12 - stroke_x * 0.10;
+            (SimsHeldProp::ArtistPaletteAndBrush, 1.88)
+        }
+        SimPoseKind::Dancing => {
+            // Joyful rhythmic full-body dance groove: alternating pumping arms, swaying hips/shoulders,
+            // bouncy knees & nodding head!
+            let beat = time_s * 6.8 + phase;
+            let b_sin = beat.sin();
+            let b_cos = beat.cos();
+            let bounce = (beat * 2.0).sin() * 0.5 + 0.5;
+            if !for_portrait {
+                pose.root_y_offset = -0.055 * bounce + 0.035;
+            }
+            pose.torso_yaw = b_sin * 0.24;
+            pose.torso_roll = b_cos * 0.13;
+            pose.torso_pitch = 0.06 * bounce - 0.04;
+            pose.head_yaw = -b_sin * 0.14;
+            pose.head_pitch = 0.10 * bounce - 0.04;
+            pose.head_roll = b_sin * 0.12;
+            pose.r_arm_pitch = -1.65 - b_sin * 0.62;
+            pose.l_arm_pitch = -1.65 + b_sin * 0.62;
+            pose.r_arm_yaw = 0.18 + b_cos * 0.16;
+            pose.l_arm_yaw = -0.18 + b_cos * 0.16;
+            pose.r_arm_roll = -0.28 - b_sin.max(0.0) * 0.24;
+            pose.l_arm_roll = 0.28 + (-b_sin).max(0.0) * 0.24;
+            let knee = 0.26 * bounce;
+            pose.r_leg_pitch = -knee + b_sin * 0.18;
+            pose.l_leg_pitch = -knee - b_sin * 0.18;
+            pose.r_knee_bend = knee + 0.12 * bounce;
+            pose.l_knee_bend = knee + 0.12 * bounce;
+            (SimsHeldProp::None, 1.92)
+        }
+        SimPoseKind::WorkingOut => {
+            // Energetic jogging-in-place fitness run on the treadmill belt with brisk pumping arms
+            // & athletic forward lean!
+            let cyc = time_s * 9.6 + phase;
+            let s = cyc.sin();
+            if !for_portrait {
+                pose.root_y_offset = s.abs() * 0.075;
+            }
+            pose.torso_pitch = 0.18 + (cyc * 2.0).sin() * 0.03;
+            pose.torso_yaw = s * 0.16;
+            pose.torso_roll = -s * 0.05;
+            pose.head_pitch = -0.10 + (cyc * 2.0).cos() * 0.03;
+            pose.head_yaw = -s * 0.06;
+            pose.r_arm_pitch = -0.92 - s * 0.88;
+            pose.l_arm_pitch = -0.92 + s * 0.88;
+            pose.r_arm_yaw = 0.16;
+            pose.l_arm_yaw = -0.16;
+            pose.r_arm_roll = -0.14;
+            pose.l_arm_roll = 0.14;
+            pose.r_leg_pitch = s * 0.96;
+            pose.l_leg_pitch = -s * 0.96;
+            pose.r_knee_bend = (-s).max(0.0) * 0.65;
+            pose.l_knee_bend = s.max(0.0) * 0.65;
+            (SimsHeldProp::None, 1.94)
+        }
+    };
+
+    (pose, prop, plumbob_head_y)
+}
+
+/// Emits crisp 3D held prop geometry (`OpenBook`, `CoffeeMug`, `Spatula`, `MealPlate`, `TvRemote`)
+/// attached to the Sim's evaluated skeletal bones for both in-world Sims and the live GPU 3D bust.
+#[allow(clippy::too_many_arguments)]
+fn push_sims_held_prop(
+    out: &mut Vec<Vertex>,
+    prop: SimsHeldProp,
+    sim: &studio_gameplay::SimCharacter,
+    bones: &ArticulatedHeroBones,
+    px: f32,
+    time_s: f32,
+    for_portrait: bool,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) {
+    let phase = (sim.id as f32) * 1.37;
+    let is_alex = sim.skin_name.eq_ignore_ascii_case("alex");
+    let upright_rot = Mat4::from_rotation_y(if for_portrait {
+        0.0
+    } else {
+        -sim.yaw_deg.to_radians()
+    });
+
+    match prop {
+        SimsHeldProp::None => {}
+        SimsHeldProp::OpenBook => {
+            // Rich crimson leather cover for Steve, deep teal leather cover for Alex!
+            let cover_rgb = if is_alex {
+                [0.10, 0.44, 0.50]
+            } else {
+                [0.58, 0.12, 0.16]
+            };
+            let spine_rgb = [cover_rgb[0] * 0.72, cover_rgb[1] * 0.72, cover_rgb[2] * 0.72];
+            let gold_rgb = [0.92, 0.76, 0.30];
+            let page_l_rgb = [0.97, 0.94, 0.85];
+            let page_r_rgb = [0.95, 0.91, 0.81];
+            let ink_rgb = [0.34, 0.30, 0.28];
+
+            let book_y = if for_portrait { 7.6 * px } else { 5.2 * px };
+            let book_z = if for_portrait { 6.2 * px } else { 6.6 * px };
+            let book_tilt = if for_portrait { -0.46 } else { -0.55 };
+            let book_mat = bones.torso_mat
+                * Mat4::from_translation(Vec3::new(0.0, book_y, book_z))
+                * Mat4::from_rotation_x(book_tilt);
+
+            // Leather spine + gold foil spine trim
+            push_shaded_voxel_box(
+                out,
+                book_mat * Mat4::from_translation(Vec3::new(0.0, -0.012, 0.0)),
+                Vec3::new(0.046, 0.036, 0.32),
+                cam_pos,
+                white_uv,
+                spine_rgb,
+                1.0,
+            );
+            for &gz in &[-0.105_f32, 0.105] {
+                push_shaded_voxel_box(
+                    out,
+                    book_mat * Mat4::from_translation(Vec3::new(0.0, -0.014, gz)),
+                    Vec3::new(0.050, 0.038, 0.020),
+                    cam_pos,
+                    white_uv,
+                    gold_rgb,
+                    1.0,
+                );
+            }
+
+            // Left & right angled leather covers + cream page blocks + subtle ink text lines
+            let open_angle = 0.28_f32;
+            let left_wing = book_mat * Mat4::from_rotation_z(-open_angle);
+            let right_wing = book_mat * Mat4::from_rotation_z(open_angle);
+
+            push_shaded_voxel_box(
+                out,
+                left_wing * Mat4::from_translation(Vec3::new(-0.108, 0.0, 0.0)),
+                Vec3::new(0.21, 0.020, 0.32),
+                cam_pos,
+                white_uv,
+                cover_rgb,
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                right_wing * Mat4::from_translation(Vec3::new(0.108, 0.0, 0.0)),
+                Vec3::new(0.21, 0.020, 0.32),
+                cam_pos,
+                white_uv,
+                cover_rgb,
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                left_wing * Mat4::from_translation(Vec3::new(-0.100, 0.026, 0.0)),
+                Vec3::new(0.188, 0.034, 0.288),
+                cam_pos,
+                white_uv,
+                page_l_rgb,
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                right_wing * Mat4::from_translation(Vec3::new(0.100, 0.026, 0.0)),
+                Vec3::new(0.188, 0.034, 0.288),
+                cam_pos,
+                white_uv,
+                page_r_rgb,
+                1.0,
+            );
+
+            // Subtle printed text rows on both open pages
+            for row in 0..3 {
+                let rz = -0.075 + (row as f32) * 0.070;
+                push_shaded_voxel_box(
+                    out,
+                    left_wing * Mat4::from_translation(Vec3::new(-0.100, 0.045, rz)),
+                    Vec3::new(0.132, 0.006, 0.018),
+                    cam_pos,
+                    white_uv,
+                    ink_rgb,
+                    1.0,
+                );
+                push_shaded_voxel_box(
+                    out,
+                    right_wing * Mat4::from_translation(Vec3::new(0.100, 0.045, rz)),
+                    Vec3::new(0.132, 0.006, 0.018),
+                    cam_pos,
+                    white_uv,
+                    ink_rgb,
+                    1.0,
+                );
+            }
+
+            // Animated thin cream page sweeping smoothly across every ~2.6s!
+            let page_t = sims_book_page_turn_t(time_s, phase);
+            let sweep_angle = if page_t > 0.001 {
+                sims_lerp(open_angle, std::f32::consts::PI - open_angle, page_t)
+            } else {
+                // Gentle resting curled page edge ready to flip
+                open_angle + 0.14 + (time_s * 1.8 + phase).sin().abs() * 0.05
+            };
+            let turn_hinge = book_mat
+                * Mat4::from_translation(Vec3::new(0.0, 0.040, 0.0))
+                * Mat4::from_rotation_z(sweep_angle);
+            push_shaded_voxel_box(
+                out,
+                turn_hinge * Mat4::from_translation(Vec3::new(0.094, 0.004, 0.0)),
+                Vec3::new(0.186, 0.009, 0.280),
+                cam_pos,
+                white_uv,
+                [0.99, 0.97, 0.90],
+                1.0,
+            );
+        }
+        SimsHeldProp::CoffeeMug => {
+            let sip_t = sims_coffee_sip_amount(time_s, phase);
+            let hand_pos = bones.right_hand_mat.w_axis.truncate();
+            let mug_mat = Mat4::from_translation(hand_pos)
+                * upright_rot
+                * Mat4::from_rotation_x(-sip_t * 0.44);
+            let ceramic = [0.95, 0.93, 0.88];
+            let band = if is_alex {
+                [0.24, 0.68, 0.56]
+            } else {
+                [0.20, 0.58, 0.72]
+            };
+            let espresso = [0.22, 0.12, 0.06];
+            let crema = [0.76, 0.58, 0.36];
+
+            // Mug body + accent band
+            push_shaded_voxel_box(
+                out,
+                mug_mat,
+                Vec3::new(0.135, 0.165, 0.135),
+                cam_pos,
+                white_uv,
+                ceramic,
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                mug_mat * Mat4::from_translation(Vec3::new(0.0, -0.01, 0.0)),
+                Vec3::new(0.142, 0.042, 0.142),
+                cam_pos,
+                white_uv,
+                band,
+                1.0,
+            );
+            // Dark steamed espresso top + creamy foam dot
+            push_shaded_voxel_box(
+                out,
+                mug_mat * Mat4::from_translation(Vec3::new(0.0, 0.078, 0.0)),
+                Vec3::new(0.105, 0.018, 0.105),
+                cam_pos,
+                white_uv,
+                espresso,
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                mug_mat * Mat4::from_translation(Vec3::new(0.015, 0.088, 0.010)),
+                Vec3::new(0.042, 0.008, 0.042),
+                cam_pos,
+                white_uv,
+                crema,
+                1.0,
+            );
+            // Ceramic C-handle on outer side (-X)
+            push_shaded_voxel_box(
+                out,
+                mug_mat * Mat4::from_translation(Vec3::new(-0.085, 0.042, 0.0)),
+                Vec3::new(0.048, 0.022, 0.028),
+                cam_pos,
+                white_uv,
+                ceramic,
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                mug_mat * Mat4::from_translation(Vec3::new(-0.085, -0.042, 0.0)),
+                Vec3::new(0.048, 0.022, 0.028),
+                cam_pos,
+                white_uv,
+                ceramic,
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                mug_mat * Mat4::from_translation(Vec3::new(-0.104, 0.0, 0.0)),
+                Vec3::new(0.024, 0.102, 0.028),
+                cam_pos,
+                white_uv,
+                ceramic,
+                1.0,
+            );
+        }
+        SimsHeldProp::Spatula => {
+            let spat_mat = bones.right_hand_mat
+                * Mat4::from_translation(Vec3::new(0.0, -0.02, 0.03))
+                * Mat4::from_rotation_x(-0.42);
+            let wood = [0.50, 0.29, 0.14];
+            let steel = [0.80, 0.84, 0.89];
+            let slot_dark = [0.24, 0.27, 0.31];
+
+            // Wooden handle + brass bolster + stainless shaft + slotted turner blade
+            push_shaded_voxel_box(
+                out,
+                spat_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.04)),
+                Vec3::new(0.044, 0.040, 0.21),
+                cam_pos,
+                white_uv,
+                wood,
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                spat_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.21)),
+                Vec3::new(0.028, 0.022, 0.17),
+                cam_pos,
+                white_uv,
+                steel,
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                spat_mat * Mat4::from_translation(Vec3::new(0.0, -0.012, 0.36)),
+                Vec3::new(0.135, 0.016, 0.155),
+                cam_pos,
+                white_uv,
+                steel,
+                1.0,
+            );
+            for &sx in &[-0.028_f32, 0.028] {
+                push_shaded_voxel_box(
+                    out,
+                    spat_mat * Mat4::from_translation(Vec3::new(sx, -0.008, 0.365)),
+                    Vec3::new(0.018, 0.019, 0.095),
+                    cam_pos,
+                    white_uv,
+                    slot_dark,
+                    1.0,
+                );
+            }
+        }
+        SimsHeldProp::MealPlate => {
+            // Left hand cradles a level white ceramic dinner plate + golden grilled cheese/burger!
+            let l_hand_pos = bones.left_hand_mat.w_axis.truncate();
+            let plate_mat = Mat4::from_translation(l_hand_pos + Vec3::Y * 0.03) * upright_rot;
+            push_shaded_voxel_box(
+                out,
+                plate_mat,
+                Vec3::new(0.30, 0.026, 0.30),
+                cam_pos,
+                white_uv,
+                [0.97, 0.98, 1.0],
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                plate_mat * Mat4::from_translation(Vec3::new(0.0, 0.014, 0.0)),
+                Vec3::new(0.22, 0.012, 0.22),
+                cam_pos,
+                white_uv,
+                [0.91, 0.94, 0.97],
+                1.0,
+            );
+            // Golden toasted grilled cheese / burger stack
+            push_shaded_voxel_box(
+                out,
+                plate_mat * Mat4::from_translation(Vec3::new(0.0, 0.034, 0.0)),
+                Vec3::new(0.145, 0.030, 0.145),
+                cam_pos,
+                white_uv,
+                [0.86, 0.62, 0.26],
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                plate_mat * Mat4::from_translation(Vec3::new(0.0, 0.056, 0.0)),
+                Vec3::new(0.158, 0.020, 0.158),
+                cam_pos,
+                white_uv,
+                [0.99, 0.78, 0.16],
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                plate_mat * Mat4::from_translation(Vec3::new(0.0, 0.074, 0.0)),
+                Vec3::new(0.142, 0.024, 0.142),
+                cam_pos,
+                white_uv,
+                [0.44, 0.24, 0.13],
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                plate_mat * Mat4::from_translation(Vec3::new(0.0, 0.090, 0.0)),
+                Vec3::new(0.152, 0.016, 0.152),
+                cam_pos,
+                white_uv,
+                [0.32, 0.74, 0.24],
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                plate_mat * Mat4::from_translation(Vec3::new(0.0, 0.110, 0.0)),
+                Vec3::new(0.145, 0.028, 0.145),
+                cam_pos,
+                white_uv,
+                [0.89, 0.65, 0.28],
+                1.0,
+            );
+
+            // Sleek silver fork held in right hand lifting bites smoothly to mouth!
+            let fork_mat = bones.right_hand_mat
+                * Mat4::from_translation(Vec3::new(0.0, -0.01, 0.04))
+                * Mat4::from_rotation_x(-0.25);
+            push_shaded_voxel_box(
+                out,
+                fork_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.05)),
+                Vec3::new(0.024, 0.020, 0.18),
+                cam_pos,
+                white_uv,
+                [0.82, 0.86, 0.90],
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                fork_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.16)),
+                Vec3::new(0.056, 0.014, 0.065),
+                cam_pos,
+                white_uv,
+                [0.85, 0.89, 0.93],
+                1.0,
+            );
+        }
+        SimsHeldProp::TvRemote => {
+            let rem_mat = bones.right_hand_mat
+                * Mat4::from_translation(Vec3::new(0.0, -0.01, 0.06))
+                * Mat4::from_rotation_x(-0.20);
+            // Matte charcoal remote body
+            push_shaded_voxel_box(
+                out,
+                rem_mat,
+                Vec3::new(0.072, 0.032, 0.21),
+                cam_pos,
+                white_uv,
+                [0.16, 0.18, 0.23],
+                1.0,
+            );
+            // Red power button + sky/emerald control buttons + IR LED tip
+            push_shaded_voxel_box(
+                out,
+                rem_mat * Mat4::from_translation(Vec3::new(-0.016, 0.019, 0.068)),
+                Vec3::new(0.022, 0.010, 0.022),
+                cam_pos,
+                white_uv,
+                [0.94, 0.20, 0.22],
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                rem_mat * Mat4::from_translation(Vec3::new(0.0, 0.019, 0.015)),
+                Vec3::new(0.038, 0.010, 0.038),
+                cam_pos,
+                white_uv,
+                [0.32, 0.74, 0.96],
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                rem_mat * Mat4::from_translation(Vec3::new(0.0, 0.019, -0.042)),
+                Vec3::new(0.044, 0.010, 0.044),
+                cam_pos,
+                white_uv,
+                [0.24, 0.86, 0.44],
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                rem_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.110)),
+                Vec3::new(0.022, 0.018, 0.016),
+                cam_pos,
+                white_uv,
+                [0.72, 0.12, 0.14],
+                1.0,
+            );
+        }
+        SimsHeldProp::ArtistPaletteAndBrush => {
+            // Left hand: 3D oval honey-birch artist palette with thumb hole + 5 vibrant paint dabs!
+            let l_hand_pos = bones.left_hand_mat.w_axis.truncate();
+            let palette_tilt = if for_portrait { -0.62 } else { -0.24 };
+            let pal_mat = Mat4::from_translation(l_hand_pos + Vec3::new(0.0, 0.03, 0.03))
+                * upright_rot
+                * Mat4::from_rotation_x(palette_tilt)
+                * Mat4::from_rotation_z(if for_portrait { 0.18 } else { 0.06 });
+            let wood_main = [0.76, 0.56, 0.34];
+            let wood_rim = [0.64, 0.44, 0.25];
+            // Layered oval wooden palette body
+            push_shaded_voxel_box(
+                out,
+                pal_mat,
+                Vec3::new(0.28, 0.020, 0.22),
+                cam_pos,
+                white_uv,
+                wood_main,
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                pal_mat,
+                Vec3::new(0.33, 0.018, 0.145),
+                cam_pos,
+                white_uv,
+                wood_main,
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                pal_mat,
+                Vec3::new(0.19, 0.018, 0.27),
+                cam_pos,
+                white_uv,
+                wood_rim,
+                1.0,
+            );
+            // Dark thumb-hole cutout accent
+            push_shaded_voxel_box(
+                out,
+                pal_mat * Mat4::from_translation(Vec3::new(-0.075, 0.008, -0.055)),
+                Vec3::new(0.048, 0.012, 0.048),
+                cam_pos,
+                white_uv,
+                [0.24, 0.16, 0.10],
+                1.0,
+            );
+            // 5 vivid oil-paint dabs arranged along the outer artist arc
+            const DABS: [([f32; 2], [f32; 3]); 5] = [
+                ([-0.085, 0.055], [0.92, 0.20, 0.22]), // crimson red
+                ([-0.020, 0.095], [0.98, 0.80, 0.18]), // cadmium yellow
+                ([0.060, 0.082], [0.18, 0.72, 0.96]),  // cerulean cyan-blue
+                ([0.105, 0.020], [0.22, 0.80, 0.38]),  // emerald green
+                ([0.072, -0.055], [0.97, 0.96, 0.92]), // titanium white
+            ];
+            for ([dx, dz], rgb) in DABS {
+                push_shaded_voxel_box(
+                    out,
+                    pal_mat * Mat4::from_translation(Vec3::new(dx, 0.018, dz)),
+                    Vec3::new(0.046, 0.018, 0.046),
+                    cam_pos,
+                    white_uv,
+                    rgb,
+                    1.0,
+                );
+            }
+
+            // Right hand: wooden artist paintbrush with silver ferrule & cyan/gold paint-dipped tip!
+            let brush_mat = bones.right_hand_mat
+                * Mat4::from_translation(Vec3::new(0.0, -0.01, 0.04))
+                * Mat4::from_rotation_x(-0.34);
+            // Tapered hardwood handle
+            push_shaded_voxel_box(
+                out,
+                brush_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.04)),
+                Vec3::new(0.026, 0.026, 0.24),
+                cam_pos,
+                white_uv,
+                [0.56, 0.30, 0.15],
+                1.0,
+            );
+            // Brushed silver ferrule collar
+            push_shaded_voxel_box(
+                out,
+                brush_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.185)),
+                Vec3::new(0.032, 0.032, 0.058),
+                cam_pos,
+                white_uv,
+                [0.82, 0.86, 0.90],
+                1.0,
+            );
+            // Sable bristle base
+            push_shaded_voxel_box(
+                out,
+                brush_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.235)),
+                Vec3::new(0.034, 0.024, 0.048),
+                cam_pos,
+                white_uv,
+                [0.24, 0.18, 0.14],
+                1.0,
+            );
+            // Vivid cyan + golden highlight paint-dipped tip
+            push_shaded_voxel_box(
+                out,
+                brush_mat * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.276)),
+                Vec3::new(0.030, 0.020, 0.040),
+                cam_pos,
+                white_uv,
+                [0.20, 0.84, 0.96],
+                1.0,
+            );
+            push_shaded_voxel_box(
+                out,
+                brush_mat * Mat4::from_translation(Vec3::new(0.0, 0.006, 0.288)),
+                Vec3::new(0.022, 0.012, 0.020),
+                cam_pos,
+                white_uv,
+                [0.98, 0.82, 0.24],
+                1.0,
+            );
+        }
+    }
+}
+
+/// Emits subtle 3D closed-eyelid strips over the Sim's eyes when `Sleeping`.
+fn push_sims_sleeping_eyelids(
+    out: &mut Vec<Vertex>,
+    head_box_mat: Mat4,
+    px: f32,
+    skin_name: &str,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) {
+    let pal = dungeons_hero_fallback_palette(&skin_name.to_ascii_lowercase());
+    let lid_rgb = [
+        (pal.skin[0] * 0.94).min(1.0),
+        (pal.skin[1] * 0.92).min(1.0),
+        (pal.skin[2] * 0.92).min(1.0),
+    ];
+    let lash_rgb = [0.22, 0.14, 0.10];
+
+    for &ex in &[-2.0_f32, 2.0] {
+        // Warm skin-colored closed eyelid covering the eye strip
+        push_shaded_voxel_box(
+            out,
+            head_box_mat * Mat4::from_translation(Vec3::new(ex * px, -0.45 * px, 4.10 * px)),
+            Vec3::new(2.15 * px, 1.15 * px, 0.20 * px),
+            cam_pos,
+            white_uv,
+            lid_rgb,
+            1.0,
+        );
+        // Crisp dark closed-eyelash crease line along the bottom of the lid
+        push_shaded_voxel_box(
+            out,
+            head_box_mat * Mat4::from_translation(Vec3::new(ex * px, -0.82 * px, 4.18 * px)),
+            Vec3::new(2.05 * px, 0.36 * px, 0.16 * px),
+            cam_pos,
+            white_uv,
+            lash_rgb,
+            1.0,
+        );
+    }
+}
+
+/// Emits the waist-up articulated Sim upper body (`torso + head + arms + outer skin layers +
+/// sleeping closed eyelids + 3D held props`, NO legs!), shared identically by
+/// [`build_sims_bust_preview_mesh`] and [`push_sims_world_vfx`].
+#[allow(clippy::too_many_arguments)]
+fn push_sims_upper_body_geometry(
+    entity_out: &mut Vec<Vertex>,
+    sim: &studio_gameplay::SimCharacter,
+    bones: &ArticulatedHeroBones,
+    prop: SimsHeldProp,
+    skin_uv_rect: Option<[f32; 4]>,
+    px: f32,
+    time_s: f32,
+    for_portrait: bool,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) {
+    let torso_sz = Vec3::new(8.0 * px, 12.0 * px, 4.0 * px);
+    let head_sz = Vec3::new(8.0 * px, 8.0 * px, 8.0 * px);
+    let limb_sz = Vec3::new(4.0 * px, 12.0 * px, 4.0 * px);
+    let white_rgba = pack_rgba8(1.0, 1.0, 1.0, 1.0);
+
+    let torso_box_mat = bones.torso_mat * Mat4::from_translation(Vec3::new(0.0, 6.0 * px, 0.0));
+    let head_box_mat = bones.head_mat * Mat4::from_translation(Vec3::new(0.0, 4.0 * px, 0.0));
+    let r_arm_box_mat =
+        bones.right_shoulder_mat * Mat4::from_translation(Vec3::new(0.0, -4.0 * px, 0.0));
+    let l_arm_box_mat =
+        bones.left_shoulder_mat * Mat4::from_translation(Vec3::new(0.0, -4.0 * px, 0.0));
+
+    if let Some(skin_rect) = skin_uv_rect {
+        let r_sleeve_uv = studio_rigging::skin::mc_box_uv(40.0, 32.0, 4.0, 12.0, 4.0);
+        let l_sleeve_uv = studio_rigging::skin::mc_box_uv(48.0, 48.0, 4.0, 12.0, 4.0);
+        let sleeve_sz = Vec3::new(4.45 * px, 12.45 * px, 4.45 * px);
+
+        push_entity_box_uv(
+            entity_out,
+            torso_box_mat,
+            torso_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::Torso, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            head_box_mat,
+            head_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::Head, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            r_arm_box_mat,
+            limb_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::RightArmFull, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            l_arm_box_mat,
+            limb_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::LeftArmFull, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        // Outer 64×64 Minecraft skin layers: jacket, hair/hat, right & left sleeves!
+        push_entity_box_uv(
+            entity_out,
+            torso_box_mat,
+            Vec3::new(8.45 * px, 12.45 * px, 4.45 * px),
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::TorsoOverlay, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            head_box_mat,
+            Vec3::new(8.85 * px, 8.85 * px, 8.85 * px),
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::HeadOverlay, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            r_arm_box_mat,
+            sleeve_sz,
+            cam_pos,
+            map_mc_box_face_uvs(r_sleeve_uv, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            l_arm_box_mat,
+            sleeve_sz,
+            cam_pos,
+            map_mc_box_face_uvs(l_sleeve_uv, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+    } else {
+        let skin_lower = sim.skin_name.to_ascii_lowercase();
+        let pal = dungeons_hero_fallback_palette(&skin_lower);
+        push_shaded_voxel_box(
+            entity_out,
+            torso_box_mat,
+            torso_sz,
+            cam_pos,
+            white_uv,
+            pal.tunic,
+            1.0,
+        );
+        push_shaded_voxel_box(
+            entity_out,
+            head_box_mat,
+            head_sz,
+            cam_pos,
+            white_uv,
+            pal.skin,
+            1.0,
+        );
+        push_shaded_voxel_box(
+            entity_out,
+            head_box_mat * Mat4::from_translation(Vec3::new(0.0, 2.9 * px, 0.0)),
+            Vec3::new(8.4 * px, 2.6 * px, 8.4 * px),
+            cam_pos,
+            white_uv,
+            pal.hair,
+            1.0,
+        );
+        // Stylized fallback eyes when entity atlas skin is absent
+        for &ex in &[-2.0_f32, 2.0] {
+            push_shaded_voxel_box(
+                entity_out,
+                head_box_mat * Mat4::from_translation(Vec3::new(ex * px, -0.45 * px, 4.05 * px)),
+                Vec3::new(1.8 * px, 1.0 * px, 0.14 * px),
+                cam_pos,
+                white_uv,
+                [0.98, 0.98, 1.0],
+                1.0,
+            );
+            push_shaded_voxel_box(
+                entity_out,
+                head_box_mat
+                    * Mat4::from_translation(Vec3::new((ex * 0.82) * px, -0.45 * px, 4.10 * px)),
+                Vec3::new(0.95 * px, 0.95 * px, 0.12 * px),
+                cam_pos,
+                white_uv,
+                pal.eyes,
+                1.0,
+            );
+        }
+        push_shaded_voxel_box(
+            entity_out,
+            r_arm_box_mat,
+            limb_sz,
+            cam_pos,
+            white_uv,
+            pal.arms,
+            1.0,
+        );
+        push_shaded_voxel_box(
+            entity_out,
+            l_arm_box_mat,
+            limb_sz,
+            cam_pos,
+            white_uv,
+            pal.arms,
+            1.0,
+        );
+    }
+
+    if sim.pose == studio_gameplay::SimPoseKind::Sleeping {
+        push_sims_sleeping_eyelids(entity_out, head_box_mat, px, &sim.skin_name, white_uv, cam_pos);
+    }
+
+    if prop != SimsHeldProp::None {
+        push_sims_held_prop(
+            entity_out,
+            prop,
+            sim,
+            bones,
+            px,
+            time_s,
+            for_portrait,
+            white_uv,
+            cam_pos,
+        );
+    }
+}
+
+/// Emits articulated in-world legs for a Sim with **continuous knee bend** (`pose.r_knee_bend`
+/// & `pose.l_knee_bend`):
+/// - When either knee bends (`> 0.015 rad`), splits each leg cleanly into upper thigh + hinged
+///   lower shin rotating by `+knee_bend` at the knee pivot so `TransitionSeat`, `TransitionBed`,
+///   seated poses (`0° <-> 90°`), `Dancing`, and `WorkingOut` animate knees silk-smoothly!
+/// - When straight (`<= 0.015 rad`), renders crisp single-piece full 12px legs.
+#[allow(clippy::too_many_arguments)]
+fn push_sims_legs_geometry(
+    entity_out: &mut Vec<Vertex>,
+    sim: &studio_gameplay::SimCharacter,
+    pose: &ArticulatedHeroPose,
+    bones: &ArticulatedHeroBones,
+    skin_uv_rect: Option<[f32; 4]>,
+    px: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) {
+    let white_rgba = pack_rgba8(1.0, 1.0, 1.0, 1.0);
+    let limb_sz = Vec3::new(4.0 * px, 12.0 * px, 4.0 * px);
+    let max_knee = pose.r_knee_bend.abs().max(pose.l_knee_bend.abs());
+
+    if max_knee > 0.015 {
+        let legs: [(Mat4, f32, f32, SkinPart, SkinPart); 2] = [
+            (
+                bones.right_leg_mat,
+                pose.r_leg_pitch,
+                pose.r_knee_bend,
+                SkinPart::RightLegUpper,
+                SkinPart::RightLegLower,
+            ),
+            (
+                bones.left_leg_mat,
+                pose.l_leg_pitch,
+                pose.l_knee_bend,
+                SkinPart::LeftLegUpper,
+                SkinPart::LeftLegLower,
+            ),
+        ];
+
+        let pal = dungeons_hero_fallback_palette(&sim.skin_name.to_ascii_lowercase());
+        for (leg_mat, leg_pitch, knee_bend, upper_part, lower_part) in legs {
+            let bend_t = (knee_bend.abs() / 1.48).clamp(0.0, 1.0);
+            let thigh_len = sims_lerp(6.0 * px, 6.6 * px, bend_t);
+            let knee_drop = sims_lerp(6.0 * px, 5.2 * px, bend_t);
+            let shin_top_overlap = sims_lerp(0.0, 0.9 * px, bend_t);
+            let natural_shin = 6.0 * px + shin_top_overlap;
+            let shin_len = if pose.root_pitch.abs() < 0.08 {
+                let hip_y = (12.0 * px + pose.root_y_offset).max(0.28);
+                let knee_y = hip_y - knee_drop * leg_pitch.cos();
+                let floor_shin = (knee_y + shin_top_overlap - 0.015).clamp(5.5 * px, 10.6 * px);
+                sims_lerp(natural_shin, floor_shin, bend_t)
+            } else {
+                natural_shin
+            };
+            let shin_center_y = shin_top_overlap - shin_len * 0.5;
+            let thigh_sz = Vec3::new(4.0 * px, thigh_len, 4.0 * px);
+            let shin_sz = Vec3::new(4.0 * px, shin_len, 4.0 * px);
+
+            let thigh_box_mat =
+                leg_mat * Mat4::from_translation(Vec3::new(0.0, -thigh_len * 0.5, 0.0));
+            let shin_pivot = leg_mat
+                * Mat4::from_translation(Vec3::new(0.0, -knee_drop, 0.0))
+                * Mat4::from_rotation_x(knee_bend);
+            let shin_box_mat =
+                shin_pivot * Mat4::from_translation(Vec3::new(0.0, shin_center_y, 0.0));
+
+            if let Some(skin_rect) = skin_uv_rect {
+                push_entity_box_uv(
+                    entity_out,
+                    thigh_box_mat,
+                    thigh_sz,
+                    cam_pos,
+                    map_mc_skin_face_uvs(upper_part, skin_rect),
+                    white_rgba,
+                    FULL_BRIGHT_LIGHT,
+                );
+                push_entity_box_uv(
+                    entity_out,
+                    shin_box_mat,
+                    shin_sz,
+                    cam_pos,
+                    map_mc_skin_face_uvs(lower_part, skin_rect),
+                    white_rgba,
+                    FULL_BRIGHT_LIGHT,
+                );
+            } else {
+                push_shaded_voxel_box(
+                    entity_out,
+                    thigh_box_mat,
+                    thigh_sz,
+                    cam_pos,
+                    white_uv,
+                    pal.pants,
+                    1.0,
+                );
+                push_shaded_voxel_box(
+                    entity_out,
+                    shin_box_mat,
+                    shin_sz,
+                    cam_pos,
+                    white_uv,
+                    pal.pants,
+                    1.0,
+                );
+            }
+        }
+    } else {
+        let r_leg_box_mat =
+            bones.right_leg_mat * Mat4::from_translation(Vec3::new(0.0, -6.0 * px, 0.0));
+        let l_leg_box_mat =
+            bones.left_leg_mat * Mat4::from_translation(Vec3::new(0.0, -6.0 * px, 0.0));
+
+        if let Some(skin_rect) = skin_uv_rect {
+            push_entity_box_uv(
+                entity_out,
+                r_leg_box_mat,
+                limb_sz,
+                cam_pos,
+                map_mc_skin_face_uvs(SkinPart::RightLegFull, skin_rect),
+                white_rgba,
+                FULL_BRIGHT_LIGHT,
+            );
+            push_entity_box_uv(
+                entity_out,
+                l_leg_box_mat,
+                limb_sz,
+                cam_pos,
+                map_mc_skin_face_uvs(SkinPart::LeftLegFull, skin_rect),
+                white_rgba,
+                FULL_BRIGHT_LIGHT,
+            );
+        } else {
+            let pal = dungeons_hero_fallback_palette(&sim.skin_name.to_ascii_lowercase());
+            push_shaded_voxel_box(
+                entity_out,
+                r_leg_box_mat,
+                limb_sz,
+                cam_pos,
+                white_uv,
+                pal.pants,
+                1.0,
+            );
+            push_shaded_voxel_box(
+                entity_out,
+                l_leg_box_mat,
+                limb_sz,
+                cam_pos,
+                white_uv,
+                pal.pants,
+                1.0,
+            );
+        }
+    }
+}
+
+/// Builds a waist-up **3D upper-body Sim portrait mesh** (`torso + head + arms + outer skin
+/// hair/jacket/sleeve layers + 3D held props + sleeping closed-eyelid overlays`, NO legs!)
+/// centered at origin facing `+Z` for transparent hardware-depth rendering via
+/// [`crate::entity_preview_pass::EntityPreviewPass::render_sims_bust`].
+pub fn build_sims_bust_preview_mesh(
+    sim: &studio_gameplay::SimCharacter,
+    skin_uv_rect: Option<[f32; 4]>,
+    white_uv: [f32; 4],
+    time_s: f32,
+) -> crate::entity_preview_pass::EntityPreviewMesh {
+    let (pose, prop, _) = compute_sims_pose_and_prop(sim, time_s, true);
+    let bones = compute_articulated_hero_bones(Vec3::ZERO, &pose, SIMS_CHAR_PX);
+
+    let mut verts = Vec::with_capacity(14 * 24);
+    push_sims_upper_body_geometry(
+        &mut verts,
+        sim,
+        &bones,
+        prop,
+        skin_uv_rect,
+        SIMS_CHAR_PX,
+        time_s,
+        true,
+        white_uv,
+        Vec3::ZERO,
+    );
+
+    let mut bmin = Vec3::splat(f32::INFINITY);
+    let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+    for v in &verts {
+        let p = Vec3::from_array(v.pos);
+        if p.is_finite() {
+            bmin = bmin.min(p);
+            bmax = bmax.max(p);
+        }
+    }
+    if !bmin.is_finite() || !bmax.is_finite() {
+        bmin = Vec3::new(-0.5, 0.7, -0.4);
+        bmax = Vec3::new(0.5, 1.9, 0.5);
+    }
+
+    crate::entity_preview_pass::EntityPreviewMesh {
+        verts,
+        bounds_min: bmin.to_array(),
+        bounds_max: bmax.to_array(),
+    }
+}
+
+/// Appends all 3D world geometry & additive VFX for **BlockSims — Suburban Life**:
+/// - Articulated 3D Minecraft Sims (`Steve` & `Alex`) on visible floors with real 64×64 skins,
+///   all **16 `SimPoseKind`s**, **90° bent-knee seating**, **3D held props** (`OpenBook`,
+///   `CoffeeMug`, `Spatula`, `MealPlate`, `TvRemote`), plus subtle ground shadow discs.
+/// - Floating spinning 3D **Plumbob (`♦` double-pyramid octahedron)** above the selected Sim's head
+///   tinted by `sim.emotion.plumbob_rgb01(sim.needs.average())`.
+/// - Iconic floating pastel **Privacy Pixel Mosaic** whenever `sim.privacy_mosaic == true`.
+/// - Sky-blue hover highlight box around `eng.hovered_object_id` & hover ring around `eng.hovered_sim_idx`.
+/// - Pulsing emerald-green walk destination ring (`eng.walk_marker`).
+/// - Active furniture glow/steam accents (TV, PC, BBQ Grill, Shower, Stove, Lamps, Espresso) and 3D particles.
+#[allow(clippy::too_many_arguments)]
+pub fn push_sims_world_vfx(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    debug_lines: &mut Vec<[f32; 8]>,
+    eng: &studio_gameplay::SimsEngine,
+    mut resolve_skin_uv: impl FnMut(&str) -> Option<[f32; 4]>,
+    time_s: f32,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    use studio_gameplay::{SimPoseKind, SimsPropKind};
+
+    let max_floor = eng.floor_view.max_visible_floor();
+
+    // ── 1. Articulated 3D Sims + 90° Bent-Knee Seating + Held Props + Plumbob + Mosaic ──
+    for (sim_idx, sim) in eng.sims.iter().enumerate() {
+        if sim.floor > max_floor {
+            continue;
+        }
+        let is_selected = sim_idx == eng.selected_sim_idx;
+        let (pose, prop, plumbob_head_y) = compute_sims_pose_and_prop(sim, time_s, false);
+        let bones = compute_articulated_hero_bones(sim.pos, &pose, SIMS_CHAR_PX);
+        let skin_rect = resolve_skin_uv(&sim.skin_name);
+
+        push_sims_upper_body_geometry(
+            entity_out,
+            sim,
+            &bones,
+            prop,
+            skin_rect,
+            SIMS_CHAR_PX,
+            time_s,
+            false,
+            white_uv,
+            cam_pos,
+        );
+        push_sims_legs_geometry(
+            entity_out,
+            sim,
+            &pose,
+            &bones,
+            skin_rect,
+            SIMS_CHAR_PX,
+            white_uv,
+            cam_pos,
+        );
+
+        // Subtle white ground disc beneath each non-sleeping Sim
+        if sim.pose != SimPoseKind::Sleeping {
+            let disc_y = sim.pos.y + 0.028;
+            let disc_r = if is_selected { 0.44 } else { 0.36 };
+            let disc_col = pack_rgba8(0.92, 0.96, 1.0, if is_selected { 0.22 } else { 0.14 });
+            let segs = 12usize;
+            for i in 0..segs {
+                let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                let a1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+                let c = Vec3::new(sim.pos.x, disc_y, sim.pos.z);
+                let p0 = Vec3::new(
+                    sim.pos.x + a0.cos() * disc_r,
+                    disc_y,
+                    sim.pos.z + a0.sin() * disc_r,
+                );
+                let p1 = Vec3::new(
+                    sim.pos.x + a1.cos() * disc_r,
+                    disc_y,
+                    sim.pos.z + a1.sin() * disc_r,
+                );
+                push_ground_quad_up(additive_out, c, p0, p1, c, cam_pos, white_uv, disc_col);
+            }
+        }
+
+        // Iconic Floating Spinning 3D Plumbob (~0.55 blocks above selected Sim's head!)
+        if is_selected {
+            let bob = (time_s * 3.0).sin() * 0.075;
+            let plumbob_center =
+                Vec3::new(sim.pos.x, sim.pos.y + plumbob_head_y + 0.55 + bob, sim.pos.z);
+            let plumbob_rgb = sim.emotion.plumbob_rgb01(sim.needs.average());
+            push_sims_plumbob_octahedron(
+                entity_out,
+                additive_out,
+                debug_lines,
+                plumbob_center,
+                plumbob_rgb,
+                time_s * 1.65,
+                white_uv,
+                cam_pos,
+            );
+        }
+
+        // Iconic Sims Privacy Pixel Mosaic on Toilet / Shower
+        if sim.privacy_mosaic {
+            push_sims_privacy_mosaic(
+                entity_out,
+                additive_out,
+                sim.pos,
+                sim.pose.is_seated(),
+                time_s,
+                white_uv,
+                cam_pos,
+            );
+        }
+
+        // Sky-blue hover ring when cursor hovers over a Sim
+        if eng.hovered_sim_idx == Some(sim_idx) {
+            let pulse = 0.78 + 0.22 * (time_s * 6.0).sin().abs();
+            push_dungeons_ground_ring(
+                additive_out,
+                debug_lines,
+                sim.pos,
+                0.62,
+                0.0,
+                [0.36, 0.78, 1.0],
+                0.85 * pulse,
+                false,
+                white_uv,
+                cam_pos,
+            );
+        }
+    }
+
+    // ── 2. Crisp Sky-Blue Hover Highlight Box around `eng.hovered_object_id` ──
+    if let Some(hov_id) = eng.hovered_object_id
+        && let Some(obj) = eng.objects.iter().find(|o| o.id == hov_id)
+        && obj.floor <= max_floor
+    {
+        let ext = obj.kind.pick_half_extents();
+        let pulse = 0.80 + 0.20 * (time_s * 5.5).sin().abs();
+        let box_world = Mat4::from_translation(obj.pos + Vec3::Y * ext.y)
+            * Mat4::from_rotation_y(-obj.yaw_deg.to_radians());
+        push_oriented_wire_box(
+            debug_lines,
+            box_world,
+            ext * 2.04,
+            cam_pos,
+            pack_argb8(0.36, 0.80, 1.0, 0.92 * pulse),
+            2.4,
+        );
+        // Subtle sky-blue footprint glow underneath hovered furniture
+        let pad = ext.x.max(ext.z) + 0.14;
+        push_dungeons_ground_ring(
+            additive_out,
+            debug_lines,
+            obj.pos,
+            pad,
+            0.0,
+            [0.36, 0.80, 1.0],
+            0.48 * pulse,
+            false,
+            white_uv,
+            cam_pos,
+        );
+    }
+
+    // ── 3. Pulsing Emerald-Green Walk Destination Ring (`eng.walk_marker`) ──
+    if let Some((wpos, age)) = eng.walk_marker {
+        let fade = (1.0 - (age / 1.4).clamp(0.0, 1.0)).max(0.0);
+        if fade > 0.02 {
+            let pulse_r = 0.42 + (age * 2.2).sin().abs() * 0.16;
+            push_dungeons_ground_ring(
+                additive_out,
+                debug_lines,
+                wpos,
+                pulse_r,
+                (age / 1.4).clamp(0.0, 1.0),
+                [0.18, 0.94, 0.42],
+                0.86 * fade,
+                true,
+                white_uv,
+                cam_pos,
+            );
+        }
+    }
+
+    // ── 4. Active Furniture Glow / Steam Accents (`obj.active_visual == true`) ──
+    for obj in &eng.objects {
+        if !obj.active_visual || obj.floor > max_floor {
+            continue;
+        }
+        let yr = obj.yaw_deg.to_radians();
+        let fwd = Vec3::new(-yr.sin(), 0.0, yr.cos());
+        let flicker = 0.78 + 0.22 * (time_s * 9.0 + obj.id as f32).sin().abs();
+        match obj.kind {
+            SimsPropKind::TvStand => {
+                let scr = obj.pos + Vec3::Y * 1.05 + fwd * 0.26;
+                push_additive_billboard(
+                    additive_out,
+                    scr,
+                    0.72,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(0.32, 0.74, 1.0, 0.34 * flicker),
+                );
+            }
+            SimsPropKind::PcDesk => {
+                let scr = obj.pos + Vec3::Y * 1.12 + fwd * 0.14;
+                push_additive_billboard(
+                    additive_out,
+                    scr,
+                    0.46,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(0.38, 0.84, 1.0, 0.34 * flicker),
+                );
+            }
+            SimsPropKind::BbqGrill | SimsPropKind::StoveOven => {
+                let coals = obj.pos + Vec3::Y * 0.98;
+                push_additive_billboard(
+                    additive_out,
+                    coals,
+                    0.42,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(1.0, 0.56, 0.16, 0.42 * flicker),
+                );
+            }
+            SimsPropKind::FloorLamp => {
+                let shade = obj.pos + Vec3::Y * 1.58;
+                push_additive_billboard(
+                    additive_out,
+                    shade,
+                    0.56,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(1.0, 0.86, 0.54, 0.28 * flicker),
+                );
+            }
+            SimsPropKind::NightstandLamp => {
+                let shade = obj.pos + Vec3::Y * 0.96;
+                push_additive_billboard(
+                    additive_out,
+                    shade,
+                    0.42,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(1.0, 0.82, 0.48, 0.26 * flicker),
+                );
+            }
+            SimsPropKind::GardenLampPost => {
+                let lantern = obj.pos + Vec3::Y * 2.10;
+                push_additive_billboard(
+                    additive_out,
+                    lantern,
+                    0.64,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(1.0, 0.86, 0.50, 0.34 * flicker),
+                );
+            }
+            SimsPropKind::SuburbanCar => {
+                let right = Vec3::new(yr.cos(), 0.0, yr.sin());
+                for side in [-0.62_f32, 0.62] {
+                    let lamp = obj.pos + fwd * 1.98 + right * side + Vec3::Y * 0.54;
+                    push_additive_billboard(
+                        additive_out,
+                        lamp,
+                        0.44,
+                        cam_pos,
+                        cam_right,
+                        cam_up,
+                        white_uv,
+                        pack_rgba8(1.0, 0.96, 0.80, 0.38 * flicker),
+                    );
+                }
+            }
+            SimsPropKind::KitchenCounterSink => {
+                let lift = (time_s * 0.8 % 1.0) * 0.45;
+                let puff = obj.pos + Vec3::Y * (1.06 + lift);
+                push_additive_billboard(
+                    additive_out,
+                    puff,
+                    0.18,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(0.96, 0.94, 0.90, 0.24 * (1.0 - lift / 0.45)),
+                );
+            }
+            SimsPropKind::BrickFireplace => {
+                let fire = obj.pos + fwd * 0.24 + Vec3::Y * 0.56;
+                push_additive_billboard(
+                    additive_out,
+                    fire,
+                    0.78,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(1.0, 0.54, 0.14, 0.44 * flicker),
+                );
+                let spark_lift = ((time_s * 1.4 + obj.id as f32 * 0.37) % 1.0) * 0.46;
+                let spark = obj.pos
+                    + fwd * 0.26
+                    + Vec3::new(
+                        (time_s * 3.8 + obj.id as f32).sin() * 0.16,
+                        0.48 + spark_lift,
+                        (time_s * 3.1 + obj.id as f32).cos() * 0.12,
+                    );
+                push_additive_billboard(
+                    additive_out,
+                    spark,
+                    0.18,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(1.0, 0.84, 0.30, 0.46 * (1.0 - spark_lift / 0.46)),
+                );
+            }
+            SimsPropKind::FishAquarium => {
+                let tank = obj.pos + fwd * 0.18 + Vec3::Y * 1.12;
+                push_additive_billboard(
+                    additive_out,
+                    tank,
+                    0.64,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(0.22, 0.86, 1.0, 0.28 * flicker),
+                );
+            }
+            SimsPropKind::HiFiStereo => {
+                let eq = obj.pos + fwd * 0.26 + Vec3::Y * 0.84;
+                push_additive_billboard(
+                    additive_out,
+                    eq,
+                    0.36,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(0.24, 0.94, 0.68, 0.32 * flicker),
+                );
+            }
+            SimsPropKind::TreadmillGym => {
+                let console = obj.pos + fwd * 0.36 + Vec3::Y * 1.18;
+                push_additive_billboard(
+                    additive_out,
+                    console,
+                    0.32,
+                    cam_pos,
+                    cam_right,
+                    cam_up,
+                    white_uv,
+                    pack_rgba8(0.28, 0.95, 0.56, 0.32 * flicker),
+                );
+            }
+            SimsPropKind::ShowerTub => {
+                for k in 0..3 {
+                    let lift = ((time_s * 0.9 + k as f32 * 0.33) % 1.0) * 1.1;
+                    let puff = obj.pos
+                        + Vec3::new(
+                            ((time_s * 1.7 + k as f32 * 2.1).sin()) * 0.25,
+                            0.9 + lift,
+                            ((time_s * 1.5 + k as f32 * 1.9).cos()) * 0.25,
+                        );
+                    push_additive_billboard(
+                        additive_out,
+                        puff,
+                        0.32,
+                        cam_pos,
+                        cam_right,
+                        cam_up,
+                        white_uv,
+                        pack_rgba8(0.92, 0.97, 1.0, 0.28 * (1.0 - lift / 1.1)),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ── 5. 3D World Particles (steam puffs, water drops, cooking sizzle, ambient sparkles) ──
+    for part in &eng.particles {
+        if part.text.is_some() || part.duration <= 1e-4 {
+            continue;
+        }
+        let p = (part.age / part.duration).clamp(0.0, 1.0);
+        let fade = (1.0 - p).powf(0.7);
+        let a = (f32::from(part.color[3]) / 255.0) * fade;
+        if a <= 0.02 {
+            continue;
+        }
+        let r = f32::from(part.color[0]) / 255.0;
+        let g = f32::from(part.color[1]) / 255.0;
+        let b = f32::from(part.color[2]) / 255.0;
+        let sz = (part.size * (0.75 + 0.45 * p)).max(0.05);
+        push_additive_billboard(
+            additive_out,
+            part.pos,
+            sz,
+            cam_pos,
+            cam_right,
+            cam_up,
+            white_uv,
+            pack_rgba8(r, g, b, a),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10610,5 +14610,315 @@ mod tests {
         );
         // 12 wire box edges + 1 shaft + 4 arrowhead barbs = 17 segments
         assert_eq!(lines.len(), 17);
+    }
+
+    #[test]
+    fn survivors_world_vfx_emits_valid_hero_armor_and_effects() {
+        let mut eng = studio_gameplay::SurvivorsEngine::new(IVec3::new(0, 64, 0));
+        eng.start_run();
+        eng.armor = [
+            studio_gameplay::ArmorTier::Diamond,
+            studio_gameplay::ArmorTier::Gold,
+            studio_gameplay::ArmorTier::Iron,
+            studio_gameplay::ArmorTier::Leather,
+        ];
+        eng.player_swing_timer = 0.18;
+        eng.player_altitude = 1.5;
+        eng.player_lean_pitch = 0.22;
+        eng.player_bank_roll = -0.18;
+        eng.player_squash_y = 0.82;
+        eng.player_move_speed_norm = 0.85;
+        if let Some(first_enemy) = eng.enemies.first_mut() {
+            first_enemy.hit_flash = 0.18;
+            first_enemy.knockback_y = 0.45;
+        }
+        eng.slashes.push(studio_gameplay::SurvivorSlashVfx {
+            pos: eng.player_pos,
+            yaw_deg: 0.0,
+            radius: 3.2,
+            arc_deg: 145.0,
+            age: 0.04,
+            duration: 0.22,
+            color: [235, 250, 255, 240],
+        });
+        eng.sparks.push(studio_gameplay::SurvivorSparkVfx {
+            pos: eng.player_pos + Vec3::new(1.5, 0.8, 0.0),
+            vel: Vec3::Y,
+            color: [248, 250, 255, 235],
+            size: 0.34,
+            age: 0.10,
+            duration: 0.55,
+        });
+
+        let mut entity_verts = Vec::new();
+        let mut additive_verts = Vec::new();
+        let mut debug_lines = Vec::new();
+        let white_uv = [0.0f32, 0.0, 0.01, 0.01];
+        push_survivors_world_vfx(
+            &mut entity_verts,
+            &mut additive_verts,
+            &mut debug_lines,
+            &eng,
+            None,
+            1.25,
+            white_uv,
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+        );
+
+        assert!(!entity_verts.is_empty(), "expected armored hero & weapon vertices");
+        assert_eq!(entity_verts.len() % 4, 0);
+        assert!(entity_verts.iter().all(|v| v.pos.iter().all(|f| f.is_finite())));
+        assert!(!additive_verts.is_empty(), "expected chest beacon & airborne ring additive vertices");
+        assert_eq!(additive_verts.len() % 4, 0);
+        assert!(!debug_lines.is_empty(), "expected chest highlight boxes & rings");
+    }
+
+    #[test]
+    fn sims_world_vfx_emits_sims_plumbob_mosaic_and_markers() {
+        let mut eng = studio_gameplay::SimsEngine::new(IVec3::new(0, 64, 0));
+        eng.start_demo();
+        if let Some(sim) = eng.sims.first_mut() {
+            sim.privacy_mosaic = true;
+            sim.pose = studio_gameplay::SimPoseKind::Sitting;
+        }
+        eng.hovered_object_id = eng.objects.first().map(|o| o.id);
+        eng.walk_marker = Some((Vec3::new(0.5, 65.0, 2.5), 0.25));
+        eng.particles.push(studio_gameplay::SimsWorldParticle {
+            pos: Vec3::new(4.0, 66.2, -5.0),
+            vel: Vec3::Y * 0.4,
+            text: None,
+            color: [230, 245, 255, 210],
+            size: 0.18,
+            age: 0.1,
+            duration: 0.8,
+        });
+
+        let mut entity_verts = Vec::new();
+        let mut additive_verts = Vec::new();
+        let mut debug_lines = Vec::new();
+        let white_uv = [0.0f32, 0.0, 0.01, 0.01];
+        push_sims_world_vfx(
+            &mut entity_verts,
+            &mut additive_verts,
+            &mut debug_lines,
+            &eng,
+            |_| None,
+            1.25,
+            white_uv,
+            Vec3::new(-12.0, 78.0, 12.0),
+            Vec3::X,
+            Vec3::Y,
+        );
+
+        assert!(!entity_verts.is_empty(), "expected Sims, Plumbob & Privacy Mosaic vertices");
+        assert_eq!(entity_verts.len() % 4, 0);
+        assert!(entity_verts.iter().all(|v| v.pos.iter().all(|f| f.is_finite())));
+        assert!(!additive_verts.is_empty(), "expected Plumbob aura, shadow disc & walk ring vertices");
+        assert_eq!(additive_verts.len() % 4, 0);
+        assert!(!debug_lines.is_empty(), "expected Plumbob crystal edges & hover highlight box");
+    }
+
+    #[test]
+    fn bbmodel_textured_cubes_map_atlas_uvs_shade_faces_and_fallback_cleanly() {
+        let white_uv = [0.0f32, 0.0, 0.01, 0.01];
+        let atlas_uv = [0.25f32, 0.50, 0.50, 0.75];
+        let cubes = vec![
+            PosedCube {
+                world_matrix: Mat4::from_translation(Vec3::new(1.0, 65.5, 2.0)),
+                size: Vec3::splat(0.5),
+                color: [0.8, 0.5, 0.3],
+                face_colors: Some([[0.8, 0.5, 0.3]; 6]),
+                cube_name: "oak_body".to_owned(),
+                bone_name: "root".to_owned(),
+                face_uvs: Some([[0.0, 0.0, 1.0, 1.0]; 6]),
+            },
+            PosedCube {
+                world_matrix: Mat4::from_translation(Vec3::new(1.0, 66.0, 2.0)),
+                size: Vec3::splat(0.25),
+                color: [1.0, 0.6, 0.15],
+                face_colors: Some([[1.0, 0.6, 0.15]; 6]),
+                cube_name: "emissive_fireplace_fire".to_owned(),
+                bone_name: "root".to_owned(),
+                face_uvs: Some([[0.25, 0.25, 0.75, 0.75]; 6]),
+            },
+        ];
+
+        let (mut out_tex, mut add_tex) = (Vec::new(), Vec::new());
+        push_bbmodel_textured_cubes(
+            &mut out_tex,
+            &mut add_tex,
+            &cubes,
+            Some(atlas_uv),
+            white_uv,
+            Vec3::ZERO,
+            Some(0x0000_E0F0),
+            0.96,
+        );
+        // 2 cubes * 24 vertices each, plus 1 emissive additive aura box (24 verts)
+        assert_eq!(out_tex.len(), 48);
+        assert_eq!(add_tex.len(), 24);
+        // Every textured vertex UV stays strictly inset inside atlas_uv (preventing atlas bleed!)
+        for v in &out_tex {
+            assert!(v.uv[0] >= atlas_uv[0] + 0.00019 && v.uv[0] <= atlas_uv[2] - 0.00019);
+            assert!(v.uv[1] >= atlas_uv[1] + 0.00019 && v.uv[1] <= atlas_uv[3] - 0.00019);
+        }
+        // First cube has sculpted directional shading (top face > N/S > E/W > bottom)
+        let south_r = out_tex[0].color & 0xFF;
+        let east_r = out_tex[8].color & 0xFF;
+        let top_r = out_tex[16].color & 0xFF;
+        let bot_r = out_tex[20].color & 0xFF;
+        assert!(top_r > south_r && south_r > east_r && east_r > bot_r);
+        // Emissive cube renders full-bright white tint & FULL_BRIGHT_LIGHT
+        assert_eq!(out_tex[24].color, pack_rgba8(1.0, 1.0, 1.0, 1.0));
+        assert_eq!(out_tex[24].light, FULL_BRIGHT_LIGHT);
+
+        // None atlas_uv delegates identically to push_bbmodel_shaded_cubes
+        let (mut out_fb, mut add_fb) = (Vec::new(), Vec::new());
+        let (mut out_sh, mut add_sh) = (Vec::new(), Vec::new());
+        push_bbmodel_textured_cubes(
+            &mut out_fb,
+            &mut add_fb,
+            &cubes,
+            None,
+            white_uv,
+            Vec3::ZERO,
+            Some(0x0000_E0F0),
+            0.96,
+        );
+        push_bbmodel_shaded_cubes(
+            &mut out_sh,
+            &mut add_sh,
+            &cubes,
+            white_uv,
+            Vec3::ZERO,
+            Some(0x0000_E0F0),
+            0.96,
+        );
+        assert_eq!(out_fb.len(), out_sh.len());
+        assert_eq!(add_fb.len(), add_sh.len());
+        for (a, b) in out_fb.iter().zip(out_sh.iter()) {
+            assert_eq!(a.color, b.color);
+            assert_eq!(a.uv, b.uv);
+            assert_eq!(a.light, b.light);
+        }
+    }
+
+    #[test]
+    fn sims_bust_preview_and_all_24_poses_emit_props_bent_knees_and_waist_up_geometry() {
+        use studio_gameplay::{SimEmotion, SimPoseKind};
+
+        let mut eng = studio_gameplay::SimsEngine::new(IVec3::new(0, 64, 0));
+        eng.start_demo();
+        let white_uv = [0.0f32, 0.0, 0.01, 0.01];
+        let skin_rect = [0.25f32, 0.25, 0.50, 0.50];
+
+        let all_poses = [
+            (SimPoseKind::Idle, SimsHeldProp::None),
+            (SimPoseKind::Walking, SimsHeldProp::None),
+            (SimPoseKind::Jogging, SimsHeldProp::None),
+            (SimPoseKind::TransitionSeat, SimsHeldProp::None),
+            (SimPoseKind::TransitionBed, SimsHeldProp::None),
+            (SimPoseKind::Sitting, SimsHeldProp::None),
+            (SimPoseKind::WatchingTv, SimsHeldProp::TvRemote),
+            (SimPoseKind::ReadingBook, SimsHeldProp::OpenBook),
+            (SimPoseKind::UsingPc, SimsHeldProp::None),
+            (SimPoseKind::SittingToilet, SimsHeldProp::None),
+            (SimPoseKind::Sleeping, SimsHeldProp::None),
+            (SimPoseKind::Cooking, SimsHeldProp::Spatula),
+            (SimPoseKind::DrinkingCoffee, SimsHeldProp::CoffeeMug),
+            (SimPoseKind::WashingHands, SimsHeldProp::None),
+            (SimPoseKind::AdmiringMirror, SimsHeldProp::None),
+            (SimPoseKind::UsingStanding, SimsHeldProp::None),
+            (SimPoseKind::Eating, SimsHeldProp::MealPlate),
+            (SimPoseKind::Chatting, SimsHeldProp::None),
+            (SimPoseKind::Listening, SimsHeldProp::None),
+            (SimPoseKind::PlayingPiano, SimsHeldProp::None),
+            (SimPoseKind::PlayingChess, SimsHeldProp::None),
+            (SimPoseKind::PaintingEasel, SimsHeldProp::ArtistPaletteAndBrush),
+            (SimPoseKind::Dancing, SimsHeldProp::None),
+            (SimPoseKind::WorkingOut, SimsHeldProp::None),
+        ];
+
+        let idle_bust = build_sims_bust_preview_mesh(&eng.sims[0], Some(skin_rect), white_uv, 1.0);
+        // Waist-up bust omits legs (min Y stays comfortably above ground/feet y >= 0.45)
+        assert!(idle_bust.bounds_min[1] > 0.40, "bust must omit legs");
+        assert!(idle_bust.bounds_max[1] > 1.75 && idle_bust.bounds_max[1] < 2.25);
+
+        for (pose_kind, expected_prop) in all_poses {
+            let sim = &mut eng.sims[0];
+            sim.pose = pose_kind;
+            sim.emotion = SimEmotion::Happy;
+            sim.transition_blend = 0.55;
+            sim.transition_exiting = false;
+
+            let (world_pose, world_prop, _) = compute_sims_pose_and_prop(sim, 2.25, false);
+            let (port_pose, port_prop, _) = compute_sims_pose_and_prop(sim, 2.25, true);
+            assert_eq!(world_prop, expected_prop, "world prop mismatch for {pose_kind:?}");
+            assert_eq!(port_prop, expected_prop, "portrait prop mismatch for {pose_kind:?}");
+            assert_eq!(port_pose.root_pitch, 0.0, "portrait must stay upright for {pose_kind:?}");
+            assert_eq!(port_pose.root_y_offset, 0.0, "portrait must stay centered for {pose_kind:?}");
+            if pose_kind == SimPoseKind::Sleeping {
+                assert!((world_pose.root_pitch + std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+            }
+
+            let bust_tex = build_sims_bust_preview_mesh(sim, Some(skin_rect), white_uv, 2.25);
+            let bust_fb = build_sims_bust_preview_mesh(sim, None, white_uv, 2.25);
+            assert!(!bust_tex.verts.is_empty());
+            assert_eq!(bust_tex.verts.len() % 4, 0);
+            assert!(!bust_fb.verts.is_empty());
+            assert_eq!(bust_fb.verts.len() % 4, 0);
+            if expected_prop != SimsHeldProp::None || pose_kind == SimPoseKind::Sleeping {
+                assert!(
+                    bust_tex.verts.len() > idle_bust.verts.len(),
+                    "expected extra 3D prop / eyelid geometry for {pose_kind:?}"
+                );
+            }
+
+            // Also verify live in-world rendering emits bent-knee legs & held props cleanly
+            let (mut ev, mut av, mut dl) = (Vec::new(), Vec::new(), Vec::new());
+            push_sims_world_vfx(
+                &mut ev,
+                &mut av,
+                &mut dl,
+                &eng,
+                |_| Some(skin_rect),
+                2.25,
+                white_uv,
+                Vec3::new(-10.0, 76.0, 10.0),
+                Vec3::X,
+                Vec3::Y,
+            );
+            assert!(!ev.is_empty());
+            assert_eq!(ev.len() % 4, 0);
+            assert!(ev.iter().all(|v| v.pos.iter().all(|f| f.is_finite())));
+        }
+
+        // Verify TransitionSeat smoothly interpolates root_y & knee bend from 0° -> 90°
+        eng.sims[0].pose = SimPoseKind::TransitionSeat;
+        eng.sims[0].transition_blend = 0.5;
+        let (seat_mid, _, _) = compute_sims_pose_and_prop(&eng.sims[0], 1.0, false);
+        assert!((seat_mid.root_y_offset + 0.17).abs() < 1e-4);
+        assert!((seat_mid.r_leg_pitch + 0.74).abs() < 1e-4);
+        assert!((seat_mid.r_knee_bend - 0.74).abs() < 1e-4);
+
+        // Verify TransitionBed morning stretch (exiting = true, blend = 0.12) raises BOTH arms
+        // high overhead in BOTH 3D world and live 3D HUD bust!
+        eng.sims[0].pose = SimPoseKind::TransitionBed;
+        eng.sims[0].transition_exiting = true;
+        eng.sims[0].transition_blend = 0.12;
+        let (stretch_world, _, _) = compute_sims_pose_and_prop(&eng.sims[0], 1.0, false);
+        let (stretch_bust, _, _) = compute_sims_pose_and_prop(&eng.sims[0], 1.0, true);
+        assert!(stretch_world.r_arm_pitch < -2.4 && stretch_world.l_arm_pitch < -2.4);
+        assert!(stretch_bust.r_arm_pitch < -2.4 && stretch_bust.l_arm_pitch < -2.4);
+        assert!(stretch_world.r_arm_roll < -0.35 && stretch_world.l_arm_roll > 0.35);
+        assert!(stretch_world.torso_pitch < -0.10 && stretch_world.head_pitch < -0.14);
+
+        // Verify stressed Idle adopts raised Sims 2 hands-by-cheeks pose!
+        eng.sims[0].pose = SimPoseKind::Idle;
+        eng.sims[0].emotion = SimEmotion::Uncomfortable;
+        let (stressed_pose, _, _) = compute_sims_pose_and_prop(&eng.sims[0], 1.5, true);
+        assert!(stressed_pose.r_arm_pitch < -2.0 && stressed_pose.l_arm_pitch < -2.0);
     }
 }
