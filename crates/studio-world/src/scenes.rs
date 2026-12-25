@@ -21,13 +21,15 @@ pub enum ShowcasePreset {
     MinecraftDungeons,
     MinecraftSurvivors,
     BlockSims,
+    WheelieSkyBalance,
     CaveFallShort,
     ForestHorror,
 }
 
 impl ShowcasePreset {
     /// All showcase presets in UI card display order.
-    pub const ALL: [ShowcasePreset; 12] = [
+    pub const ALL: [ShowcasePreset; 13] = [
+        ShowcasePreset::WheelieSkyBalance,
         ShowcasePreset::BlockSims,
         ShowcasePreset::MinecraftSurvivors,
         ShowcasePreset::ForestHorror,
@@ -55,6 +57,7 @@ impl ShowcasePreset {
             ShowcasePreset::MinecraftDungeons => "minecraft_dungeons",
             ShowcasePreset::MinecraftSurvivors => "mcbox_survivors",
             ShowcasePreset::BlockSims => "blocksims_suburban",
+            ShowcasePreset::WheelieSkyBalance => "wheelie_sky_balance",
             ShowcasePreset::CaveFallShort => "cave_fall_short",
             ShowcasePreset::ForestHorror => "pine_hollow_horror",
         }
@@ -73,6 +76,7 @@ impl ShowcasePreset {
             ShowcasePreset::MinecraftDungeons => "Minecraft Dungeons — Creeper Woods",
             ShowcasePreset::MinecraftSurvivors => "MCBOX Survivors (Overworld Horde)",
             ShowcasePreset::BlockSims => "BlockSims — Suburban Life",
+            ShowcasePreset::WheelieSkyBalance => "MCBOX Wheelie — Sky Balance",
             ShowcasePreset::CaveFallShort => "The Sign in the Dark (Animation)",
             ShowcasePreset::ForestHorror => "Pine Hollow (1st-Person Horror)",
         }
@@ -111,6 +115,9 @@ impl ShowcasePreset {
             ShowcasePreset::BlockSims => {
                 "2-Story Suburban Home • Free Isometric Camera • Cutaway Walls, Radial Pie Menu, 6 Needs & Plumbob"
             }
+            ShowcasePreset::WheelieSkyBalance => {
+                "Sky-High Wheel Balance • 90° Curved Bridges, Rotating Turntable Discs, Swinging Oak Pendulums & Finish Bunting"
+            }
             ShowcasePreset::CaveFallShort => {
                 "4-shot cinematic Steve animation: sad-face sign zoom, breaking trap floor & slow-motion dark cave spotlight fall."
             }
@@ -133,6 +140,7 @@ impl ShowcasePreset {
             ShowcasePreset::MinecraftDungeons => "ARPG",
             ShowcasePreset::MinecraftSurvivors => "Survivors",
             ShowcasePreset::BlockSims => "Life Sim",
+            ShowcasePreset::WheelieSkyBalance => "Physics",
             ShowcasePreset::CaveFallShort => "Cinema",
             ShowcasePreset::ForestHorror => "Horror",
         }
@@ -151,6 +159,7 @@ impl ShowcasePreset {
             ShowcasePreset::MinecraftDungeons => "minecraft_dungeons",
             ShowcasePreset::MinecraftSurvivors => "mcbox_survivors",
             ShowcasePreset::BlockSims => "blocksims_suburban",
+            ShowcasePreset::WheelieSkyBalance => "wheelie_sky_balance",
             ShowcasePreset::CaveFallShort => "cave_fall_short",
             ShowcasePreset::ForestHorror => "pine_hollow_horror",
         }

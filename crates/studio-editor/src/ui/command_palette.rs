@@ -465,6 +465,9 @@ pub fn build_palette_items(state: &StudioState) -> Vec<PaletteItem> {
             StudioShowcaseKind::BlockSims => {
                 " sims life house suburban cutaway pie menu needs plumbob furniture"
             }
+            StudioShowcaseKind::WheelieSkyBalance => {
+                " wheelie wheel balance sky clouds unicycle pendulum disc bridge parkour"
+            }
             StudioShowcaseKind::CaveFallShort => {
                 " sign dark cave fall steve sad animation cinema short slowmo spotlight"
             }

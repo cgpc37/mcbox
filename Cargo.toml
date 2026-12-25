@@ -61,8 +61,10 @@ naga = { path = "vendor/horizon/third_party/naga" }
 libmimalloc-sys = { path = "vendor/horizon/third_party/libmimalloc-sys" }
 
 [profile.dev]
-# Keep crisp file:line backtraces while avoiding 100+ GB of full PDB/object debug bloat.
+# Keep crisp file:line backtraces while avoiding 15+ GB of stale incremental session bloat
+# across Horizon's 250+ crates (Cargo still caches every compiled crate's .rmeta/.rlib!).
 debug = "line-tables-only"
+incremental = false
 
 [profile.dev.package."*"]
 debug = 0
@@ -70,6 +72,7 @@ debug = 0
 [profile.fast]
 inherits = "release"
 debug = 0
+strip = "debuginfo"
 lto = false
 codegen-units = 16
 incremental = false

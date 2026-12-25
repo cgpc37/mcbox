@@ -45,9 +45,8 @@ use crate::overlay_geometry::{
     push_rpg_agent_and_health_bar, push_scene_light_gizmos, push_schematic_paste_ghost,
     push_seated_fishing_angler, push_skeleton_gizmos, push_spawn_point_gizmo, push_spawner_gizmo,
     push_spinning_golden_coin, push_sims_world_vfx, push_survivors_world_vfx,
-    push_textured_timeline_actor,
-    push_transformed_item_mesh,
-    push_trigger_box_gizmo, push_trigger_zone_gizmo, push_volumetric_spot_cone, push_voxel_fish,
+    push_textured_timeline_actor, push_transformed_item_mesh, push_trigger_box_gizmo,
+    push_trigger_zone_gizmo, push_volumetric_spot_cone, push_voxel_fish, push_wheelie_world_vfx,
     push_wire_box, push_wooden_fishing_boat, push_world_grid,
 };
 use crate::postfx_pass::{PostFxGpuParams, PostFxPool};
@@ -89,7 +88,7 @@ use studio_editor::showcase_experiences::{
     build_doomcraft_fps_experience, build_emerald_vale_blocks, build_emerald_vale_rpg_experience,
     build_minecraft_dungeons_experience, build_minecraft_survivors_experience,
     build_narrative_adventure_experience, build_riverfront_fishing_experience,
-    build_sidescroller_2d_experience, build_subway_surfer_experience,
+    build_sidescroller_2d_experience, build_subway_surfer_experience, build_wheelie_experience,
 };
 use studio_editor::ui::mod_overlays::{
     ActiveModOverlay, CUSTOM_INGAME_FONT_FAMILY, InGameUiFontMode, ModApplianceRecipeView,
@@ -125,9 +124,10 @@ use studio_gameplay::{
     SimsTimeSpeed, SimsWallMode, SimsWorldParticle, SurferEngine, SurferInput, SurferObstacleKind,
     SurferPhase,
     SurvivorSoundEvent, SurvivorsEngine, SurvivorsInput, SurvivorsPhase, SurvivorsUiAction,
-    WallSide, WorldInteraction, build_dungeons_world_blocks, build_fishing_river_blocks,
+    WallSide, WHEELIE_DEFAULT_ORIGIN_Y, WheelieEngine, WheelieInput, WheeliePhase,
+    WheelieSoundEvent, WorldInteraction, build_dungeons_world_blocks, build_fishing_river_blocks,
     build_pine_hollow_world_blocks, build_sidescroller_world_blocks,
-    build_sims_initial_world_blocks, build_survivors_overworld_blocks,
+    build_sims_initial_world_blocks, build_survivors_overworld_blocks, build_wheelie_world_blocks,
     compute_isometric_arpg_camera, compute_mode_camera_override, cutaway_quadrant_for_yaw,
 };
 use studio_hmod::java_import::{
@@ -748,6 +748,7 @@ pub struct StudioLaunchConfig {
     pub sims_reading_demo: bool,
     pub sims_social_demo: bool,
     pub sims_bed_exit_demo: bool,
+    pub wheelie_preset: Option<String>,
     pub horror_stage: Option<String>,
     pub postfx_preset: Option<PostFxPreset>,
     pub smoke_mode: bool,
@@ -825,6 +826,7 @@ impl Default for StudioLaunchConfig {
             sims_reading_demo: false,
             sims_social_demo: false,
             sims_bed_exit_demo: false,
+            wheelie_preset: None,
             horror_stage: None,
             postfx_preset: None,
             smoke_mode: false,
@@ -904,6 +906,7 @@ impl StudioLaunchConfig {
             && !self.sims_reading_demo
             && !self.sims_social_demo
             && !self.sims_bed_exit_demo
+            && self.wheelie_preset.is_none()
             && self.horror_stage.is_none()
             && !self.surfer_capture_intro
             && self.surfer_autoplay_frames == 0
@@ -985,6 +988,23 @@ struct SimsHeldKeys {
     d: bool,
     q: bool,
     e: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct WheelieHeldKeys {
+    w: bool,
+    s: bool,
+    a: bool,
+    d: bool,
+    space: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct WheeliePendingInput {
+    jump_pressed: bool,
+    respawn_pressed: bool,
+    pause_toggled: bool,
+    mouse_steer_delta: f32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1195,6 +1215,18 @@ pub struct McRustStudioHost {
     sims_demo_elapsed: u32,
     sims_prop_models: BTreeMap<SimsPropKind, studio_rigging::CustomModel>,
     sims_prop_atlas_uvs: BTreeMap<SimsPropKind, [f32; 4]>,
+
+    // Live MCBOX Wheelie — Sky Balance runtime state & Nano Banana 3 `.bbmodel` models + GPU atlas UVs
+    wheelie_keys: WheelieHeldKeys,
+    wheelie_pending_input: WheeliePendingInput,
+    wheelie_demo_staged: bool,
+    wheelie_demo_elapsed: u32,
+    wheelie_wheel_model: studio_rigging::CustomModel,
+    wheelie_log_model: studio_rigging::CustomModel,
+    wheelie_surfaces_model: studio_rigging::CustomModel,
+    wheelie_wheel_atlas_uv: Option<[f32; 4]>,
+    wheelie_log_atlas_uv: Option<[f32; 4]>,
+    wheelie_surfaces_atlas_uv: Option<[f32; 4]>,
 
     // Pine Hollow (First-Person Horror Adventure) custom Blockbench `.bbmodel` assets
     horror_car_model: studio_rigging::CustomModel,
@@ -1455,6 +1487,25 @@ impl McRustStudioHost {
             sims_demo_elapsed: 0,
             sims_prop_models,
             sims_prop_atlas_uvs: BTreeMap::new(),
+            wheelie_keys: WheelieHeldKeys::default(),
+            wheelie_pending_input: WheeliePendingInput::default(),
+            wheelie_demo_staged: false,
+            wheelie_demo_elapsed: 0,
+            wheelie_wheel_model: studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+                "../../../assets/models/wheelie/wheelie_wheel.bbmodel"
+            ))
+            .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::WoodenCrate)),
+            wheelie_log_model: studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+                "../../../assets/models/wheelie/wheelie_pendulum_log.bbmodel"
+            ))
+            .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::WoodenCrate)),
+            wheelie_surfaces_model: studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+                "../../../assets/models/wheelie/wheelie_surfaces.bbmodel"
+            ))
+            .unwrap_or_else(|_| build_builtin_prop_model(BuiltinPropKind::WoodenCrate)),
+            wheelie_wheel_atlas_uv: None,
+            wheelie_log_atlas_uv: None,
+            wheelie_surfaces_atlas_uv: None,
             physics_demo_elapsed: 0,
             postfx_transition: None,
             time_transition: None,
@@ -1556,6 +1607,7 @@ impl McRustStudioHost {
             || self.state.dungeons_active
             || self.state.survivors_active
             || self.state.sims_active
+            || self.state.wheelie_active
         {
             bridge.set_gamemode("adventure");
         }
@@ -1767,6 +1819,15 @@ impl McRustStudioHost {
                 build_blocksims_experience(),
                 surface_y64_superflat_template(202630),
             ),
+            StudioShowcaseKind::WheelieSkyBalance => (
+                "wheelie_sky_balance",
+                "MCBOX Wheelie — Sky Balance",
+                build_wheelie_experience(),
+                StudioWorldTemplate::EmptyVoid {
+                    seed: 202642,
+                    starter_platform: false,
+                },
+            ),
             StudioShowcaseKind::CaveFallShort => (
                 "cave_fall_short",
                 "The Sign in the Dark",
@@ -1797,6 +1858,7 @@ impl McRustStudioHost {
         self.state.dungeons_active = kind == StudioShowcaseKind::MinecraftDungeons;
         self.state.survivors_active = kind == StudioShowcaseKind::MinecraftSurvivors;
         self.state.sims_active = kind == StudioShowcaseKind::BlockSims;
+        self.state.wheelie_active = kind == StudioShowcaseKind::WheelieSkyBalance;
         self.state.cave_fall_active = kind == StudioShowcaseKind::CaveFallShort;
         self.state.horror_active = kind == StudioShowcaseKind::ForestHorror;
         self.horror_stage_applied = false;
@@ -2425,6 +2487,7 @@ impl McRustStudioHost {
                 self.state.dungeons_active = false;
                 self.state.survivors_active = false;
                 self.state.sims_active = true;
+                self.state.wheelie_active = false;
                 self.state.cave_fall_active = false;
                 self.state.horror_active = false;
                 self.pending_block_edits.clear();
@@ -2519,6 +2582,88 @@ impl McRustStudioHost {
                 bridge.set_cursor_captured(false);
                 self.state.status_message =
                     "BlockSims — Suburban Life ready! WASD/MMB Pan • RMB/Q-E Rotate • Wheel Zoom • Click Floor/Furniture/Sim for Pie Menu • PgUp/PgDn Floor • Home/End Walls"
+                        .to_owned();
+            }
+            StudioShowcaseKind::WheelieSkyBalance => {
+                self.state.surfer_active = false;
+                self.state.doom_active = false;
+                self.state.fishing_active = false;
+                self.state.sidescroller_active = false;
+                self.state.dungeons_active = false;
+                self.state.survivors_active = false;
+                self.state.sims_active = false;
+                self.state.wheelie_active = true;
+                self.state.cave_fall_active = false;
+                self.state.horror_active = false;
+                self.pending_block_edits.clear();
+                self.wheelie_keys = WheelieHeldKeys::default();
+                self.wheelie_pending_input = WheeliePendingInput::default();
+                self.wheelie_demo_staged = false;
+                self.wheelie_demo_elapsed = 0;
+                self.state.pending_wheelie_sounds.clear();
+                self.sync_wheelie_dynamic_textures(bridge);
+
+                let origin = IVec3::new(0, WHEELIE_DEFAULT_ORIGIN_Y, 0);
+                let cfg = self.state.wheelie_engine.config.clone();
+                self.state.wheelie_engine = WheelieEngine::with_config(origin, cfg);
+
+                let world_blocks = build_wheelie_world_blocks(origin);
+                if !world_blocks.is_empty() {
+                    let _ = bridge.bulk_edit_blocks_fast(&world_blocks);
+                }
+
+                let _ = bridge.run_command_async("gamerule send_command_feedback false");
+                let _ = bridge.run_command_async("gamerule spawn_mobs false");
+                let _ = bridge.run_command_async("gamerule spawn_monsters false");
+                let _ = bridge.run_command_async("gamerule doDaylightCycle false");
+                self.despawn_all_non_player_entities(bridge);
+                bridge.set_time_of_day(4500); // Bright luminous daytime sky over drifting 3D clouds!
+                self.state.time_of_day = 0.18;
+                bridge.set_editor_paused(false);
+
+                let oy = origin.y as f32;
+                let spawn = Vec3::new(0.5, oy + 2.0, -1.5);
+                bridge.set_player_pose(spawn.as_dvec3(), 180.0, 0.0, Some(DVec3::ZERO));
+                let _ = bridge.run_command_async("effect give @a minecraft:resistance 999999 4 true");
+                self.state.world_spawn = Vec3::new(0.5, oy, -1.5);
+                self.state.engine_overrides.hud_mode = HudOverrideMode::CustomOnly;
+                self.state.engine_overrides.camera_mode = CameraOverrideMode::DirectorCinematic;
+                self.state.engine_overrides.cinematics_fx = true;
+                self.state.show_main_menu = false;
+
+                for vp in &mut self.state.viewports {
+                    vp.editor_camera.target = Vec3::new(0.5, oy + 1.5, -10.0);
+                    vp.editor_camera.distance = 16.0;
+                    vp.editor_camera.yaw = 0.32;
+                    vp.editor_camera.pitch = 0.38;
+                }
+
+                let explicit_editor_workspace = self.config.workspace.is_some()
+                    && !self.config.start_in_play_mode
+                    && !self.config.standalone_mode
+                    && self.config.wheelie_preset.is_none();
+                if !explicit_editor_workspace {
+                    if self.config.workspace.is_none() && !self.state.standalone_mode {
+                        self.state.set_workspace(Workspace::Playtest);
+                    }
+                    if self.config.start_in_play_mode
+                        || self.config.standalone_mode
+                        || self.config.wheelie_preset.is_some()
+                        || self.config.showcase != Some(StudioShowcaseKind::WheelieSkyBalance)
+                    {
+                        self.state.enter_play_mode();
+                        self.apply_effective_play_gamemode(bridge);
+                    }
+                }
+                if self.state.standalone_mode
+                    && let Some(win) = bridge.window()
+                {
+                    win.set_title("MCBOX Wheelie — Sky Balance | MC Rust Studio");
+                }
+                self.play_cursor_captured = false;
+                bridge.set_cursor_captured(false);
+                self.state.status_message =
+                    "MCBOX Wheelie — Sky Balance ready! W/S Roll • A/D Balance & Turn • Space Jump • R Checkpoint • Esc Pause"
                         .to_owned();
             }
             StudioShowcaseKind::CaveFallShort => {
@@ -2930,6 +3075,7 @@ impl McRustStudioHost {
                 self.state.dungeons_active = folder_name == Some("minecraft_dungeons");
                 self.state.survivors_active = folder_name == Some("mcbox_survivors");
                 self.state.sims_active = folder_name == Some("blocksims_suburban");
+                self.state.wheelie_active = folder_name == Some("wheelie_sky_balance");
                 self.state.cave_fall_active = folder_name == Some("cave_fall_short");
                 self.cave_fall_floor_broken = false;
                 self.cave_fall_night_mode = false;
@@ -3227,6 +3373,12 @@ impl McRustStudioHost {
                 MusicMode::RiverFishing
             } else {
                 MusicMode::Off
+            }
+        } else if self.state.wheelie_active {
+            match self.state.wheelie_engine.phase {
+                WheeliePhase::Playing | WheeliePhase::Ready => MusicMode::SurferArcade,
+                WheeliePhase::Victory => MusicMode::RiverFishing,
+                WheeliePhase::Falling | WheeliePhase::Paused => MusicMode::Off,
             }
         } else {
             MusicMode::NarrativeAmbient
@@ -4678,6 +4830,7 @@ impl McRustStudioHost {
             || self.state.dungeons_active
             || self.state.survivors_active
             || self.state.sims_active
+            || self.state.wheelie_active
             || self.state.runtime_mode != StudioRuntimeMode::PlayInHorizon
             || !bridge.is_in_world()
         {
@@ -5016,6 +5169,7 @@ impl McRustStudioHost {
             || self.state.dungeons_active
             || self.state.survivors_active
             || self.state.sims_active
+            || self.state.wheelie_active
             || (self.state.horror_active
                 && self.state.horror_engine.phase.uses_cinematic_camera())
             || self.state.has_open_dialogue()
@@ -6112,7 +6266,8 @@ impl McRustStudioHost {
             && !self.state.fishing_active
             && !self.state.dungeons_active
             && !self.state.survivors_active
-            && !self.state.sims_active;
+            && !self.state.sims_active
+            && !self.state.wheelie_active;
         if !in_play {
             self.active_mod_seat = None;
             return;
@@ -9702,6 +9857,154 @@ impl McRustStudioHost {
 
         // 7. Sync up to 140 live Horizon enemy mobs (with knockback hops & death topples) + Companion Fox
         self.sync_survivors_horizon_entities(bridge, dt);
+    }
+
+    /// Plays deduplicated [`WheelieSoundEvent`]s through Horizon's authentic Minecraft 26.3 sound engine.
+    fn play_wheelie_sounds(
+        &self,
+        bridge: &mut StudioGameBridge<'_, '_>,
+        sounds: &[WheelieSoundEvent],
+    ) {
+        if sounds.is_empty() {
+            return;
+        }
+        let mut played_ids: BTreeSet<&str> = BTreeSet::new();
+        let mut emitted = 0usize;
+        for snd in sounds {
+            if emitted >= 6 {
+                break;
+            }
+            let trimmed = snd.sound_id.trim();
+            if trimmed.is_empty() || !played_ids.insert(trimmed) {
+                continue;
+            }
+            let event_id = normalize_mc_id(trimmed);
+            let pos = snd
+                .pos
+                .map(|p| [f64::from(p.x), f64::from(p.y), f64::from(p.z)]);
+            bridge.play_mc_sound(&event_id, pos, snd.volume, snd.pitch);
+            emitted += 1;
+        }
+    }
+
+    /// Registers the 3 Nano Banana 3 `.bbmodel` RGBA8 pixel-art atlases for **MCBOX Wheelie**
+    /// directly into Horizon's live dynamic entity atlas (`mcbox:wheelie_wheel`,
+    /// `mcbox:wheelie_log`, `mcbox:wheelie_surfaces`).
+    fn sync_wheelie_dynamic_textures(&mut self, bridge: &mut StudioGameBridge<'_, '_>) {
+        let upload = |bridge: &mut StudioGameBridge<'_, '_>,
+                      slug: &str,
+                      model: &studio_rigging::CustomModel|
+         -> Option<[f32; 4]> {
+            let tex = model.embedded_texture.as_ref()?;
+            let expected = (tex.width as usize)
+                .saturating_mul(tex.height as usize)
+                .saturating_mul(4);
+            if tex.width == 0 || tex.height == 0 || tex.rgba.len() != expected {
+                return None;
+            }
+            bridge.register_dynamic_sprite("mcbox", slug, tex.width, tex.height, &tex.rgba)
+        };
+        self.wheelie_wheel_atlas_uv = upload(bridge, "wheelie_wheel", &self.wheelie_wheel_model);
+        self.wheelie_log_atlas_uv = upload(bridge, "wheelie_log", &self.wheelie_log_model);
+        self.wheelie_surfaces_atlas_uv =
+            upload(bridge, "wheelie_surfaces", &self.wheelie_surfaces_model);
+    }
+
+    /// Ensures MCBOX Wheelie dynamic GPU pixel-art textures remain live after any resource reload.
+    fn ensure_wheelie_dynamic_textures(&mut self, bridge: &mut StudioGameBridge<'_, '_>) {
+        if !self.state.wheelie_active {
+            return;
+        }
+        let needs_sync = self.wheelie_wheel_atlas_uv.is_none()
+            || bridge.atlas_sprite_uv("mcbox:wheelie_wheel").is_none();
+        if needs_sync {
+            self.sync_wheelie_dynamic_textures(bridge);
+        }
+    }
+
+    /// Drives the live **MCBOX Wheelie — Sky Balance** simulation at up to 120 FPS:
+    /// drains UI-queued sounds, stages optional `--wheelie-preset` verification shots,
+    /// steps inverted-pendulum wheel balance physics, keeps Horizon's spatial player pose &
+    /// audio listener synced with the wheel, and emits authentic Minecraft 26.3 sounds.
+    fn step_wheelie_runtime(&mut self, bridge: &mut StudioGameBridge<'_, '_>, dt: f32) {
+        if !self.state.wheelie_active
+            || self.state.runtime_mode != StudioRuntimeMode::PlayInHorizon
+            || !bridge.is_in_world()
+            || !self.world_camera_initialized
+        {
+            return;
+        }
+        // Keep cursor cleanly unlocked so top-right Pause (`||`) and Victory `Ride again` clicks work effortlessly!
+        if self.play_cursor_captured {
+            self.play_cursor_captured = false;
+            bridge.set_cursor_captured(false);
+        }
+        if self.state.standalone_pause_open {
+            return;
+        }
+        bridge.set_editor_paused(false);
+
+        let ui_sounds = std::mem::take(&mut self.state.pending_wheelie_sounds);
+        if !ui_sounds.is_empty() {
+            self.play_wheelie_sounds(bridge, &ui_sounds);
+        }
+
+        // Deterministic CLI showcase preset staging (`--wheelie-preset start|curve|discs|pendulums|victory`)
+        if let Some(preset) = self.config.wheelie_preset.clone()
+            && self.in_world_frames >= 16
+        {
+            if !self.wheelie_demo_staged {
+                self.wheelie_demo_staged = true;
+                self.state.wheelie_engine.stage_showcase_preset(&preset);
+                let p = self.state.wheelie_engine.pos;
+                bridge.set_player_pose(
+                    DVec3::new(f64::from(p.x), f64::from(p.y) + 2.0, f64::from(p.z)),
+                    180.0 - self.state.wheelie_engine.heading_rad.to_degrees(),
+                    0.0,
+                    Some(DVec3::ZERO),
+                );
+            }
+            self.wheelie_demo_elapsed = self.wheelie_demo_elapsed.saturating_add(1);
+            // Keep staged showcase frame crisp & frozen in its signature pose for GPU capture!
+            let p = self.state.wheelie_engine.pos;
+            bridge.set_player_pose(
+                DVec3::new(f64::from(p.x), f64::from(p.y) + 2.0, f64::from(p.z)),
+                180.0 - self.state.wheelie_engine.heading_rad.to_degrees(),
+                0.0,
+                Some(DVec3::ZERO),
+            );
+            return;
+        }
+
+        let pend = std::mem::take(&mut self.wheelie_pending_input);
+        let throttle = (if self.wheelie_keys.w { 1.0 } else { 0.0 })
+            - (if self.wheelie_keys.s { 1.0 } else { 0.0 });
+        let steer = (if self.wheelie_keys.d { 1.0 } else { 0.0 })
+            - (if self.wheelie_keys.a { 1.0 } else { 0.0 });
+        let input = WheelieInput {
+            throttle,
+            steer,
+            mouse_steer_delta: pend.mouse_steer_delta,
+            jump_pressed: pend.jump_pressed,
+            jump_held: self.wheelie_keys.space,
+            respawn_pressed: pend.respawn_pressed,
+            pause_toggled: pend.pause_toggled,
+        };
+
+        let ev = self.state.wheelie_engine.step(dt, input);
+        if !ev.sounds.is_empty() {
+            self.play_wheelie_sounds(bridge, &ev.sounds);
+        }
+
+        // Sync Horizon's spatial player entity smoothly with the wheel so chunks & spatial audio stay centered!
+        let wp = self.state.wheelie_engine.pos;
+        let mc_yaw = 180.0 - self.state.wheelie_engine.heading_rad.to_degrees();
+        bridge.set_player_pose(
+            DVec3::new(f64::from(wp.x), f64::from(wp.y) + 2.2, f64::from(wp.z)),
+            mc_yaw,
+            0.0,
+            Some(DVec3::ZERO),
+        );
     }
 
     /// Plays deduplicated [`SimsSoundEvent`]s through Horizon's authentic Minecraft 26.3 sound engine.
@@ -14747,6 +15050,7 @@ impl McRustStudioHost {
                     self.state.dungeons_active = false;
                     self.state.survivors_active = false;
                     self.state.sims_active = false;
+                    self.state.wheelie_active = false;
                     let req = world_project_to_request(&project);
                     match bridge.create_and_open_world_project(req) {
                         Ok(dir) => {
@@ -14769,6 +15073,7 @@ impl McRustStudioHost {
                     self.state.dungeons_active = folder == "minecraft_dungeons";
                     self.state.survivors_active = folder == "mcbox_survivors";
                     self.state.sims_active = folder == "blocksims_suburban";
+                    self.state.wheelie_active = folder == "wheelie_sky_balance";
                     match bridge.open_world_project(&folder) {
                         Ok(dir) => {
                             self.refresh_world_projects(bridge);
@@ -14786,6 +15091,7 @@ impl McRustStudioHost {
                     self.state.dungeons_active = false;
                     self.state.survivors_active = false;
                     self.state.sims_active = false;
+                    self.state.wheelie_active = false;
                     let raw_name = source_path
                         .file_stem()
                         .or_else(|| source_path.file_name())
@@ -14826,6 +15132,7 @@ impl McRustStudioHost {
                     self.state.dungeons_active = false;
                     self.state.survivors_active = false;
                     self.state.sims_active = false;
+                    self.state.wheelie_active = false;
                     self.state.cave_fall_active = false;
                     self.cave_fall_floor_broken = false;
                     self.cave_fall_night_mode = false;
@@ -16384,6 +16691,26 @@ impl McRustStudioHost {
                 show_player_body: !self.state.dungeons_active
                     && !self.state.survivors_active
                     && !self.state.sims_active,
+            });
+        } else if is_play && self.state.wheelie_active {
+            // MCBOX Wheelie — Sky Balance: dynamic rear chase camera with banking roll & 3/4 victory orbit!
+            let cam = self.state.wheelie_engine.camera_pose();
+            let fwd = (cam.target - cam.position).normalize_or(Vec3::NEG_Z);
+            let (oy, op) = forward_to_horizon_yaw_pitch(fwd);
+            main_cam_pos = cam.position.as_dvec3();
+            let (r, u) = horizon_camera_right_up(oy, op);
+            main_cam_right = r;
+            main_cam_up = u;
+            inject.suppress_vanilla_hud = true;
+            inject.camera_override = Some(StudioCameraOverride {
+                position: main_cam_pos,
+                yaw: oy,
+                pitch: op,
+                roll: cam.roll_deg,
+                fov_degrees: cam.fov_deg.clamp(38.0, 82.0),
+                hide_hud: true,
+                hide_hand: true,
+                show_player_body: false,
             });
         } else if is_play && self.state.fishing_active {
             let (cam_pos, cam_target, fov_deg) = self.state.fishing_engine.camera_override();
@@ -17991,6 +18318,26 @@ impl McRustStudioHost {
                 main_cam_right,
                 main_cam_up,
             );
+        } else if self.state.wheelie_active {
+            push_wheelie_world_vfx(
+                &mut inject.extra_entity_verts,
+                &mut inject.additive_verts,
+                &self.state.wheelie_engine,
+                &self.wheelie_wheel_model,
+                self.wheelie_wheel_atlas_uv,
+                &self.wheelie_log_model,
+                self.wheelie_log_atlas_uv,
+                self.wheelie_surfaces_atlas_uv,
+                |skin_name| {
+                    let slug = skin_name.to_ascii_lowercase();
+                    bridge
+                        .atlas_sprite_uv(&format!("entity/player/wide/{slug}"))
+                        .or_else(|| bridge.atlas_sprite_uv(&format!("entity/player/slim/{slug}")))
+                        .or_else(|| bridge.atlas_sprite_uv("entity/player/wide/steve"))
+                },
+                white_uv,
+                cam_pos_f32,
+            );
         } else {
             // RPG / Narrative floating collectible relics
             for item in &self.state.collectibles {
@@ -18321,6 +18668,7 @@ impl McRustStudioHost {
             && !self.state.dungeons_active
             && !self.state.survivors_active
             && !self.state.sims_active
+            && !self.state.wheelie_active
             && !self.state.horror_active
         {
             for (actor_idx, actor) in self.state.sequence.actors.iter().enumerate() {
@@ -18765,6 +19113,7 @@ impl McRustStudioHost {
             && !self.state.dungeons_active
             && !self.state.survivors_active
             && !self.state.sims_active
+            && !self.state.wheelie_active
         {
             let breathe_y = (self.elapsed_time * 1.8).sin() * 0.005;
             let scared_tremor = if self.state.pov_horror.enabled
@@ -20719,6 +21068,51 @@ impl StudioHost for McRustStudioHost {
                 }
             }
 
+            // MCBOX Wheelie — Sky Balance responsive balance, throttle, jump & pause controls
+            if self.state.wheelie_active
+                && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
+                && !self.state.standalone_pause_open
+            {
+                match code {
+                    KeyCode::KeyW | KeyCode::ArrowUp => {
+                        self.wheelie_keys.w = pressed;
+                        return true;
+                    }
+                    KeyCode::KeyS | KeyCode::ArrowDown => {
+                        self.wheelie_keys.s = pressed;
+                        return true;
+                    }
+                    KeyCode::KeyA | KeyCode::ArrowLeft => {
+                        self.wheelie_keys.a = pressed;
+                        return true;
+                    }
+                    KeyCode::KeyD | KeyCode::ArrowRight => {
+                        self.wheelie_keys.d = pressed;
+                        return true;
+                    }
+                    KeyCode::Space => {
+                        self.wheelie_keys.space = pressed;
+                        if pressed && !repeat {
+                            self.wheelie_pending_input.jump_pressed = true;
+                        }
+                        return true;
+                    }
+                    KeyCode::KeyR => {
+                        if pressed && !repeat {
+                            self.wheelie_pending_input.respawn_pressed = true;
+                        }
+                        return true;
+                    }
+                    KeyCode::KeyP => {
+                        if pressed && !repeat {
+                            self.wheelie_pending_input.pause_toggled = true;
+                        }
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+
             // BlockSims — Suburban Life Free-Pan Isometric Camera, Floor/Wall Cutaway & Speed Hotkeys
             if self.state.sims_active
                 && self.state.runtime_mode == StudioRuntimeMode::PlayInHorizon
@@ -20888,7 +21282,8 @@ impl StudioHost for McRustStudioHost {
                         || self.state.doom_active
                         || self.state.dungeons_active
                         || self.state.survivors_active
-                        || self.state.sims_active);
+                        || self.state.sims_active
+                        || self.state.wheelie_active);
                 let block_hotbar_keys = !creator_creative_override
                     && (effective_gm == PlayGamemode::CustomLocked
                         || self.state.surfer_active
@@ -20896,7 +21291,8 @@ impl StudioHost for McRustStudioHost {
                         || self.state.sidescroller_active
                         || self.state.dungeons_active
                         || self.state.survivors_active
-                        || self.state.sims_active);
+                        || self.state.sims_active
+                        || self.state.wheelie_active);
 
                 // In Surfer / Fishing / CustomLocked modes, block vanilla inventory (E), item drop (Q),
                 // offhand swap (F), and unused hotbar slot keys (1..9) on BOTH press and release!
@@ -21015,6 +21411,7 @@ impl StudioHost for McRustStudioHost {
                     && !self.state.dungeons_active
                     && !self.state.survivors_active
                     && !self.state.sims_active
+                    && !self.state.wheelie_active
                     && !self.state.surfer_active
                     && !self.state.doom_active
                     && !self.state.fishing_active
@@ -22260,6 +22657,7 @@ impl StudioHost for McRustStudioHost {
         self.step_dungeons_runtime(bridge, safe_dt);
         self.step_survivors_runtime(bridge, safe_dt);
         self.step_sims_runtime(bridge, safe_dt);
+        self.step_wheelie_runtime(bridge, safe_dt);
         self.step_horror_runtime(bridge, safe_dt);
         self.step_physics_runtime(bridge, safe_dt);
         self.step_realtime_transitions(bridge, safe_dt);
@@ -22339,8 +22737,9 @@ impl StudioHost for McRustStudioHost {
             }
         }
 
-        // 10. Ensure BlockSims dynamic GPU prop atlas textures are live, then build StudioFrameInject
+        // 10. Ensure BlockSims & Wheelie dynamic GPU prop atlas textures are live, then build StudioFrameInject
         self.ensure_sims_prop_dynamic_textures(bridge);
+        self.ensure_wheelie_dynamic_textures(bridge);
         self.build_frame_inject(bridge)
     }
 
@@ -22868,6 +23267,8 @@ impl StudioHost for McRustStudioHost {
             && !self.config.sims_social_demo
             && !self.config.sims_bed_exit_demo)
             || (self.sims_demo_staged && self.sims_demo_elapsed >= 20);
+        let wheelie_auto_ready = self.config.wheelie_preset.is_none()
+            || (self.wheelie_demo_staged && self.wheelie_demo_elapsed >= 16);
         let autoplay_ready = surfer_intro_ready
             && surfer_auto_ready
             && doom_auto_ready
@@ -22876,6 +23277,7 @@ impl StudioHost for McRustStudioHost {
             && dungeons_auto_ready
             && survivors_auto_ready
             && sims_auto_ready
+            && wheelie_auto_ready
             && seek_ready
             && schematic_studio_ready
             && anim_stage_ready;
@@ -23521,6 +23923,9 @@ fn showcase_kind_from_slug(slug: &str) -> Option<StudioShowcaseKind> {
         }
         "sims" | "blocksims" | "suburban" | "the_sims" | "blocksims_suburban" => {
             Some(StudioShowcaseKind::BlockSims)
+        }
+        "wheelie" | "sky_balance" | "wheelie_sky_balance" | "wheel" => {
+            Some(StudioShowcaseKind::WheelieSkyBalance)
         }
         "cave_fall" | "sign_in_the_dark" | "cave" | "short" | "cave_fall_short" => {
             Some(StudioShowcaseKind::CaveFallShort)
@@ -24465,6 +24870,80 @@ mod mod_device_tests {
                 "invalid sprite slug `{slug}` for SimsPropKind::{kind:?}"
             );
             assert!(models.contains_key(&kind), "missing SimsPropKind::{kind:?}");
+        }
+    }
+
+    #[test]
+    fn wheelie_cli_slugs_bbmodels_and_world_vfx_wire_cleanly() {
+        use super::{StudioLaunchConfig, showcase_kind_from_slug};
+        use studio_editor::showcase_experiences::build_wheelie_experience;
+        use studio_editor::ui::StudioShowcaseKind;
+        use studio_gameplay::{WHEELIE_DEFAULT_ORIGIN_Y, WheelieEngine};
+
+        for alias in ["wheelie", "sky_balance", "wheelie_sky_balance", "wheel"] {
+            assert_eq!(
+                showcase_kind_from_slug(alias),
+                Some(StudioShowcaseKind::WheelieSkyBalance),
+                "expected alias `{alias}` to resolve to WheelieSkyBalance"
+            );
+        }
+
+        let mut cfg = StudioLaunchConfig::default();
+        assert!(cfg.is_interactive_bare_launch());
+        cfg.wheelie_preset = Some("curve".to_string());
+        assert!(!cfg.is_interactive_bare_launch());
+
+        let seq = build_wheelie_experience();
+        assert_eq!(seq.name, "MCBOX Wheelie — Sky Balance");
+        assert!(seq.world_edits.len() > 600);
+
+        let wheel = studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+            "../../../assets/models/wheelie/wheelie_wheel.bbmodel"
+        ))
+        .expect("parse wheelie_wheel.bbmodel");
+        let log = studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+            "../../../assets/models/wheelie/wheelie_pendulum_log.bbmodel"
+        ))
+        .expect("parse wheelie_pendulum_log.bbmodel");
+        let surf = studio_rigging::CustomModel::parse_bbmodel_str(include_str!(
+            "../../../assets/models/wheelie/wheelie_surfaces.bbmodel"
+        ))
+        .expect("parse wheelie_surfaces.bbmodel");
+
+        for (name, m) in [("wheel", &wheel), ("log", &log), ("surfaces", &surf)] {
+            let tex = m
+                .embedded_texture
+                .as_ref()
+                .unwrap_or_else(|| panic!("missing embedded_texture in {name}"));
+            assert_eq!((tex.width, tex.height), (128, 128));
+            assert_eq!(tex.rgba.len(), 128 * 128 * 4);
+        }
+
+        let mut eng = WheelieEngine::new(glam::IVec3::new(0, WHEELIE_DEFAULT_ORIGIN_Y, 0));
+        let (mut ev, mut av) = (Vec::new(), Vec::new());
+        for preset in ["start", "curve", "discs", "pendulums", "victory"] {
+            eng.stage_showcase_preset(preset);
+            ev.clear();
+            av.clear();
+            crate::overlay_geometry::push_wheelie_world_vfx(
+                &mut ev,
+                &mut av,
+                &eng,
+                &wheel,
+                Some([0.0, 0.0, 0.5, 0.5]),
+                &log,
+                Some([0.5, 0.0, 1.0, 0.5]),
+                Some([0.0, 0.5, 0.5, 1.0]),
+                |_| Some([0.0, 0.0, 0.25, 0.25]),
+                [0.0, 0.0, 0.01, 0.01],
+                eng.camera_pose().position,
+            );
+            assert!(!ev.is_empty(), "expected wheelie vertices for {preset}");
+            assert_eq!(ev.len() % 4, 0, "quad vertex alignment for {preset}");
+            assert!(
+                ev.iter().all(|v| v.pos.iter().all(|f| f.is_finite())),
+                "non-finite vertex in {preset}"
+            );
         }
     }
 }

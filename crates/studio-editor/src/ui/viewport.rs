@@ -35,7 +35,7 @@ use studio_gameplay::{
     DungeonsUiAction, FishingMenuAction, FishingPhase, HorrorPhase, HorrorUiAction, InteractionKind,
     MenuButtonAction, RpgCommand, SideScrollerPhase, SideScrollerUiAction, SimsUiAction,
     StyledDialogueAction, SurferBustedAction, SurferMenuAction, SurferPhase, SurvivorsPhase,
-    SurvivorsUiAction, TextStylePreset, WorldInteraction, draw_custom_hud_overlay,
+    SurvivorsUiAction, TextStylePreset, WheelieUiAction, WorldInteraction, draw_custom_hud_overlay,
     draw_doom_end_overlay, draw_doom_hud_and_weapon_overlay, draw_doom_menu_overlay,
     draw_dungeons_camp_shop_overlay, draw_dungeons_controls_overlay, draw_dungeons_end_overlay,
     draw_dungeons_floating_numbers, draw_dungeons_hero_select_overlay, draw_dungeons_hud_overlay,
@@ -50,7 +50,7 @@ use studio_gameplay::{
     draw_survivors_chest_reward_overlay, draw_survivors_floating_numbers,
     draw_survivors_gameover_overlay, draw_survivors_hud_overlay, draw_survivors_levelup_overlay,
     draw_survivors_pause_overlay, draw_survivors_title_overlay, draw_survivors_world_labels,
-    draw_title_card_overlay, draw_toasts, draw_world_speech_bubble,
+    draw_title_card_overlay, draw_toasts, draw_wheelie_hud_overlay, draw_world_speech_bubble,
 };
 use studio_logic::{DialogueView, LogicEvent};
 use studio_timeline::BoneId;
@@ -729,6 +729,21 @@ fn draw_viewport_slot_body(
         return;
     }
 
+    // 5d-6. MCBOX Wheelie — Sky Balance (Curved Navy Balance Gauge, Checkpoint Toast & Reactive Victory Card)
+    if state.wheelie_active && in_play && owns_story_overlays {
+        if rect.width() >= 280.0 && rect.height() >= 180.0 {
+            let action = draw_wheelie_hud_overlay(ui, rect, &state.wheelie_engine);
+            if action != WheelieUiAction::None {
+                let ev = state.wheelie_engine.apply_ui_action(action);
+                state.pending_wheelie_sounds.extend(ev.sounds);
+            }
+        }
+        if state.standalone_mode && state.standalone_pause_open {
+            draw_standalone_pause_overlay(state, ui, rect);
+        }
+        return;
+    }
+
     // 5e. Aspect Ratio Safe-Frame Guides in Editor Mode (16:9, 9:16 Vertical, 1:1, 4:3, 2.39:1)
     if !in_play && state.cinematics.lens.aspect_guide != AspectRatioGuide::Free {
         draw_aspect_ratio_guide_overlay(ui.painter(), rect, state.cinematics.lens.aspect_guide);
@@ -1040,6 +1055,7 @@ fn draw_viewport_slot_body(
                 && !state.dungeons_active
                 && !state.survivors_active
                 && !state.sims_active
+                && !state.wheelie_active
             {
                 draw_start_here_checklist(state, ui, rect, camera_binding);
             }
@@ -1060,6 +1076,7 @@ fn draw_viewport_slot_body(
             && !state.dungeons_active
             && !state.survivors_active
             && !state.sims_active
+            && !state.wheelie_active
         {
             let mut deferred_rpg_cmd: Option<RpgCommand> = None;
             if let Some(sess) = &state.rpg_session {

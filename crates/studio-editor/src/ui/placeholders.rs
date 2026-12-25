@@ -194,6 +194,7 @@ pub fn draw_scene_manager(state: &mut StudioState, ui: &mut egui::Ui) {
                     ShowcasePreset::MinecraftDungeons => StudioShowcaseKind::MinecraftDungeons,
                     ShowcasePreset::MinecraftSurvivors => StudioShowcaseKind::MinecraftSurvivors,
                     ShowcasePreset::BlockSims => StudioShowcaseKind::BlockSims,
+                    ShowcasePreset::WheelieSkyBalance => StudioShowcaseKind::WheelieSkyBalance,
                     ShowcasePreset::CaveFallShort => StudioShowcaseKind::CaveFallShort,
                     ShowcasePreset::ForestHorror => StudioShowcaseKind::ForestHorror,
                 };
@@ -1217,6 +1218,7 @@ pub fn draw_ai_chat(ui: &mut egui::Ui, state: &mut StudioState) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
                 for (label, kind) in [
+                    ("MCBOX Wheelie — Sky Balance", StudioShowcaseKind::WheelieSkyBalance),
                     ("BlockSims — Suburban Life", StudioShowcaseKind::BlockSims),
                     ("Pine Hollow (Horror)", StudioShowcaseKind::ForestHorror),
                     ("The Sign in the Dark", StudioShowcaseKind::CaveFallShort),

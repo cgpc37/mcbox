@@ -14292,6 +14292,742 @@ pub fn push_sims_world_vfx(
     }
 }
 
+/// Sub-rect mapping helper into a dynamic GPU atlas UV `[su0, sv0, su1, sv1]`.
+#[inline]
+fn wheelie_sub_uv(atlas_uv: [f32; 4], u0: f32, v0: f32, u1: f32, v1: f32) -> [f32; 4] {
+    let [su0, sv0, su1, sv1] = atlas_uv;
+    let du = su1 - su0;
+    let dv = sv1 - sv0;
+    let eps_u = 0.00025_f32.min(du.abs() * 0.15);
+    let eps_v = 0.00025_f32.min(dv.abs() * 0.15);
+    [
+        (su0 + u0 * du).clamp(su0.min(su1) + eps_u, su0.max(su1) - eps_u),
+        (sv0 + v0 * dv).clamp(sv0.min(sv1) + eps_v, sv0.max(sv1) - eps_v),
+        (su0 + u1 * du).clamp(su0.min(su1) + eps_u, su0.max(su1) - eps_u),
+        (sv0 + v1 * dv).clamp(sv0.min(sv1) + eps_v, sv0.max(sv1) - eps_v),
+    ]
+}
+
+/// Renders an articulated 3D Minecraft character (`Steve` / `Alex`) standing and balancing on top
+/// of the rolling Wheelie wheel, with full 64×64 Minecraft skin + outer layers, rapid backward
+/// pedaling legs with continuous knee bend, tightrope counter-balancing arms, jump tuck, and
+/// celebratory victory wave!
+#[allow(clippy::too_many_arguments)]
+fn push_wheelie_articulated_rider(
+    entity_out: &mut Vec<Vertex>,
+    engine: &studio_gameplay::WheelieEngine,
+    frame_mat: Mat4,
+    squash_y: f32,
+    skin_uv_rect: Option<[f32; 4]>,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) {
+    let px = 1.0_f32 / 16.0;
+    let is_victory = engine.phase == studio_gameplay::WheeliePhase::Victory;
+    let speed_norm = (engine.speed.abs() / 11.8).clamp(0.0, 1.0);
+    let step = engine.rider_step_phase;
+
+    // Crouch absorption on landing + joyful bounce on victory
+    let victory_bounce = if is_victory {
+        (engine.victory_timer * 4.2).sin().abs() * 0.055
+    } else {
+        0.0
+    };
+    let crouch = engine.landing_squash * 0.16;
+    let feet_y = studio_gameplay::WHEELIE_WHEEL_RADIUS * 2.0 * squash_y - 0.03 - crouch + victory_bounce;
+
+    // Rider faces forward (-Z in wheel frame = PI around Y from Minecraft local +Z face!)
+    let rider_root = frame_mat
+        * Mat4::from_translation(Vec3::new(0.0, feet_y, 0.0))
+        * Mat4::from_rotation_y(std::f32::consts::PI);
+
+    let pelvis_y = 12.0 * px;
+
+    // Legs: pedaling backward against the rolling wheel crown, tucking when airborne, standing proud on Victory!
+    let (r_leg_pitch, l_leg_pitch, r_knee_bend, l_knee_bend) = if is_victory {
+        (0.06, -0.06, 0.08, 0.08)
+    } else if !engine.grounded {
+        // Dynamic airborne jump tuck!
+        let air_t = (engine.vel.y / 8.5).clamp(-1.0, 1.0);
+        (
+            -0.55 - air_t * 0.25,
+            -0.32 - air_t * 0.20,
+            0.78 + air_t.max(0.0) * 0.28,
+            0.56 + air_t.max(0.0) * 0.24,
+        )
+    } else {
+        let amp = 0.16 + speed_norm * 0.72;
+        let rl = step.sin() * amp - crouch * 1.4;
+        let ll = (-step.sin()) * amp - crouch * 1.4;
+        let rk = (step.cos().max(0.0) * (0.28 + speed_norm * 0.58) + crouch * 2.4).clamp(0.0, 1.25);
+        let lk = ((-step.cos()).max(0.0) * (0.28 + speed_norm * 0.58) + crouch * 2.4).clamp(0.0, 1.25);
+        (rl, ll, rk, lk)
+    };
+
+    // Torso & head counter-balance into turns and look happily at camera during Victory!
+    let torso_pitch = if is_victory {
+        -0.06
+    } else if !engine.grounded {
+        0.16
+    } else {
+        0.08 + speed_norm * 0.12 + crouch * 0.45
+    };
+    let torso_roll = if is_victory {
+        (engine.victory_timer * 2.1).sin() * 0.06
+    } else {
+        // Counter-lean torso slightly opposite tilt like a real tightrope walker!
+        (-engine.tilt_rad * 0.42).clamp(-0.35, 0.35)
+    };
+    let head_yaw = if is_victory {
+        // Turn gently right toward the 3/4 victory camera!
+        -0.38 + (engine.victory_timer * 1.3).sin() * 0.08
+    } else {
+        (-engine.heading_vel * 0.14).clamp(-0.32, 0.32)
+    };
+    let head_pitch = if is_victory {
+        -0.08 + (engine.victory_timer * 4.2).sin() * 0.05
+    } else {
+        -0.05
+    };
+
+    // Tightrope counter-balancing arms (spread out wide & windmilling reactively, lifting on jumps,
+    // waving high on Victory!)
+    let (r_arm_pitch, r_arm_roll, l_arm_pitch, l_arm_roll) = if is_victory {
+        let wave = (engine.victory_timer * 7.2).sin() * 0.34;
+        (-2.65, -0.35 + wave, -0.18, 0.38)
+    } else if !engine.grounded {
+        // Both arms flung high & wide during sky jumps!
+        (-1.65, -0.92, -1.65, 0.92)
+    } else {
+        let windmill = (engine.sim_time_s * 6.5).sin() * (0.14 + engine.wobble_intensity * 0.45);
+        let tilt_comp = (engine.tilt_rad * 1.15 + engine.tilt_vel * 0.18).clamp(-0.75, 0.75);
+        // Note: in local +Z-facing rig, Right arm is at -X (negative Z roll lifts arm outward),
+        // Left arm is at +X (positive Z roll lifts arm outward).
+        (
+            -0.32 + windmill * 0.45,
+            (-1.12 - tilt_comp * 0.55 - windmill * 0.35).clamp(-2.15, -0.35),
+            -0.32 - windmill * 0.45,
+            (1.12 - tilt_comp * 0.55 + windmill * 0.35).clamp(0.35, 2.15),
+        )
+    };
+
+    let torso_mat = rider_root
+        * Mat4::from_translation(Vec3::new(0.0, pelvis_y, 0.0))
+        * Mat4::from_rotation_x(torso_pitch)
+        * Mat4::from_rotation_z(torso_roll);
+    let head_mat = torso_mat
+        * Mat4::from_translation(Vec3::new(0.0, 12.0 * px, 0.0))
+        * Mat4::from_rotation_y(head_yaw)
+        * Mat4::from_rotation_x(head_pitch);
+    let r_shoulder_mat = torso_mat
+        * Mat4::from_translation(Vec3::new(-6.0 * px, 10.0 * px, 0.0))
+        * Mat4::from_rotation_x(r_arm_pitch)
+        * Mat4::from_rotation_z(r_arm_roll);
+    let l_shoulder_mat = torso_mat
+        * Mat4::from_translation(Vec3::new(6.0 * px, 10.0 * px, 0.0))
+        * Mat4::from_rotation_x(l_arm_pitch)
+        * Mat4::from_rotation_z(l_arm_roll);
+    let r_leg_mat = rider_root
+        * Mat4::from_translation(Vec3::new(-2.0 * px, pelvis_y, 0.0))
+        * Mat4::from_rotation_x(r_leg_pitch);
+    let l_leg_mat = rider_root
+        * Mat4::from_translation(Vec3::new(2.0 * px, pelvis_y, 0.0))
+        * Mat4::from_rotation_x(l_leg_pitch);
+
+    let torso_box = torso_mat * Mat4::from_translation(Vec3::new(0.0, 6.0 * px, 0.0));
+    let head_box = head_mat * Mat4::from_translation(Vec3::new(0.0, 4.0 * px, 0.0));
+    let r_arm_box = r_shoulder_mat * Mat4::from_translation(Vec3::new(0.0, -4.0 * px, 0.0));
+    let l_arm_box = l_shoulder_mat * Mat4::from_translation(Vec3::new(0.0, -4.0 * px, 0.0));
+
+    let torso_sz = Vec3::new(8.0 * px, 12.0 * px, 4.0 * px);
+    let head_sz = Vec3::new(8.0 * px, 8.0 * px, 8.0 * px);
+    let limb_sz = Vec3::new(4.0 * px, 12.0 * px, 4.0 * px);
+    let white_rgba = pack_rgba8(1.0, 1.0, 1.0, 1.0);
+    let pal = dungeons_hero_fallback_palette(&engine.config.rider_skin.to_ascii_lowercase());
+
+    if let Some(skin_rect) = skin_uv_rect {
+        let r_sleeve_uv = studio_rigging::skin::mc_box_uv(40.0, 32.0, 4.0, 12.0, 4.0);
+        let l_sleeve_uv = studio_rigging::skin::mc_box_uv(48.0, 48.0, 4.0, 12.0, 4.0);
+        let sleeve_sz = Vec3::new(4.42 * px, 12.42 * px, 4.42 * px);
+
+        push_entity_box_uv(
+            entity_out,
+            torso_box,
+            torso_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::Torso, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            head_box,
+            head_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::Head, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            r_arm_box,
+            limb_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::RightArmFull, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            l_arm_box,
+            limb_sz,
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::LeftArmFull, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        // Outer 64×64 Minecraft skin layers (jacket, hair/hat, sleeves)
+        push_entity_box_uv(
+            entity_out,
+            torso_box,
+            Vec3::new(8.42 * px, 12.42 * px, 4.42 * px),
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::TorsoOverlay, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            head_box,
+            Vec3::new(8.82 * px, 8.82 * px, 8.82 * px),
+            cam_pos,
+            map_mc_skin_face_uvs(SkinPart::HeadOverlay, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            r_arm_box,
+            sleeve_sz,
+            cam_pos,
+            map_mc_box_face_uvs(r_sleeve_uv, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+        push_entity_box_uv(
+            entity_out,
+            l_arm_box,
+            sleeve_sz,
+            cam_pos,
+            map_mc_box_face_uvs(l_sleeve_uv, skin_rect),
+            white_rgba,
+            FULL_BRIGHT_LIGHT,
+        );
+    } else {
+        push_shaded_voxel_box(entity_out, torso_box, torso_sz, cam_pos, white_uv, pal.tunic, 1.0);
+        push_shaded_voxel_box(entity_out, head_box, head_sz, cam_pos, white_uv, pal.skin, 1.0);
+        push_shaded_voxel_box(
+            entity_out,
+            head_box * Mat4::from_translation(Vec3::new(0.0, 2.9 * px, 0.0)),
+            Vec3::new(8.4 * px, 2.6 * px, 8.4 * px),
+            cam_pos,
+            white_uv,
+            pal.hair,
+            1.0,
+        );
+        push_shaded_voxel_box(entity_out, r_arm_box, limb_sz, cam_pos, white_uv, pal.arms, 1.0);
+        push_shaded_voxel_box(entity_out, l_arm_box, limb_sz, cam_pos, white_uv, pal.arms, 1.0);
+    }
+
+    // Articulated two-segment hinged legs (thigh + bent shin) pedaling seamlessly atop the wheel!
+    let legs: [(Mat4, f32, SkinPart, SkinPart); 2] = [
+        (r_leg_mat, r_knee_bend, SkinPart::RightLegUpper, SkinPart::RightLegLower),
+        (l_leg_mat, l_knee_bend, SkinPart::LeftLegUpper, SkinPart::LeftLegLower),
+    ];
+    let thigh_sz = Vec3::new(4.0 * px, 6.4 * px, 4.0 * px);
+    let shin_sz = Vec3::new(4.0 * px, 6.4 * px, 4.0 * px);
+    for (leg_mat, knee_bend, upper_part, lower_part) in legs {
+        let thigh_box = leg_mat * Mat4::from_translation(Vec3::new(0.0, -3.2 * px, 0.0));
+        let shin_pivot = leg_mat
+            * Mat4::from_translation(Vec3::new(0.0, -5.8 * px, 0.0))
+            * Mat4::from_rotation_x(knee_bend);
+        let shin_box = shin_pivot * Mat4::from_translation(Vec3::new(0.0, -3.0 * px, 0.0));
+        if let Some(skin_rect) = skin_uv_rect {
+            push_entity_box_uv(
+                entity_out,
+                thigh_box,
+                thigh_sz,
+                cam_pos,
+                map_mc_skin_face_uvs(upper_part, skin_rect),
+                white_rgba,
+                FULL_BRIGHT_LIGHT,
+            );
+            push_entity_box_uv(
+                entity_out,
+                shin_box,
+                shin_sz,
+                cam_pos,
+                map_mc_skin_face_uvs(lower_part, skin_rect),
+                white_rgba,
+                FULL_BRIGHT_LIGHT,
+            );
+        } else {
+            push_shaded_voxel_box(entity_out, thigh_box, thigh_sz, cam_pos, white_uv, pal.pants, 1.0);
+            push_shaded_voxel_box(entity_out, shin_box, shin_sz, cam_pos, white_uv, pal.pants, 1.0);
+        }
+    }
+}
+
+/// Emits all live 3D geometry for **MCBOX Wheelie — Sky Balance**:
+/// 1. Per-pixel Nano Banana 3 `.bbmodel` `"WHEELIE"` Wheel pivoted around its ground contact patch.
+/// 2. Articulated 64×64 skinned Minecraft rider (`Steve` / `Alex`) pedaling & tightrope-balancing atop the wheel.
+/// 3. Smooth 90° curved metallic diamond-plate & oak bridges with raised side curbs & trusses.
+/// 4. Giant counter-rotating metallic steel & oak circular turntable discs with bolted 3D hubs.
+/// 5. 3 giant swinging oak barrel-log pendulums (`.bbmodel`) hanging from alternating 3D iron chains.
+/// 6. Sagging catenary dock ropes, fluttering Finish Archway pennant bunting, contact shadow & particles!
+#[allow(clippy::too_many_arguments)]
+pub fn push_wheelie_world_vfx<F>(
+    entity_out: &mut Vec<Vertex>,
+    additive_out: &mut Vec<Vertex>,
+    engine: &studio_gameplay::WheelieEngine,
+    wheel_model: &studio_rigging::CustomModel,
+    wheel_atlas_uv: Option<[f32; 4]>,
+    log_model: &studio_rigging::CustomModel,
+    log_atlas_uv: Option<[f32; 4]>,
+    surfaces_atlas_uv: Option<[f32; 4]>,
+    mut skin_uv_lookup: F,
+    white_uv: [f32; 4],
+    cam_pos: Vec3,
+) where
+    F: FnMut(&str) -> Option<[f32; 4]>,
+{
+    let empty_pose = std::collections::BTreeMap::new();
+    let white_rgba = pack_rgba8(1.0, 1.0, 1.0, 1.0);
+    let course = &engine.course;
+
+    // ── 1. HERO WHEEL + ARTICULATED MINECRAFT RIDER ──
+    let squash_y = (1.0 - 0.11 * engine.landing_squash).clamp(0.84, 1.0);
+    let squash_xz = 1.0 + 0.055 * engine.landing_squash;
+    let frame_mat = Mat4::from_translation(engine.pos)
+        * Mat4::from_rotation_y(-engine.heading_rad)
+        * Mat4::from_rotation_z(-engine.tilt_rad);
+    let wheel_mat = frame_mat
+        * Mat4::from_translation(Vec3::new(
+            0.0,
+            studio_gameplay::WHEELIE_WHEEL_RADIUS * squash_y,
+            0.0,
+        ))
+        * Mat4::from_scale(Vec3::new(squash_xz, squash_y, squash_xz))
+        * Mat4::from_rotation_x(-engine.wheel_spin_rad);
+
+    let mut wheel_cubes = wheel_model.evaluate(Vec3::ZERO, Vec3::ZERO, &empty_pose);
+    for c in &mut wheel_cubes {
+        c.world_matrix = wheel_mat * c.world_matrix;
+    }
+    push_bbmodel_textured_cubes(
+        entity_out,
+        additive_out,
+        &wheel_cubes,
+        wheel_atlas_uv,
+        white_uv,
+        cam_pos,
+        Some(FULL_BRIGHT_LIGHT),
+        1.0,
+    );
+
+    let rider_skin_uv = skin_uv_lookup(&engine.config.rider_skin);
+    push_wheelie_articulated_rider(
+        entity_out,
+        engine,
+        frame_mat,
+        squash_y,
+        rider_skin_uv,
+        white_uv,
+        cam_pos,
+    );
+
+    // Subtle luminous airborne landing-guide ring ONLY while jumping over a deck
+    // (avoids opaque contact box while grounded; Complementary/Horizon sunlight shadows ground the wheel naturally!)
+    if !engine.grounded
+        && let Some(surf) = course.sample_surface(engine.pos.x, engine.pos.z)
+    {
+        let h_above = (engine.pos.y - surf.surface_y).max(0.0);
+        if (0.25..4.8).contains(&h_above) {
+            let t = 1.0 - (h_above / 4.8);
+            let c = Vec3::new(engine.pos.x, surf.surface_y + 0.03, engine.pos.z);
+            let ring_r = 0.28 + 0.24 * t;
+            let ring_col = pack_rgba8(0.95, 0.88, 0.56, 0.45 * t);
+            push_additive_quad(
+                additive_out,
+                c + Vec3::new(-ring_r, 0.0, ring_r),
+                c + Vec3::new(ring_r, 0.0, ring_r),
+                c + Vec3::new(ring_r, 0.0, -ring_r),
+                c + Vec3::new(-ring_r, 0.0, -ring_r),
+                cam_pos,
+                white_uv,
+                ring_col,
+            );
+        }
+    }
+
+    // ── 2. SMOOTH 90° CURVED SKY BRIDGES (Metallic Diamond-Plate & Sunlit Oak Planks) ──
+    for curve in &course.curves {
+        let n_seg = 16usize;
+        let d_ang = (curve.end_angle - curve.start_angle) / n_seg as f32;
+        let deck_w = curve.half_width * 2.0;
+        let chord_len = (curve.radius + curve.half_width) * d_ang.abs() * 1.14;
+        let is_metal = curve.material == studio_gameplay::WheelieSurfaceKind::Metal;
+        let deck_uv = surfaces_atlas_uv.map(|a| {
+            if is_metal {
+                wheelie_sub_uv(a, 0.0, 0.0, 0.5, 0.5)
+            } else {
+                wheelie_sub_uv(a, 0.5, 0.0, 1.0, 0.5)
+            }
+        });
+        let deck_col = if is_metal {
+            [0.84, 0.87, 0.91]
+        } else {
+            [0.76, 0.56, 0.34]
+        };
+        let curb_col = if is_metal {
+            [0.44, 0.49, 0.56]
+        } else {
+            [0.42, 0.28, 0.16]
+        };
+
+        for s in 0..n_seg {
+            let ang = curve.start_angle + (s as f32 + 0.5) * d_ang;
+            let cx = curve.center_xz[0] + curve.radius * ang.cos();
+            let cz = curve.center_xz[1] + curve.radius * ang.sin();
+            // Tangent direction along curve: (-sin(ang), 0, cos(ang)) -> yaw around Y aligns +X radially, +Z tangentially
+            let seg_yaw = -ang;
+            // Subtle 0.003 alternating vertical offset completely prevents Z-fighting on overlapping wedge corners!
+            let z_bias = if s % 2 == 0 { 0.0 } else { -0.003 };
+            let deck_mat = Mat4::from_translation(Vec3::new(cx, curve.surface_y - 0.18 + z_bias, cz))
+                * Mat4::from_rotation_y(seg_yaw);
+            if let Some(uv) = deck_uv {
+                push_entity_box_uv(
+                    entity_out,
+                    deck_mat,
+                    Vec3::new(deck_w, 0.36, chord_len),
+                    cam_pos,
+                    [uv; 6],
+                    white_rgba,
+                    FULL_BRIGHT_LIGHT,
+                );
+            } else {
+                push_shaded_voxel_box(
+                    entity_out,
+                    deck_mat,
+                    Vec3::new(deck_w, 0.36, chord_len),
+                    cam_pos,
+                    white_uv,
+                    deck_col,
+                    1.0,
+                );
+            }
+            // Inner & outer raised curb trims framing the curve crisply
+            for &side in &[-1.0_f32, 1.0] {
+                let r_curb = curve.radius + side * (curve.half_width + 0.08);
+                let kx = curve.center_xz[0] + r_curb * ang.cos();
+                let kz = curve.center_xz[1] + r_curb * ang.sin();
+                let curb_mat = Mat4::from_translation(Vec3::new(
+                    kx,
+                    curve.surface_y - 0.10 + z_bias * 1.2,
+                    kz,
+                )) * Mat4::from_rotation_y(seg_yaw);
+                let curb_len = r_curb * d_ang.abs() * 1.15;
+                push_shaded_voxel_box(
+                    entity_out,
+                    curb_mat,
+                    Vec3::new(0.22, 0.44, curb_len),
+                    cam_pos,
+                    white_uv,
+                    curb_col,
+                    1.0,
+                );
+            }
+        }
+    }
+
+    // ── 3. GIANT COUNTER-ROTATING CIRCULAR TURNTABLE DISCS ──
+    for disc in &course.discs {
+        let spin_ang = disc.initial_angle + disc.angular_speed * engine.sim_time_s;
+        let is_metal = disc.material == studio_gameplay::WheelieSurfaceKind::Metal;
+        let disc_mat_base = Mat4::from_translation(Vec3::new(
+            disc.center_xz[0],
+            disc.surface_y - 0.22,
+            disc.center_xz[1],
+        )) * Mat4::from_rotation_y(-spin_ang);
+
+        // 21 non-overlapping chord strips forming a circular 3D turntable snugly tucked right
+        // inside the outer riveted bezel ring (zero stairstep edge gaps, zero Z-fighting!).
+        let n_strips = 21usize;
+        let fill_r = disc.radius + 0.05;
+        let step_x = (fill_r * 2.0) / n_strips as f32;
+        let quad_u0 = if is_metal { 0.0 } else { 0.5 };
+        let quad_v0 = 0.5;
+        let fallback_col = if is_metal {
+            [0.78, 0.82, 0.88]
+        } else {
+            [0.74, 0.55, 0.34]
+        };
+
+        for i in 0..n_strips {
+            let x0 = -fill_r + i as f32 * step_x;
+            let x1 = x0 + step_x;
+            let x_mid = 0.5 * (x0 + x1);
+            let x_eff = x_mid.abs().min(fill_r - 0.02);
+            let z_half = (fill_r * fill_r - x_eff * x_eff).max(0.06).sqrt();
+            let strip_mat = disc_mat_base * Mat4::from_translation(Vec3::new(x_mid, 0.0, 0.0));
+            let strip_sz = Vec3::new(step_x + 0.004, 0.44, z_half * 2.0);
+            if let Some(atlas) = surfaces_atlas_uv {
+                let u0 = quad_u0 + ((x0.clamp(-disc.radius, disc.radius) + disc.radius) / (2.0 * disc.radius)) * 0.5;
+                let u1 = quad_u0 + ((x1.clamp(-disc.radius, disc.radius) + disc.radius) / (2.0 * disc.radius)) * 0.5;
+                let z_clamped = z_half.min(disc.radius);
+                let v0 = quad_v0 + ((disc.radius - z_clamped) / (2.0 * disc.radius)) * 0.5;
+                let v1 = quad_v0 + ((disc.radius + z_clamped) / (2.0 * disc.radius)) * 0.5;
+                let top_uv = wheelie_sub_uv(atlas, u0, v0, u1, v1);
+                let rim_uv = wheelie_sub_uv(atlas, quad_u0 + 0.02, 0.52, quad_u0 + 0.12, 0.62);
+                let face_uvs = [rim_uv, rim_uv, rim_uv, rim_uv, top_uv, rim_uv];
+                push_entity_box_uv(
+                    entity_out,
+                    strip_mat,
+                    strip_sz,
+                    cam_pos,
+                    face_uvs,
+                    white_rgba,
+                    FULL_BRIGHT_LIGHT,
+                );
+            } else {
+                push_shaded_voxel_box(
+                    entity_out,
+                    strip_mat,
+                    strip_sz,
+                    cam_pos,
+                    white_uv,
+                    fallback_col,
+                    1.0,
+                );
+            }
+        }
+
+        // Outer riveted steel bezel rim segments & raised 3D central axle hub dome
+        let bezel_col = if is_metal {
+            [0.36, 0.42, 0.49]
+        } else {
+            [0.32, 0.30, 0.32]
+        };
+        let n_rim = 24usize;
+        let rim_chord = 2.0 * (disc.radius + 0.08) * (std::f32::consts::PI / n_rim as f32) * 1.12;
+        for k in 0..n_rim {
+            let a = k as f32 * (std::f32::consts::TAU / n_rim as f32);
+            let rm = disc_mat_base
+                * Mat4::from_rotation_y(a)
+                * Mat4::from_translation(Vec3::new(0.0, 0.015, disc.radius + 0.06));
+            push_shaded_voxel_box(
+                entity_out,
+                rm,
+                Vec3::new(rim_chord, 0.48, 0.24),
+                cam_pos,
+                white_uv,
+                bezel_col,
+                1.0,
+            );
+        }
+        // Raised central bolt hub so rotation speed is immediately clear from any angle!
+        let hub_mat = disc_mat_base * Mat4::from_translation(Vec3::new(0.0, 0.25, 0.0));
+        push_shaded_voxel_box(
+            entity_out,
+            hub_mat,
+            Vec3::new(0.92, 0.14, 0.92),
+            cam_pos,
+            white_uv,
+            [0.82, 0.85, 0.89],
+            1.0,
+        );
+        push_shaded_voxel_box(
+            entity_out,
+            hub_mat * Mat4::from_translation(Vec3::new(0.0, 0.09, 0.0)),
+            Vec3::new(0.42, 0.08, 0.42),
+            cam_pos,
+            white_uv,
+            [0.48, 0.52, 0.58],
+            1.0,
+        );
+    }
+
+    // ── 4. THREE GIANT SWINGING OAK BARREL-LOG PENDULUMS + DUAL 3D IRON CHAINS ──
+    for pend in &course.pendulums {
+        let (swing_ang, log_center, _) = pend.evaluate(engine.sim_time_s);
+        let log_mat =
+            Mat4::from_translation(log_center) * Mat4::from_rotation_z(swing_ang);
+        let mut log_cubes = log_model.evaluate(Vec3::ZERO, Vec3::ZERO, &empty_pose);
+        for c in &mut log_cubes {
+            c.world_matrix = log_mat * c.world_matrix;
+        }
+        push_bbmodel_textured_cubes(
+            entity_out,
+            additive_out,
+            &log_cubes,
+            log_atlas_uv,
+            white_uv,
+            cam_pos,
+            Some(FULL_BRIGHT_LIGHT),
+            1.0,
+        );
+
+        // Two interlocking 3D wrought-iron chains hanging from overhead crossbeam to front/back shackles
+        let chain_col = [0.46, 0.50, 0.56];
+        let chain_hi = [0.68, 0.72, 0.78];
+        for &z_off in &[-0.59_f32, 0.59] {
+            let top_anchor = pend.pivot + Vec3::new(0.0, -0.15, z_off);
+            let bot_anchor = log_mat.transform_point3(Vec3::new(0.0, 0.58, z_off));
+            let span = bot_anchor - top_anchor;
+            let len = span.length().max(0.1);
+            let dir = span / len;
+            let link_rot = Quat::from_rotation_arc(Vec3::NEG_Y, dir);
+            let n_links = 14usize;
+            let link_h = (len / n_links as f32) * 1.18;
+            for l in 0..n_links {
+                let frac = (l as f32 + 0.5) / n_links as f32;
+                let lp = top_anchor.lerp(bot_anchor, frac);
+                let twist = if l % 2 == 0 {
+                    0.0
+                } else {
+                    std::f32::consts::FRAC_PI_2
+                };
+                let l_mat = Mat4::from_translation(lp)
+                    * Mat4::from_quat(link_rot)
+                    * Mat4::from_rotation_y(twist);
+                push_shaded_voxel_box(
+                    entity_out,
+                    l_mat,
+                    Vec3::new(0.18, link_h, 0.08),
+                    cam_pos,
+                    white_uv,
+                    if l % 2 == 0 { chain_col } else { chain_hi },
+                    1.0,
+                );
+            }
+        }
+    }
+
+    // ── 5. SAGGING CATENARY DOCK ROPES ──
+    let rope_col = [0.76, 0.62, 0.42];
+    for rope in &course.ropes {
+        let n_seg = 7usize;
+        for i in 0..n_seg {
+            let t0 = i as f32 / n_seg as f32;
+            let t1 = (i + 1) as f32 / n_seg as f32;
+            let sag0 = 4.0 * rope.sag * t0 * (1.0 - t0);
+            let sag1 = 4.0 * rope.sag * t1 * (1.0 - t1);
+            let p0 = rope.start.lerp(rope.end, t0) - Vec3::Y * sag0;
+            let p1 = rope.start.lerp(rope.end, t1) - Vec3::Y * sag1;
+            let mid = 0.5 * (p0 + p1);
+            let delta = p1 - p0;
+            let seg_len = delta.length().max(0.02);
+            let rot = Quat::from_rotation_arc(Vec3::Z, delta / seg_len);
+            push_shaded_voxel_box(
+                entity_out,
+                Mat4::from_translation(mid) * Mat4::from_quat(rot),
+                Vec3::new(0.065, 0.065, seg_len + 0.03),
+                cam_pos,
+                white_uv,
+                rope_col,
+                1.0,
+            );
+        }
+    }
+
+    // ── 6. FESTIVE FINISH ARCHWAY FLUTTERING PENNANT BUNTING ──
+    let left_top = course.finish_posts[0];
+    let right_top = course.finish_posts[1];
+    for &(y_drop, sag, n_flags) in &[(0.0_f32, 0.34_f32, 9usize), (-0.72_f32, 0.42_f32, 9usize)] {
+        let a = left_top + Vec3::Y * y_drop;
+        let b = right_top + Vec3::Y * y_drop;
+        // Rope line across finish archway
+        let n_cord = 10usize;
+        for i in 0..n_cord {
+            let t0 = i as f32 / n_cord as f32;
+            let t1 = (i + 1) as f32 / n_cord as f32;
+            let p0 = a.lerp(b, t0) - Vec3::Y * (4.0 * sag * t0 * (1.0 - t0));
+            let p1 = a.lerp(b, t1) - Vec3::Y * (4.0 * sag * t1 * (1.0 - t1));
+            let mid = 0.5 * (p0 + p1);
+            let delta = p1 - p0;
+            let len = delta.length().max(0.02);
+            let rot = Quat::from_rotation_arc(Vec3::X, delta / len);
+            push_shaded_voxel_box(
+                entity_out,
+                Mat4::from_translation(mid) * Mat4::from_quat(rot),
+                Vec3::new(len + 0.02, 0.04, 0.04),
+                cam_pos,
+                white_uv,
+                [0.62, 0.48, 0.32],
+                1.0,
+            );
+        }
+        // Tapered stepped voxel pennant triangles fluttering gently in the cloud breeze!
+        for f in 0..n_flags {
+            let t = (f as f32 + 0.5) / n_flags as f32;
+            let top_p = a.lerp(b, t) - Vec3::Y * (4.0 * sag * t * (1.0 - t));
+            let flutter = (engine.sim_time_s * 3.8 + f as f32 * 0.9 + y_drop).sin() * 0.22;
+            let flag_col = if f % 3 == 1 {
+                [0.98, 0.88, 0.62]
+            } else {
+                [0.96, 0.95, 0.91]
+            };
+            let pivot = Mat4::from_translation(top_p) * Mat4::from_rotation_x(flutter);
+            // 3-tier inverted triangular pennant shape (wide top -> mid -> pointed tip!)
+            push_shaded_voxel_box(
+                entity_out,
+                pivot * Mat4::from_translation(Vec3::new(0.0, -0.09, 0.0)),
+                Vec3::new(0.36, 0.14, 0.025),
+                cam_pos,
+                white_uv,
+                flag_col,
+                1.0,
+            );
+            push_shaded_voxel_box(
+                entity_out,
+                pivot * Mat4::from_translation(Vec3::new(0.0, -0.22, 0.0)),
+                Vec3::new(0.24, 0.13, 0.025),
+                cam_pos,
+                white_uv,
+                flag_col,
+                1.0,
+            );
+            push_shaded_voxel_box(
+                entity_out,
+                pivot * Mat4::from_translation(Vec3::new(0.0, -0.34, 0.0)),
+                Vec3::new(0.11, 0.12, 0.025),
+                cam_pos,
+                white_uv,
+                flag_col,
+                1.0,
+            );
+        }
+    }
+
+    // ── 7. 3D VOXEL DUST, SPLINTER & VICTORY CONFETTI PARTICLES ──
+    for part in &engine.particles {
+        let life_t = 1.0 - (part.age / part.lifetime).clamp(0.0, 1.0);
+        let sz = part.size * (0.45 + 0.55 * life_t);
+        let p_mat = Mat4::from_translation(part.pos)
+            * Mat4::from_rotation_y(part.age * 4.5)
+            * Mat4::from_rotation_x(part.age * 3.2);
+        push_shaded_voxel_box(
+            entity_out,
+            p_mat,
+            Vec3::splat(sz),
+            cam_pos,
+            white_uv,
+            part.color,
+            1.0,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -97,8 +97,9 @@ use studio_gameplay::{
     SideScrollerConfig, SideScrollerEngine, SimsConfig, SimsEngine, SimsSoundEvent,
     SimsTextureAtlas, SpeechBubbleState, SurferEngine, SurvivorSoundEvent, SurvivorsConfig,
     SurvivorsEngine, SurvivorsTextureAtlas, TitleCardState, TriggerAction,
-    UI_CONFIG_EXTENSION_KEY,
-    UI_DESIGNER_EXTENSION_KEY, UiMinimapCorner, UiStudioDocument, WorldInteraction,
+    UI_CONFIG_EXTENSION_KEY, UI_DESIGNER_EXTENSION_KEY, UiMinimapCorner, UiStudioDocument,
+    WHEELIE_DEFAULT_ORIGIN_Y, WHEELIE_EXTENSION_KEY, WheelieConfig, WheelieEngine,
+    WheelieSoundEvent, WorldInteraction,
 };
 use studio_logic::{
     Blackboard, DEMO_CAVE_STORY, DIALOGUE_TREE_EXTENSION_KEY, DialogueTree,
@@ -461,12 +462,14 @@ pub enum StudioShowcaseKind {
     MinecraftDungeons,
     MinecraftSurvivors,
     BlockSims,
+    WheelieSkyBalance,
     CaveFallShort,
     ForestHorror,
 }
 
 impl StudioShowcaseKind {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
+        Self::WheelieSkyBalance,
         Self::BlockSims,
         Self::MinecraftSurvivors,
         Self::ForestHorror,
@@ -493,6 +496,7 @@ impl StudioShowcaseKind {
             Self::MinecraftDungeons => "Minecraft Dungeons — Creeper Woods (Isometric ARPG + Loot + Boss)",
             Self::MinecraftSurvivors => "MCBOX Survivors (Overworld Horde)",
             Self::BlockSims => "BlockSims — Suburban Life",
+            Self::WheelieSkyBalance => "MCBOX Wheelie — Sky Balance (Cloud Course + Wheel Physics)",
             Self::CaveFallShort => "The Sign in the Dark (3D Cinematic Animation)",
             Self::ForestHorror => "Pine Hollow (1st-Person Horror Adventure + 2-Story House & Attic)",
         }
@@ -510,6 +514,7 @@ impl StudioShowcaseKind {
             Self::MinecraftDungeons => "Minecraft Dungeons",
             Self::MinecraftSurvivors => "MCBOX Survivors",
             Self::BlockSims => "BlockSims — Suburban Life",
+            Self::WheelieSkyBalance => "MCBOX Wheelie — Sky Balance",
             Self::CaveFallShort => "The Sign in the Dark",
             Self::ForestHorror => "Pine Hollow (Horror)",
         }
@@ -527,6 +532,7 @@ impl StudioShowcaseKind {
             Self::MinecraftDungeons => "dungeons",
             Self::MinecraftSurvivors => "survivors",
             Self::BlockSims => "sims",
+            Self::WheelieSkyBalance => "wheelie",
             Self::CaveFallShort => "cave_fall",
             Self::ForestHorror => "pine_hollow",
         }
@@ -544,6 +550,7 @@ impl StudioShowcaseKind {
             Self::MinecraftDungeons => "minecraft_dungeons",
             Self::MinecraftSurvivors => "mcbox_survivors",
             Self::BlockSims => "blocksims_suburban",
+            Self::WheelieSkyBalance => "wheelie_sky_balance",
             Self::CaveFallShort => "cave_fall_short",
             Self::ForestHorror => "pine_hollow_horror",
         }
@@ -1651,6 +1658,10 @@ pub struct StudioState {
     pub sims_textures: SimsTextureAtlas,
     pub pending_sims_sounds: Vec<SimsSoundEvent>,
     pub pending_sims_block_edits: Vec<(IVec3, String)>,
+    /// Active **MCBOX Wheelie — Sky Balance** wheel-balancing obstacle course showcase flag, engine & queued sounds.
+    pub wheelie_active: bool,
+    pub wheelie_engine: WheelieEngine,
+    pub pending_wheelie_sounds: Vec<WheelieSoundEvent>,
     /// Unity Spark-inspired AI Chat & ACP external agent bridge state.
     pub acp_chat: crate::acp_chat::AcpChatState,
     /// Active **The Sign in the Dark** (`cave_fall`) 4-shot cinematic animation state.
@@ -2044,6 +2055,9 @@ impl Default for StudioState {
             sims_textures: SimsTextureAtlas::default(),
             pending_sims_sounds: Vec::new(),
             pending_sims_block_edits: Vec::new(),
+            wheelie_active: false,
+            wheelie_engine: WheelieEngine::new(IVec3::new(0, WHEELIE_DEFAULT_ORIGIN_Y, 0)),
+            pending_wheelie_sounds: Vec::new(),
             acp_chat: crate::acp_chat::AcpChatState::default(),
             cave_fall_active: false,
             cave_fall_origin: glam::IVec3::new(0, 64, 0),
@@ -5460,6 +5474,11 @@ impl StudioState {
                 .config
                 .save_to_extensions(&mut self.sequence.extensions);
         }
+        if self.wheelie_active || self.sequence.extensions.contains_key(WHEELIE_EXTENSION_KEY) {
+            self.wheelie_engine
+                .config
+                .save_to_extensions(&mut self.sequence.extensions);
+        }
         self.rpg_project
             .write_extensions(&mut self.sequence.extensions);
         self.scene_registry
@@ -5673,6 +5692,12 @@ impl StudioState {
             self.sims_engine.config = SimsConfig::load_from_extensions(&self.sequence.extensions);
         } else {
             self.sims_engine.config = SimsConfig::default();
+        }
+        if self.sequence.extensions.contains_key(WHEELIE_EXTENSION_KEY) {
+            self.wheelie_engine.config =
+                WheelieConfig::load_from_extensions(&self.sequence.extensions);
+        } else {
+            self.wheelie_engine.config = WheelieConfig::default();
         }
         if !self
             .sequence

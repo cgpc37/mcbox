@@ -441,7 +441,8 @@ pub fn world_projects_panel(
                             ShowcasePreset::MinecraftSurfer
                             | ShowcasePreset::EmeraldValeRpg
                             | ShowcasePreset::MinecraftSurvivors
-                            | ShowcasePreset::BlockSims => PillTone::Success,
+                            | ShowcasePreset::BlockSims
+                            | ShowcasePreset::WheelieSkyBalance => PillTone::Success,
                             ShowcasePreset::DoomcraftFps => PillTone::Danger,
                         };
 

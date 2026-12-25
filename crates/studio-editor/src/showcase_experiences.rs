@@ -23,9 +23,10 @@ use studio_gameplay::{
     QuestStage, RULES_EXTENSION_KEY, Reward, RpgProject, SIDESCROLLER_EXTENSION_KEY,
     SideScrollerConfig, SimsConfig, SimsFloorView, SimsWallMode, SpawnerDef, SurvivorsConfig,
     TextStyleConfig, TextStylePreset, TriggerAction, UI_CONFIG_EXTENSION_KEY,
-    UI_DESIGNER_EXTENSION_KEY, UiStudioDocument, WorldInteraction, build_dungeons_world_blocks,
-    build_fishing_river_blocks, build_sidescroller_world_blocks, build_sims_initial_world_blocks,
-    build_survivors_overworld_blocks,
+    UI_DESIGNER_EXTENSION_KEY, UiStudioDocument, WHEELIE_DEFAULT_ORIGIN_Y, WheelieConfig,
+    WorldInteraction, build_dungeons_world_blocks, build_fishing_river_blocks,
+    build_sidescroller_world_blocks, build_sims_initial_world_blocks,
+    build_survivors_overworld_blocks, build_wheelie_world_blocks,
 };
 use studio_logic::{
     DIALOGUE_TREE_EXTENSION_KEY, DialogueTree, EXTENSION_KEY as LOGIC_EXTENSION_KEY,
@@ -5113,6 +5114,244 @@ fn on_start() {
             name: "suburban_home_lot".to_string(),
             center: Vec3::new(0.0, 65.0, 0.0),
             size: Vec3::new(22.0, 10.0, 16.0),
+            dialogue: Vec::new(),
+        },
+        world_edits,
+        audio_tracks: AudioTrack::default_tracks(),
+        audio_clips: Vec::new(),
+        audio_overrides: BTreeMap::new(),
+        extra_sequences: Vec::new(),
+        extensions,
+    }
+}
+
+/// Showcase: **MCBOX Wheelie — Sky Balance** — High-altitude Minecraft wheel-balancing obstacle
+/// course above the sunlit 3D clouds (`Y = 208`), featuring a Nano Banana 3 pixel-art `.bbmodel`
+/// `"WHEELIE"` oak-and-iron wheel, an articulated 64×64 Minecraft rider balancing & pedaling atop
+/// it, floating wood/metal jumps, narrow oak balance beam, smooth 90° curved bridges, 2 giant
+/// counter-rotating circular turntable discs, 3 swinging oak barrel-log pendulums on iron chains,
+/// and a festive pennant-bunting Finish Deck!
+pub fn build_wheelie_experience() -> Sequence {
+    let origin = IVec3::new(0, WHEELIE_DEFAULT_ORIGIN_Y, 0);
+    let oy = origin.y as f32;
+    let world_edits: Vec<VoxelBlockPatch> = build_wheelie_world_blocks(origin)
+        .into_iter()
+        .map(|(p, id)| patch(p.x, p.y, p.z, &id))
+        .collect();
+
+    let steve = build_actor(
+        "Wheelie_Rider",
+        "steve",
+        rig_palette_for_skin("steve").1,
+        Vec3::new(0.5, oy + 1.4, -1.5),
+        180.0,
+    );
+
+    let mut camera = CameraTrack::default();
+    camera.set_key(
+        0.0,
+        CameraPose {
+            position: Vec3::new(0.5, oy + 3.1, 3.0),
+            target: Vec3::new(0.5, oy + 1.9, -12.0),
+            fov_degrees: 56.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::SmoothStep,
+    );
+    camera.set_key(
+        6.0,
+        CameraPose {
+            position: Vec3::new(4.2, oy + 4.4, -6.0),
+            target: Vec3::new(0.5, oy + 1.6, -24.0),
+            fov_degrees: 56.0,
+            roll_degrees: 0.0,
+        },
+        Interpolation::SmoothStep,
+    );
+
+    let lighting = SceneLightingState {
+        lights: vec![
+            SceneLight {
+                id: 1,
+                name: "Sky Course Sunlight".to_string(),
+                enabled: true,
+                kind: LightKind::Spot {
+                    direction: Vec3::new(-0.28, -0.90, -0.32).normalize(),
+                    inner_angle_deg: 35.0,
+                    outer_angle_deg: 72.0,
+                },
+                position: Vec3::new(24.0, oy + 42.0, -40.0),
+                color_rgb: kelvin_to_rgb(5600.0),
+                kelvin: 5600.0,
+                use_kelvin: true,
+                intensity: 1.45,
+                range: 180.0,
+                volumetric_cone: false,
+                volumetric_opacity: 0.08,
+            },
+        ],
+        selected_light: Some(0),
+        next_id: 2,
+        atmosphere: AtmosphereConfig::from_preset(AtmospherePreset::ClearDay),
+        emitters: Vec::new(),
+    };
+
+    let mut postfx = PostFxStack::from_preset(PostFxPreset::Clean);
+    postfx.enabled = false;
+    postfx.letterbox_aspect = 0.0;
+    postfx.vignette = 0.04;
+    postfx.saturation = 1.08;
+    postfx.contrast = 1.02;
+
+    let cinematics = CinematicsState {
+        lighting,
+        lens: CameraLensConfig::default(),
+        postfx,
+        actor_fx: BTreeMap::new(),
+        camera_cuts: Default::default(),
+        ..Default::default()
+    };
+
+    let mut graph = NodeGraph::new();
+    let n_start = graph.add_node([60.0, 60.0], NodeKind::OnStart);
+    let n_obj = graph.add_node(
+        [320.0, 60.0],
+        NodeKind::SetObjective {
+            text: "Balance on the WHEELIE wheel across the sky course to the Finish Bunting!"
+                .to_string(),
+        },
+    );
+    let _ = graph.connect((n_start, 0), (n_obj, 0));
+
+    let npc_world = NpcWorldState::default();
+    let dialogue_tree = DialogueTree::new("MCBOX Wheelie — Sky Balance");
+
+    let ui_config = ExperienceUiConfig {
+        player_mode: PlayerControllerMode::VanillaMinecraft,
+        lane_runner: LaneRunnerConfig::default(),
+        main_menu: MainMenuConfig {
+            enabled: false,
+            title: "MCBOX WHEELIE — SKY BALANCE".to_string(),
+            subtitle: "SKY OBSTACLE COURSE • WHEEL BALANCE PHYSICS".to_string(),
+            bg_camera_pos: [0.5, oy + 3.1, 3.0],
+            bg_camera_target: [0.5, oy + 1.9, -12.0],
+            theme: MenuStyle::CinematicDark,
+            buttons: vec![
+                MenuButtonDef {
+                    label: "Start Ride".to_string(),
+                    action: MenuButtonAction::StartExperience,
+                },
+                MenuButtonDef {
+                    label: "Return to Studio".to_string(),
+                    action: MenuButtonAction::QuitToEditor,
+                },
+            ],
+        },
+        hud: HudLayoutConfig {
+            show_objective: false,
+            show_score_counter: false,
+            objective_text: "W/S Roll • A/D Balance & Turn • Space Jump • R Checkpoint"
+                .to_string(),
+            score_label: "SPEED".to_string(),
+            score_value: 0,
+            coins_value: 0,
+            speed_value: 0.0,
+        },
+        text_style: TextStyleConfig::from_preset(TextStylePreset::CinematicTypewriter),
+    };
+
+    let overrides = EngineOverrides {
+        hud_mode: HudOverrideMode::CustomOnly,
+        camera_mode: CameraOverrideMode::DirectorCinematic,
+        play_gamemode: PlayGamemode::Adventure,
+        allow_vanilla_inventory: false,
+        allow_villager_trading: false,
+        allow_vanilla_containers: false,
+        allow_vanilla_entity_interact: false,
+        allow_item_drop: false,
+        allow_block_breaking: false,
+        allow_block_placing: false,
+        interact_key: InteractKey::KeyE,
+        cinematics_fx: true,
+        logic_and_scripts: true,
+        ..EngineOverrides::vanilla_1to1()
+    };
+
+    let mut wheelie_world = WorldProject::new(
+        "MCBOX Wheelie — Sky Balance",
+        WorldTemplate::EmptyVoid {
+            seed: 202642,
+            starter_platform: false,
+        },
+    );
+    wheelie_world.id = "wheelie_sky_balance".to_string();
+    wheelie_world.folder_name = "wheelie_sky_balance".to_string();
+    wheelie_world.creative = false;
+    let mut world_mgr = WorldProjectManager::default();
+    let idx = world_mgr.add_or_update(wheelie_world);
+    world_mgr.select(idx);
+
+    let rhai_script = r#"// MCBOX Wheelie — Sky Balance Course Script
+fn on_start() {
+    log("MCBOX Wheelie — Sky Balance initialized!");
+}
+"#;
+
+    let mut extensions = BTreeMap::new();
+    if let Ok(val) = world_mgr.to_extension_value() {
+        extensions.insert(WorldProjectManager::EXTENSION_KEY.to_string(), val);
+    }
+    overrides.save_to_extensions(&mut extensions);
+    WheelieConfig::default().save_to_extensions(&mut extensions);
+    extensions.insert(LOGIC_EXTENSION_KEY.to_string(), graph.to_value());
+    extensions.insert(
+        RULES_EXTENSION_KEY.to_string(),
+        GameRules::adventure().to_value(),
+    );
+    extensions.insert(
+        studio_gameplay::BEHAVIORS_EXTENSION_KEY.to_string(),
+        BehaviorRegistry::default_behaviors().to_value(),
+    );
+    extensions.insert("cinematics".to_string(), cinematics.to_json_value());
+    extensions.insert(UI_CONFIG_EXTENSION_KEY.to_string(), ui_config.to_value());
+    extensions.insert(
+        UI_DESIGNER_EXTENSION_KEY.to_string(),
+        UiStudioDocument::vanilla_preset().to_extension_value(),
+    );
+    extensions.insert(NPC_WORLD_EXTENSION_KEY.to_string(), npc_world.to_value());
+    extensions.insert(
+        DIALOGUE_TREE_EXTENSION_KEY.to_string(),
+        dialogue_tree.to_extension_value(),
+    );
+    // Crisp sunlit daytime sky (mid-morning ~4500 ticks -> bright azure sky + glowing white clouds!)
+    extensions.insert("time_of_day".to_string(), serde_json::json!(0.18));
+    extensions.insert(
+        "world_spawn".to_string(),
+        serde_json::json!([0.5, oy, -1.5]),
+    );
+    extensions.insert(
+        "experience_name".to_string(),
+        serde_json::Value::String("MCBOX Wheelie — Sky Balance".to_string()),
+    );
+    extensions.insert(
+        "rhai_script".to_string(),
+        serde_json::Value::String(rhai_script.to_string()),
+    );
+
+    Sequence {
+        name: "MCBOX Wheelie — Sky Balance".to_string(),
+        fps: 60.0,
+        duration: 6.0,
+        current_time: 0.0,
+        playing: false,
+        looping: true,
+        time_scale: 1.0,
+        camera,
+        actors: vec![steve],
+        trigger: NarrativeTrigger {
+            name: "wheelie_sky_course".to_string(),
+            center: Vec3::new(24.0, oy, -72.0),
+            size: Vec3::new(80.0, 24.0, 160.0),
             dialogue: Vec::new(),
         },
         world_edits,

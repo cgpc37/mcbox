@@ -31,7 +31,14 @@ struct ShowcaseCardMeta {
     description: &'static str,
 }
 
-const FLAGSHIP_SHOWCASES: [ShowcaseCardMeta; 12] = [
+const FLAGSHIP_SHOWCASES: [ShowcaseCardMeta; 13] = [
+    ShowcaseCardMeta {
+        kind: StudioShowcaseKind::WheelieSkyBalance,
+        title: "MCBOX Wheelie — Sky Balance",
+        genre: "Sky Physics",
+        tone: PillTone::Info,
+        description: "Balance an articulated Minecraft rider atop a carved wooden WHEELIE wheel high above the clouds across 90° curved bridges, rotating discs & swinging oak pendulums.",
+    },
     ShowcaseCardMeta {
         kind: StudioShowcaseKind::BlockSims,
         title: "BlockSims — Suburban Life",

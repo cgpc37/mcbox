@@ -673,6 +673,7 @@ fn draw_play_menu(state: &mut StudioState, ui: &mut egui::Ui) {
 
 fn showcase_menu_label(kind: StudioShowcaseKind) -> &'static str {
     match kind {
+        StudioShowcaseKind::WheelieSkyBalance => "MCBOX Wheelie — Sky Balance",
         StudioShowcaseKind::BlockSims => "BlockSims — Suburban Life",
         StudioShowcaseKind::MinecraftSurvivors => "MCBOX Survivors (Overworld Horde)",
         StudioShowcaseKind::ForestHorror => "Pine Hollow (1st-Person Horror)",

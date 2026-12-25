@@ -50,6 +50,7 @@ pub mod surfer;
 pub mod survivors;
 pub mod ui_anim;
 pub mod ui_designer;
+pub mod wheelie;
 
 pub use behavior::{
     BehaviorAction, BehaviorContext, BehaviorDef, BehaviorRegistry, Condition,
@@ -177,6 +178,15 @@ pub use ui_designer::{
     UiScreenKind, UiStudioDocument, UiThemePreset, UiWidgetKind, UiWidgetNode,
     draw_ui_designer_canvas, draw_ui_designer_hierarchy, draw_ui_designer_inspector,
     draw_ui_designer_workspace,
+};
+pub use wheelie::{
+    WHEELIE_DEFAULT_ORIGIN_Y, WHEELIE_EXTENSION_KEY, WHEELIE_WHEEL_HALF_WIDTH,
+    WHEELIE_WHEEL_RADIUS, WheelieCameraPose, WheelieCheckpoint, WheelieConfig, WheelieCourse,
+    WheelieCurvedBridge, WheelieEngine, WheelieInput, WheelieParticle, WheeliePendulumDef,
+    WheeliePhase, WheelieRectPlatform, WheelieRopeSpan, WheelieRotatingDisc, WheelieSoundEvent,
+    WheelieStepEvents, WheelieSurfaceKind, WheelieSurfaceSample, WheelieUiAction,
+    build_wheelie_course, build_wheelie_world_blocks, draw_wheelie_hud_overlay,
+    format_wheelie_time,
 };
 
 #[cfg(test)]

@@ -46,6 +46,10 @@ fn main() {
     // Ensure double-clicking `target/fast/studio-engine.exe` in Explorer finds `.local/prepared-26.3`
     ensure_project_root_cwd();
 
+    // Automatically prune stale Horizon mod-content overlays (>1 copy) and old ACP snapshots (>12)
+    // so repeated rebuilds never silently accumulate hundreds of MB in `.local/`.
+    prune_stale_local_caches();
+
     // Fast-path headless ACP/MCP CLI modes (never opens a GPU window or loads Mojang assets)
     maybe_run_headless_acp_cli();
 
@@ -153,6 +157,62 @@ fn ensure_project_root_cwd() {
 
 fn is_project_root(dir: &Path) -> bool {
     dir.join(".local").join("prepared-26.3").is_dir() || dir.join("Cargo.toml").is_file()
+}
+
+/// Keeps `.local/` lean on every startup without touching `.local/prepared-26.3` or world saves:
+/// - Prunes obsolete hashed overlays in `.local/studio-worlds/.horizon-cache/mod-content/`
+///   (each ~142 MB) keeping only the newest unlocked copy.
+/// - Caps `.local/acp_snapshots/` at the 12 most recent PNGs.
+fn prune_stale_local_caches() {
+    let mod_cache_dir = PathBuf::from(".local")
+        .join("studio-worlds")
+        .join(".horizon-cache")
+        .join("mod-content");
+    if let Ok(rd) = std::fs::read_dir(&mod_cache_dir) {
+        let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let path = e.path();
+                if !path.is_dir() {
+                    return None;
+                }
+                let modified = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                Some((modified, path))
+            })
+            .collect();
+        dirs.sort_by_key(|b| std::cmp::Reverse(b.0));
+        for (_, stale_dir) in dirs.into_iter().skip(1) {
+            let lock_file = stale_dir.with_extension("lock");
+            if !lock_file.exists() {
+                let _ = std::fs::remove_dir_all(&stale_dir);
+            }
+        }
+    }
+
+    let snap_dir = PathBuf::from(".local").join("acp_snapshots");
+    if let Ok(rd) = std::fs::read_dir(&snap_dir) {
+        let mut files: Vec<(std::time::SystemTime, PathBuf)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let path = e.path();
+                if !path.is_file() {
+                    return None;
+                }
+                let modified = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                Some((modified, path))
+            })
+            .collect();
+        files.sort_by_key(|b| std::cmp::Reverse(b.0));
+        for (_, stale_png) in files.into_iter().skip(12) {
+            let _ = std::fs::remove_file(&stale_png);
+        }
+    }
 }
 
 /// Fast-path headless CLI dispatcher for `--mcp-bridge` (standard MCP stdio bridge) and
@@ -408,6 +468,9 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
                     "sims" | "blocksims" | "suburban" | "the_sims" | "blocksims_suburban" => {
                         StudioShowcaseKind::BlockSims
                     }
+                    "wheelie" | "sky_balance" | "wheelie_sky_balance" | "wheel" => {
+                        StudioShowcaseKind::WheelieSkyBalance
+                    }
                     "cave_fall" | "sign_in_the_dark" | "cave" | "short" => {
                         StudioShowcaseKind::CaveFallShort
                     }
@@ -416,7 +479,7 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
                     }
                     other => {
                         return Err(format!(
-                            "Unknown --showcase `{other}` (expected sandbox|narrative|sidescroller|surfer|doom|fishing|rpg|dungeons|survivors|sims|cave_fall|pine_hollow)"
+                            "Unknown --showcase `{other}` (expected sandbox|narrative|sidescroller|surfer|doom|fishing|rpg|dungeons|survivors|sims|wheelie|cave_fall|pine_hollow)"
                         ));
                     }
                 });
@@ -598,6 +661,14 @@ fn parse_cli_arguments() -> Result<(StudioLaunchConfig, Vec<OsString>, PathBuf),
             }
             "--demo-physics" => {
                 cfg.demo_physics = true;
+            }
+            "--wheelie-preset" => {
+                let val = next_val(&mut i, "--wheelie-preset")?;
+                let trimmed = val.trim().to_ascii_lowercase();
+                if trimmed.is_empty() {
+                    return Err("Empty value for --wheelie-preset".to_owned());
+                }
+                cfg.wheelie_preset = Some(trimmed);
             }
             "--outliner-filter" => {
                 cfg.outliner_filter = Some(next_val(&mut i, "--outliner-filter")?);
@@ -832,7 +903,7 @@ fn print_help() {
            --play                     Boot directly into live Minecraft Play Mode (F5)\n\
            --standalone               Launch fullscreen Standalone Game Window (zero Studio Editor UI)\n\
            --play-project <WORLD_DIR> Run a standalone exported World Project in Play Mode\n\
-           --showcase <NAME>          sandbox | narrative | sidescroller | surfer | doom | fishing | rpg | dungeons | survivors | sims | cave_fall | pine_hollow\n\
+           --showcase <NAME>          sandbox | narrative | sidescroller | surfer | doom | fishing | rpg | dungeons | survivors | sims | wheelie | cave_fall | pine_hollow\n\
            --seek-time <SECONDS>      Seek timeline to exact timestamp & bind Director camera on settle\n\
            --acp-port <PORT>          Localhost port for the live ACP/MCP Control Server (default: 47321)\n\
            --mcp-bridge               Run headless stdio MCP bridge forwarding to live Studio window\n\
@@ -850,6 +921,7 @@ fn print_help() {
            --sims-reading             Start BlockSims Floor 1 Cutaway close-mid hero shot with Steve reading a 3D book\n\
            --sims-social              Start BlockSims Floor 1 Cutaway close-mid Living Room shot with Steve & Alex chatting\n\
            --sims-bed-exit            Start BlockSims Floor 2 Cutaway close-mid Master Bedroom shot with Steve morning stretch\n\
+           --wheelie-preset <STAGE>   Stage MCBOX Wheelie at a showcase spot (start|curve|discs|pendulums|victory)\n\
            --cinematics-fx            Enable Cinema 4D dynamic lights & 35mm PostFX preset\n\
            --open-command-palette     Open the Ctrl+K Command Palette once the world settles\n\
            --open-world-hub           Open the 3-tab Project & Showcase Hub once the world settles\n\
